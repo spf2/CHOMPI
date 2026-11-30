@@ -128,7 +128,8 @@ enum class KidSlotSource : uint8_t { EMPTY = 0, MIC = 1, LOOP = 2 };
 // has_pitch/pitch_freq/pitch_cents: YIN pitch detection, run when the
 // recording stops (alongside auto-trim). pitch_freq is the median detected
 // frequency (Hz); pitch_cents is its offset from the nearest semitone
-// (-50..+50). No confident pitch -> has_pitch false, correction 1.0.
+// (-50..+50). The pitch feeds the pitch guide ONLY — no auto-tuning:
+// a flat sample sounds flat. No confident pitch -> has_pitch false.
 // wave_peaks: per-slice peak amplitude (0..1, normalised to the loudest
 // slice) for the timing display; cached so a streamed slot needs no file
 // read to draw its waveform. file_frames: frames in the slot's WAV file
@@ -460,14 +461,6 @@ public:
     inline const KidSlotMeta& GetTempMeta() const { return temp_meta_; }
     inline bool TempWaiting() const { return temp_waiting_; }
 
-    // Pitch correction for a sample: 2^(-cents/1200), so a flat/sharp
-    // sample plays at concert pitch (the nearest semitone) at knob 1x.
-    // No confident pitch -> 1.0 (no correction). The factor is part of
-    // the sample's stored meta, not a live knob setting.
-    static float PitchCorrectionFactor(const KidSlotMeta& m)
-    {
-        return m.has_pitch ? powf(2.f, -m.pitch_cents / 1200.f) : 1.f;
-    }
     // Base pitch (MIDI note, float) for the pitch guide: the detected
     // pitch of the current sound — the waiting temp, else the selected
     // slot. Returns false if that sound has no detected pitch, in which
@@ -588,7 +581,8 @@ public:
     // steady part of the note. The result lands in temp_meta_ and is
     // inherited by a slot on store; a loop-sourced slot never gets one
     // (loops are polyphonic — YIN is not run on them). No confident pitch
-    // -> has_pitch false, correction 1.0, guide neutral.
+    // -> has_pitch false, guide neutral. The pitch feeds the guide
+    // only — no auto-tuning.
     void RunPitchDetect()
     {
         const size_t len = temp_.Length();
@@ -1934,17 +1928,15 @@ private:
         }
         else
         {
-            // Sample pitch = knob speed x semitone ratio (varispeed) x
-            // pitch correction. Per-key mode plays at natural pitch
-            // (ratio 1); chromatic transposes by the key. The correction
-            // (from YIN, stored in the sample's meta) makes a flat/sharp
-            // sample play at concert pitch at knob 1x; no pitch -> 1.0.
-            // It applies in both modes — it is a property of the sample,
-            // not the mode. The sign (reverse) survives: the factor is
-            // always positive.
+            // Sample pitch = knob speed x semitone ratio (varispeed).
+            // Per-key mode plays at natural pitch (ratio 1); chromatic
+            // transposes by the key. NO auto-tuning: a flat/sharp sample
+            // sounds flat/sharp, exactly as recorded — YIN only feeds
+            // the pitch guide, so a human can see the pitch and tune it
+            // (ukulele pegs or knob 1). The sign (reverse) survives:
+            // the speed is signed, the ratio positive.
             const float play_ratio = per_key_mode_ ? 1.f : ratio;
-            voice.speed = knob_speed * play_ratio
-                        * PitchCorrectionFactor(*meta);
+            voice.speed = knob_speed * play_ratio;
             if(voice.stream_ch >= 0)
             {
                 // Streamed slot: positions are file frames.

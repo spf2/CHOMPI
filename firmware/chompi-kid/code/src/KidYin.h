@@ -385,7 +385,7 @@ inline KidYinResult KidYinDetect(const int16_t* stereo, size_t frames,
     res.has_pitch = true;
     res.freq_hz = med_freq;
     res.confidence = med_conf;
-    // Cents off the nearest semitone (for the correction + guide).
+    // Cents off the nearest semitone (for the pitch guide only — no auto-tuning).
     const float midi = 69.f + 12.f * log2f(med_freq / 440.f);
     const float nearest = roundf(midi);
     const float nearest_freq = 440.f * powf(2.f, (nearest - 69.f) / 12.f);

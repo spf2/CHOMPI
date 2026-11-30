@@ -144,7 +144,10 @@ int main()
         Check("sine 329.63 (E4)", r, true, 329.63f, 10.f);
     }
     // 4. Flat A4: 428 Hz (-47 cents from 440). Expect freq ~428 and
-    //    cents ~-47 (the correction should be +47 cents).
+    //    cents ~-47. The check below applies the detected offset as a
+    //    speed factor and expects it to land on 440 — that only validates
+    //    the detected offset; the firmware does NOT correct playback
+    //    (no auto-tuning).
     {
         float f = 428.f;
         auto buf = MakeStereo(2.0f, GenSine, &f);
@@ -154,12 +157,12 @@ int main()
         if(r.has_pitch)
         {
             const float corr = powf(2.f, -r.cents / 1200.f);
-            printf("%-28s correction x%.4f -> %.1f Hz (want 440)\n",
-                   "  (correction)", corr, r.freq_hz * corr);
+            printf("%-28s offset x%.4f -> %.1f Hz (want 440)\n",
+                   "  (offset check)", corr, r.freq_hz * corr);
             if(fabsf(r.freq_hz * corr - 440.f) > 2.f)
             {
                 failures++;
-                printf("  FAIL: correction does not land on 440\n");
+                printf("  FAIL: detected offset does not land on 440\n");
             }
         }
     }
@@ -211,7 +214,7 @@ int main()
     }
     // 11. Chord C4+E4 (261.63 + 329.63) — polyphonic; expect NO pitch
     //     (or at worst one of the two notes, but the gate should reject).
-    //     We assert no pitch: a chord must not get a spurious correction.
+    //     We assert no pitch: a chord must not get a spurious pitch.
     {
         ChordCtx c = {261.63f, 329.63f};
         auto buf = MakeStereo(2.0f, GenChord, &c);
