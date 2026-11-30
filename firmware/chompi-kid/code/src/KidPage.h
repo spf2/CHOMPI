@@ -659,11 +659,16 @@ namespace chompi
             }
         }
 
-        // ---- pitch guide (knob-ratio form; no pitch detection) ----
-        // Lights the key matching the knob's speed-multiplier offset
-        // relative to 1x (middle C = 1x), assuming the sample is in tune
-        // at 1x. Between notes the two adjacent keys light AMBER, the
-        // closer one brighter; on the note, just one key, GREEN.
+        // ---- pitch guide (YIN) ----
+        // Lights the key matching the TRUE pitch: the current sound's
+        // detected pitch (YIN), shifted by knob 1. When the sample is
+        // flat, the guide reflects it — the lit note accounts for the
+        // flatness, so the key lights green only when the sounded pitch
+        // is actually on a semitone. Between notes the two adjacent keys
+        // light AMBER, the closer one brighter; on the note, just one
+        // key, GREEN. No confident pitch -> neutral: nothing lights (do
+        // not guess). An empty slot (sine) counts as middle C — the sine
+        // is exactly in tune, so the knob-ratio form is exact there.
         void DrawPitchGuide()
         {
             const uint32_t now = now_;
@@ -673,25 +678,32 @@ namespace chompi
             if(now >= pitch_guide_until_)
                 bright = 1.f - (float)(now - pitch_guide_until_) / kPitchGuideFadeMs;
 
-            // The engine's authoritative speed magnitude (1x = middle C).
-            // Reverse doesn't change the pitch, so the sign is irrelevant.
+            // Base pitch of the current sound (detected pitch, or middle
+            // C for a sine). No confident pitch -> neutral, show nothing.
+            float base_midi = 60.f;
+            if(!engine_->GetGuideBaseMidi(&base_midi))
+                return;
+
+            // The sounded pitch: the sample's true pitch, shifted by the
+            // knob. Reverse doesn't change the pitch, so the sign is
+            // irrelevant. No clamp to the keyboard range: the pitch class
+            // (mod 12) is what lights, so any octave works.
             const float mag = engine_->GetSpeedMagnitude();
-            float f = 60.f + 12.f * log2f(mag); // MIDI note, middle C = 1x
-            f = daisysp::fclamp(f, 48.f, 72.f);
+            const float f = base_midi + 12.f * log2f(mag);
             const float nearest = roundf(f);
             const float dist = fabsf(f - nearest);
             if(dist <= 0.25f)
             {
                 // On the note: one pitch class, GREEN, all octaves.
-                const int pc = ((int)nearest - 48) % 12;
+                const int pc = ((int)nearest % 12 + 12) % 12;
                 LightPitchClass(pc, 0.f, bright, 0.3f * bright);
             }
             else
             {
                 const int lo = (int)floorf(f);
                 const int hi = lo + 1;
-                const int lo_pc = ((lo - 48) % 12 + 12) % 12;
-                const int hi_pc = ((hi - 48) % 12 + 12) % 12;
+                const int lo_pc = ((lo % 12) + 12) % 12;
+                const int hi_pc = ((hi % 12) + 12) % 12;
                 const float frac = f - (float)lo;
                 const float lo_b = bright * (1.f - frac);
                 const float hi_b = bright * frac;

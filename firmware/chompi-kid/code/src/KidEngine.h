@@ -16,7 +16,12 @@
  *   - A temp record buffer (hold CHOMPI): mic, line-in (jack detect), or
  *     the master output when a loop is playing (automatic resample).
  *     Immediately playable. Auto-trimmed (statistical, non-destructive)
- *     the moment recording stops.
+ *     the moment recording stops. YIN pitch detection runs at the same
+ *     moment (main loop, never the ISR): a confident pitch is stored in
+ *     the temp/slot meta, corrects playback to concert pitch
+ *     (2^(-cents/1200)), and drives the pitch guide; no confident pitch
+ *     (drums, chords, noise) leaves the sample uncorrected and the guide
+ *     neutral. Loop-sourced slots never get a pitch (polyphonic).
  *   - A one-button looper with snapshot undo (copy loop -> backup before
  *     each overdub; undo restores the backup). The loop starts at the
  *     FIRST key press (not the yellow tap) and always closes on a whole
@@ -60,6 +65,7 @@
 #include "DJFilter.h"
 #include "limiter.h"
 #include "Warble.h"
+#include "KidYin.h"
 
 namespace chompi
 {
@@ -119,6 +125,11 @@ enum class KidSlotSource : uint8_t { EMPTY = 0, MIC = 1, LOOP = 2 };
 // recording), from the statistical auto-trim. start_trim/end_trim: the
 // trim offsets (fractions of the full length) — preset by auto-trim,
 // adjustable with knobs 2/3, inherited by a slot on store.
+// has_pitch/pitch_freq/pitch_cents: YIN pitch detection, run when the
+// recording stops (alongside auto-trim). pitch_freq is the median detected
+// frequency (Hz); pitch_cents is its offset from the nearest semitone
+// (-50..+50). The pitch feeds the pitch guide ONLY — no auto-tuning:
+// a flat sample sounds flat. No confident pitch -> has_pitch false.
 // wave_peaks: per-slice peak amplitude (0..1, normalised to the loudest
 // slice) for the timing display; cached so a streamed slot needs no file
 // read to draw its waveform. file_frames: frames in the slot's WAV file
@@ -131,6 +142,9 @@ struct KidSlotMeta
     float sound_end = 1.f;
     float start_trim = 0.f;
     float end_trim = 0.f;
+    bool  has_pitch = false;
+    float pitch_freq = 0.f;
+    float pitch_cents = 0.f;
     float wave_peaks[kKidWaveSlices] = {0.f};
     size_t file_frames = 0;
 };
@@ -447,6 +461,32 @@ public:
     inline const KidSlotMeta& GetTempMeta() const { return temp_meta_; }
     inline bool TempWaiting() const { return temp_waiting_; }
 
+    // Base pitch (MIDI note, float) for the pitch guide: the detected
+    // pitch of the current sound — the waiting temp, else the selected
+    // slot. Returns false if that sound has no detected pitch, in which
+    // case the guide shows neutral (nothing lit — do not guess). An empty
+    // slot (sine) returns middle C (60): the sine is exactly in tune.
+    // The guide adds the knob-1 shift on top of this base.
+    bool GetGuideBaseMidi(float* midi) const
+    {
+        const KidSlotMeta* meta = nullptr;
+        if(temp_waiting_ && !temp_.Empty())
+            meta = &temp_meta_;
+        else
+            meta = &slot_meta_[selected_slot_];
+        if(meta == nullptr || midi == nullptr)
+            return false;
+        if(meta->source == KidSlotSource::EMPTY)
+        {
+            *midi = 60.f;
+            return true;
+        }
+        if(!meta->has_pitch)
+            return false;
+        *midi = 69.f + 12.f * log2f(meta->pitch_freq / 440.f);
+        return true;
+    }
+
     // Select a slot for playback. Discards a waiting temp recording (per brief).
     void SelectSlot(int slot)
     {
@@ -515,7 +555,10 @@ public:
         temp_waiting_ = temp_.Length() > 0;
         rec_env_target_ = 1.f;
         if(temp_waiting_)
+        {
             RunAutoTrim(); // statistical, non-destructive: presets the offsets
+            RunPitchDetect(); // YIN, on the sound auto-trim just found
+        }
     }
     // Main loop: run a deferred auto-trim (set when the temp buffer filled
     // mid-record in the ISR, where RunAutoTrim must never run).
@@ -525,8 +568,38 @@ public:
         {
             auto_trim_pending_ = false;
             if(temp_waiting_ && !temp_.Empty())
+            {
                 RunAutoTrim();
+                RunPitchDetect();
+            }
         }
+    }
+
+    // YIN pitch detection (runs the moment recording stops, on the waiting
+    // temp, alongside auto-trim — main loop only, never the ISR). Uses the
+    // sound boundaries auto-trim just found, so windows come from the loud
+    // steady part of the note. The result lands in temp_meta_ and is
+    // inherited by a slot on store; a loop-sourced slot never gets one
+    // (loops are polyphonic — YIN is not run on them). No confident pitch
+    // -> has_pitch false, guide neutral. The pitch feeds the guide
+    // only — no auto-tuning.
+    void RunPitchDetect()
+    {
+        const size_t len = temp_.Length();
+        if(len == 0)
+        {
+            temp_meta_.has_pitch = false;
+            temp_meta_.pitch_freq = 0.f;
+            temp_meta_.pitch_cents = 0.f;
+            return;
+        }
+        const KidYinResult r = KidYinDetect(temp_.mem, len, sr_,
+                                            temp_meta_.sound_start,
+                                            temp_meta_.sound_end,
+                                            yin_win_, yin_cmnd_);
+        temp_meta_.has_pitch = r.has_pitch;
+        temp_meta_.pitch_freq = r.freq_hz;
+        temp_meta_.pitch_cents = r.cents;
     }
 
     // Statistical auto-trim (runs the moment recording stops, on the waiting
@@ -1218,7 +1291,7 @@ public:
     {
         KidMetaFile mf;
         memcpy(mf.magic, "KIDM", 4);
-        mf.version = 1;
+        mf.version = 2;
         mf.reserved[0] = mf.reserved[1] = mf.reserved[2] = 0;
         for(size_t s = 0; s < kKidNumSlots; s++)
         {
@@ -1232,6 +1305,10 @@ public:
             d.end_trim = m.end_trim;
             for(size_t i = 0; i < kKidWaveSlices; i++)
                 d.wave_peaks[i] = m.wave_peaks[i];
+            d.has_pitch = m.has_pitch ? 1 : 0;
+            d.reserved_pitch = 0;
+            d.pitch_freq = m.pitch_freq;
+            d.pitch_cents = m.pitch_cents;
         }
         FIL f;
         if(f_open(&f, "kid_meta.bin", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
@@ -1248,29 +1325,73 @@ public:
         FIL f;
         if(f_open(&f, "kid_meta.bin", FA_READ) != FR_OK)
             return false;
-        KidMetaFile mf;
+        // Header first (magic + version), so a v1 file (shorter slots)
+        // is read with the v1 layout instead of failing the size check.
+        uint8_t hdr[8];
         UINT br = 0;
-        const FRESULT fr = f_read(&f, &mf, sizeof(mf), &br);
-        f_close(&f);
-        if(fr != FR_OK || br != sizeof(mf) || memcmp(mf.magic, "KIDM", 4) != 0
-           || mf.version != 1)
+        if(f_read(&f, hdr, 8, &br) != FR_OK || br != 8
+           || memcmp(hdr, "KIDM", 4) != 0)
+        {
+            f_close(&f);
             return false;
+        }
+        const uint8_t version = hdr[4];
+        if(version != 1 && version != 2)
+        {
+            f_close(&f);
+            return false;
+        }
         for(size_t s = 0; s < kKidNumSlots; s++)
         {
-            const KidSlotMetaFile& d = mf.slots[s];
             KidSlotMeta& m = slot_meta_[s];
-            m.source = (KidSlotSource)d.source;
-            if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
-                m.source = KidSlotSource::EMPTY;
-            m.has_sound = d.has_sound != 0;
-            m.sound_start = d.sound_start;
-            m.sound_end = d.sound_end;
-            m.start_trim = d.start_trim;
-            m.end_trim = d.end_trim;
-            for(size_t i = 0; i < kKidWaveSlices; i++)
-                m.wave_peaks[i] = d.wave_peaks[i];
-            m.file_frames = 0; // set from the WAV header at load
+            if(version == 1)
+            {
+                KidSlotMetaFileV1 d;
+                if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
+                {
+                    f_close(&f);
+                    return false;
+                }
+                m.source = (KidSlotSource)d.source;
+                if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
+                    m.source = KidSlotSource::EMPTY;
+                m.has_sound = d.has_sound != 0;
+                m.sound_start = d.sound_start;
+                m.sound_end = d.sound_end;
+                m.start_trim = d.start_trim;
+                m.end_trim = d.end_trim;
+                for(size_t i = 0; i < kKidWaveSlices; i++)
+                    m.wave_peaks[i] = d.wave_peaks[i];
+                m.file_frames = 0; // set from the WAV header at load
+                m.has_pitch = false; // v1 had no pitch detection
+                m.pitch_freq = 0.f;
+                m.pitch_cents = 0.f;
+            }
+            else // version 2: pitch fields appended
+            {
+                KidSlotMetaFile d;
+                if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
+                {
+                    f_close(&f);
+                    return false;
+                }
+                m.source = (KidSlotSource)d.source;
+                if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
+                    m.source = KidSlotSource::EMPTY;
+                m.has_sound = d.has_sound != 0;
+                m.sound_start = d.sound_start;
+                m.sound_end = d.sound_end;
+                m.start_trim = d.start_trim;
+                m.end_trim = d.end_trim;
+                for(size_t i = 0; i < kKidWaveSlices; i++)
+                    m.wave_peaks[i] = d.wave_peaks[i];
+                m.file_frames = 0; // set from the WAV header at load
+                m.has_pitch = d.has_pitch != 0;
+                m.pitch_freq = d.pitch_freq;
+                m.pitch_cents = d.pitch_cents;
+            }
         }
+        f_close(&f);
         return true;
     }
 
@@ -1809,7 +1930,11 @@ private:
         {
             // Sample pitch = knob speed x semitone ratio (varispeed).
             // Per-key mode plays at natural pitch (ratio 1); chromatic
-            // transposes by the key.
+            // transposes by the key. NO auto-tuning: a flat/sharp sample
+            // sounds flat/sharp, exactly as recorded — YIN only feeds
+            // the pitch guide, so a human can see the pitch and tune it
+            // (ukulele pegs or knob 1). The sign (reverse) survives:
+            // the speed is signed, the ratio positive.
             const float play_ratio = per_key_mode_ ? 1.f : ratio;
             voice.speed = knob_speed * play_ratio;
             if(voice.stream_ch >= 0)
@@ -2088,6 +2213,20 @@ private:
     }
 
     // ---- slot metadata file (kid_meta.bin) — packed, on-disk layout -----------
+    // Version 1: source, sound boundaries, trims, waveform peaks (no pitch).
+    // Version 2: the same fields, plus has_pitch / pitch_freq / pitch_cents
+    // appended per slot (YIN). A v1 file loads fine — its slots get
+    // has_pitch=false. SaveSlotMeta always writes version 2.
+    struct __attribute__((packed)) KidSlotMetaFileV1
+    {
+        uint8_t source;
+        uint8_t has_sound;
+        float sound_start;
+        float sound_end;
+        float start_trim;
+        float end_trim;
+        float wave_peaks[kKidWaveSlices];
+    };
     struct __attribute__((packed)) KidSlotMetaFile
     {
         uint8_t source;
@@ -2097,6 +2236,10 @@ private:
         float start_trim;
         float end_trim;
         float wave_peaks[kKidWaveSlices];
+        uint8_t has_pitch;
+        uint8_t reserved_pitch; // padding: keeps pitch_freq 4-byte aligned
+        float pitch_freq;
+        float pitch_cents;
     };
     struct __attribute__((packed)) KidMetaFile
     {
@@ -2168,6 +2311,12 @@ private:
     // Auto-trim scratch (main loop only; max temp blocks = 7 s / 5 ms = 1400)
     float trim_peaks_[1400] = {0.f};
     float trim_sorted_[1400] = {0.f};
+
+    // YIN scratch (main loop only; RunPitchDetect). The window is one
+    // 2048-sample mono window; the CMND buffer holds the difference
+    // function (tau_max + 1 entries), converted in place to CMND.
+    float yin_win_[kYinWindow] = {0.f};
+    float yin_cmnd_[kYinCmndSize] = {0.f};
 
     // Slot loading state machine (main loop only)
     int    load_slot_ = 0;
