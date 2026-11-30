@@ -7,8 +7,10 @@
  *   2. MainLoop() — lowest priority. UI polling, slot file I/O (chunked so
  *      it never blocks audio), battery lockout.
  *
- *  No MIDI, no sequencer, no presets, no menu. Slot WAVs (kid_01..kid_14)
- *  load at boot; stores write on demand. The toggle switch is inert.
+ *  No MIDI, no sequencer, no presets, no menu. Slot WAVs (kid_01..kid_25)
+ *  load at boot (mic-sourced slots into RAM, loop-sourced slots streamed
+ *  from the card); stores write on demand. The toggle switch flips the
+ *  keyboard mode: chromatic vs per-key (each key plays its own slot).
  *  Battery protections are kept: LowBatteryLockoutCheck runs at boot and
  *  every 20 ms, and the BATT_LOW threshold is set to 3 V.
  */
@@ -35,12 +37,14 @@ FatFSInterface fsi;
 daisysp::Reverb DSY_DTCMRAM_BSS reverb;
 chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS del_mem[kKidDelayFrames];
 
-// Slot / temp / loop / snapshot audio, all in SDRAM (64 MB total):
-//   14 slots x 12 s + temp + loop + snapshot = ~37 MB.
-int16_t DSY_SDRAM_BSS slot_mem[kKidNumSlots * kKidMaxFrames * 2];
-int16_t DSY_SDRAM_BSS temp_mem[kKidMaxFrames * 2];
-int16_t DSY_SDRAM_BSS loop_mem[kKidMaxFrames * 2];
-int16_t DSY_SDRAM_BSS snap_mem[kKidMaxFrames * 2];
+// Slot / temp / loop / snapshot / stream audio, all in SDRAM (64 MB total):
+//   25 slots x 7 s + temp (7 s) + loop (12 s) + snapshot (12 s)
+//   + 7 stream channels x 2 chunks x 8192 frames x stereo = ~40 MB.
+int16_t DSY_SDRAM_BSS slot_mem[kKidNumSlots * kKidSlotFrames * 2];
+int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
+int16_t DSY_SDRAM_BSS loop_mem[kKidLoopFrames * 2];
+int16_t DSY_SDRAM_BSS snap_mem[kKidLoopFrames * 2];
+int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 
 bool booting = true;
 uint32_t uit, now;
@@ -82,7 +86,7 @@ void MainLoop(void* data)
     {
         hw.LowBatteryLockoutCheck();
         booting = false;
-        engine.BeginSlotLoad(); // start loading kid_01..kid_14.wav
+        engine.BeginSlotLoad(); // start loading kid_01..kid_25.wav
     }
 
     now = daisy::System::GetNow();
@@ -97,6 +101,8 @@ void MainLoop(void* data)
     // audio never stall on the SD card.
     engine.PollSlotLoad();
     engine.PollStore();
+    engine.PollAutoTrim();
+    engine.PollStreams();
 
 #if !NO_BATT
     static uint32_t batt = 0;
@@ -147,7 +153,8 @@ int main(void)
                 &slot_mem[0],
                 &temp_mem[0],
                 &loop_mem[0],
-                &snap_mem[0]);
+                &snap_mem[0],
+                &stream_mem[0]);
 
     now = daisy::System::GetNow();
     uit = now;

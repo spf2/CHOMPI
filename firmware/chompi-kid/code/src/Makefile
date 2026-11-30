@@ -13,8 +13,9 @@ LDSCRIPT = chompi_sram.lds
 LDSCRIPT=chompi_sram.lds
 
 # Sources — the KID firmware is one page + one engine, both header-only
-# except the entry point and the encoder driver. No coreJSON (no presets),
-# no FileStreamingManager (no SD streaming; slots load once at boot).
+# except the entry point and the encoder driver. No coreJSON (no presets).
+# Loop-sourced slots are streamed from the SD card (chunked, main loop);
+# mic-sourced slots load into RAM once at boot.
 CPP_SOURCES = chompi_main.cpp \
 	encoder.cpp
 
