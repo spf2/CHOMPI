@@ -44,6 +44,7 @@ int16_t DSY_SDRAM_BSS slot_mem[kKidNumSlots * kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS loop_mem[kKidLoopFrames * 2];
 int16_t DSY_SDRAM_BSS snap_mem[kKidLoopFrames * 2];
+int16_t DSY_SDRAM_BSS base_mem[kKidLoopFrames * 2];
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 
 bool booting = true;
@@ -154,6 +155,7 @@ int main(void)
                 &temp_mem[0],
                 &loop_mem[0],
                 &snap_mem[0],
+                &base_mem[0],
                 &stream_mem[0]);
 
     now = daisy::System::GetNow();
