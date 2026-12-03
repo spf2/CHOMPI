@@ -89,6 +89,33 @@ int main(){
     Boot();
     Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "an interrupted publish still loads (from kid_meta.tmp)");
   }
+  // Per-key mode: CHOMPI + key picks a sound to edit (Steve, option 1)
+  {
+    Boot(); Run(20);
+    in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
+    eng->PollAutoTrim(); Run(10);
+    eng->RequestBeginStore(6); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
+    Boot(); Run(20);
+    KidSoundSettings a=eng->GetSlotSettings(5); a.speed_knob=.62f; eng->SetSlotSettings(5,a);
+    KidSoundSettings b=eng->GetSlotSettings(6); b.speed_knob=.5f; eng->SetSlotSettings(6,b);
+    eng->SetPerKeyMode(true); eng->SetSpeedKnob(.3f); Run(1000); // past the 40 ms glide
+    Check(eng->GetEditSlot()<0, "per-key: nothing to edit before a sound is picked");
+    eng->QueueNoteOn(10,48+5); eng->QueueNoteOn(11,48+6); Run(4);
+    const float own5=eng->SlotOwnSpeed(5);
+    printf("  per-key, nothing picked: key 5 %.3f (own %.3f), key 6 %.3f\n", eng->VoiceSpeedForKey(10), own5, eng->VoiceSpeedForKey(11));
+    Check(Near(eng->VoiceSpeedForKey(10),own5) && Near(eng->VoiceSpeedForKey(11),1.f), "per-key: each key plays at its own sound's speed, not knob 1");
+    eng->QueueNoteOff(10); eng->QueueNoteOff(11); Run(400);
+    eng->SelectSlot(5); Run(40);
+    Check(eng->GetEditSlot()==5, "per-key: CHOMPI + key picks that sound for the knobs");
+    eng->QueueNoteOn(10,48+5); eng->QueueNoteOn(11,48+6); Run(40);
+    bool rev=false; const float live=KidEngine::KnobToSpeed(.3f,&rev)*(rev?-1.f:1.f);
+    printf("  per-key, 5 picked: key 5 %.5f (knob %.5f, engine %.5f), key 6 %.3f\n", eng->VoiceSpeedForKey(10), live, eng->GetSpeedMagnitude(), eng->VoiceSpeedForKey(11));
+    Check(fabsf(eng->VoiceSpeedForKey(10)-live)<1e-3f && Near(eng->VoiceSpeedForKey(11),1.f), "per-key: knob 1 changes only the picked sound");
+    eng->QueueNoteOff(10); eng->QueueNoteOff(11); Run(400);
+    eng->RequestBeginStore(7); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
+    Check(eng->SlotHasRecording(7) && eng->GetSelectedSlot()==7, "per-key: CHOMPI + hold copies the picked sound (and picks the copy)");
+    eng->SetPerKeyMode(false);
+  }
   // kid_log.txt: every boot and every save attempt is written down
   {
     MainLoopPass(); Run(4); MainLoopPass();

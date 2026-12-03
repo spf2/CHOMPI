@@ -330,9 +330,13 @@ namespace chompi
                     {
                         if(now - store_key_time_ < kStoreHoldMs)
                         {
-                            // A tap: select the slot (chromatic only — in
-                            // per-key mode there is nothing to select).
-                            if(!engine_->GetPerKeyMode())
+                            // A tap: select the slot. In per-key mode it
+                            // picks which key's sound the knobs edit
+                            // (Dec 3, Steve: option 1, same gesture as
+                            // chromatic); the keys still play their own.
+                            if(engine_->GetPerKeyMode())
+                                PickPerKeySlot(store_slot_);
+                            else
                             {
                                 // Switching to another sound brings that
                                 // sound's own settings (Dec 3, Steve:
@@ -602,6 +606,13 @@ namespace chompi
                     tempo_pos_ = daisysp::fclamp(tempo_pos_ + (float)turns * .01f, 0.f, 1.f);
                     ApplyKnob(0);
                 }
+                else if(engine_->GetPerKeyMode() && !engine_->TempWaiting()
+                        && engine_->GetEditSlot() < 0)
+                {
+                    // Per-key, nothing picked: each key plays at its own
+                    // sound's speed, so there is nothing to turn. Pick a
+                    // sound with CHOMPI + key first.
+                }
                 else if(knob_hold_[0].held)
                 {
                     // Press and rotate: free tuning, the continuous slide
@@ -849,7 +860,8 @@ namespace chompi
             bool rev = false;
             const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
             float base = 0.f;
-            const bool use_pitch = !engine_->GetPerKeyMode() || engine_->TempWaiting();
+            const bool use_pitch = !engine_->GetPerKeyMode() || engine_->TempWaiting()
+                                   || engine_->GetEditSlot() >= 0;
             if(!use_pitch || !engine_->GetGuideBaseMidi(&base))
                 base = 0.f;
             const float snapped = KidEngine::SnapSpeedToNote(rev ? -mag : mag, base);
@@ -1168,7 +1180,7 @@ namespace chompi
                     engine_->SetMasterVol(master_vol_);
                     loop_vol_ = .8f;
                     engine_->SetLoopVol(loop_vol_);
-                    if(!engine_->GetPerKeyMode())
+                    if(!engine_->GetPerKeyMode() || engine_->GetEditSlot() >= 0)
                     {
                         const int slot = engine_->GetSelectedSlot();
                         sample_vol_ = 1.f;
@@ -1204,8 +1216,19 @@ namespace chompi
             {
                 last_toggle_state_ = tog;
                 engine_->SetPerKeyMode(tog);
-                // The trim target may have changed (per-key has no
-                // selected slot); SyncTrimKnobs picks it up.
+                // The knob targets may have changed; the Sync* calls
+                // pick that up. Back in chromatic, the selected sound's
+                // own speed and FX return (per-key FX are the whole
+                // keyboard's, so they shouldn't stick to it).
+                if(!tog && settings_booted_)
+                {
+                    const int slot = CurrentSettingsSlot();
+                    if(slot >= 0)
+                    {
+                        ApplySoundSettings(engine_->GetSlotSettings(slot));
+                        last_settings_ = CurrentSoundSettings();
+                    }
+                }
             }
         }
 
@@ -1343,11 +1366,43 @@ namespace chompi
         }
         int CurrentSettingsSlot() const
         {
-            if(engine_->GetPerKeyMode() || engine_->TempWaiting()
-               || engine_->IsRecording())
+            if(engine_->TempWaiting() || engine_->IsRecording())
                 return -1;
-            const int sel = engine_->GetSelectedSlot();
-            return engine_->SlotHasRecording(sel) ? sel : -1;
+            return engine_->GetEditSlot(); // per-key: only a picked sound
+        }
+        // What a slot keeps of the live settings. Chromatic: speed and
+        // FX. Per-key: only the speed, since the FX there are the whole
+        // keyboard's (one effects chain), so a drum's own FX are kept.
+        KidSoundSettings SettingsToKeep(int slot) const
+        {
+            const KidSoundSettings cur = CurrentSoundSettings();
+            if(!engine_->GetPerKeyMode())
+                return cur;
+            KidSoundSettings st = engine_->GetSlotSettings(slot);
+            st.speed_knob = cur.speed_knob;
+            return st;
+        }
+        // Per-key: CHOMPI + key picks that key's sound for the knobs.
+        // Knob 1 takes its own speed; the FX stay as they are.
+        void PickPerKeySlot(int slot)
+        {
+            const bool switching = slot != engine_->GetSelectedSlot()
+                                   || engine_->TempWaiting()
+                                   || !engine_->HasPick();
+            if(switching)
+                RememberSettingsOnCurrentSlot();
+            engine_->SelectSlot(slot);
+            if(switching && engine_->SlotHasRecording(slot))
+            {
+                enc_values_[0] = engine_->GetSlotSettings(slot).speed_knob;
+                engine_->SetSpeedKnob(enc_values_[0]);
+                quant_fifth_[0] = false;
+                quant_chunk_[0] = 0.f;
+                snap_pending_ = false;
+                last_settings_ = CurrentSoundSettings();
+                engine_->SetCurrentSettings(last_settings_);
+                ResetCommonPageState();
+            }
         }
         void ApplySoundSettings(const KidSoundSettings& st)
         {
@@ -1373,7 +1428,7 @@ namespace chompi
             const int slot = CurrentSettingsSlot();
             if(slot < 0)
                 return;
-            engine_->SetSlotSettings(slot, CurrentSoundSettings());
+            engine_->SetSlotSettings(slot, SettingsToKeep(slot));
             engine_->RequestSaveSlotMeta("switch");
             settings_dirty_ = false;
         }
@@ -1394,9 +1449,16 @@ namespace chompi
                 last_settings_ = cur;
                 engine_->SetCurrentSettings(cur);
                 const int slot = CurrentSettingsSlot();
-                if(slot >= 0 && settings_booted_)
+                // Per-key: only a speed change is the sound's own (the
+                // FX there are the whole keyboard's).
+                const bool fx_only = slot >= 0 && engine_->GetPerKeyMode()
+                    && engine_->GetSlotSettings(slot).speed_knob == cur.speed_knob;
+                if(fx_only)
                 {
-                    engine_->SetSlotSettings(slot, cur); // RAM now
+                }
+                else if(slot >= 0 && settings_booted_)
+                {
+                    engine_->SetSlotSettings(slot, SettingsToKeep(slot)); // RAM now
                     settings_dirty_ = true;             // SD, debounced
                     settings_change_time_ = now_;
                 }
@@ -1464,10 +1526,9 @@ namespace chompi
             // SLOT for it made ApplyKnob set trim_dirty_ at boot (for the
             // default selected slot 0), which scheduled a pointless
             // metadata save 1 s after every boot. (Dec 2, 2026.)
-            if(!engine_->GetPerKeyMode()
-               && engine_->SlotHasRecording(engine_->GetSelectedSlot()))
+            if(engine_->GetEditSlot() >= 0)
             {
-                *slot_out = engine_->GetSelectedSlot();
+                *slot_out = engine_->GetEditSlot();
                 return TrimTarget::SLOT;
             }
             // Per-key mode, no loop, no temp, or an empty selected slot:
@@ -1610,10 +1671,9 @@ namespace chompi
             // The selected slot (chromatic only) — but only if it holds
             // a recording; an empty slot has no envelope to shape.
             // (Dec 2, 2026 — same spurious-save guard as GetTrimTarget.)
-            if(!engine_->GetPerKeyMode()
-               && engine_->SlotHasRecording(engine_->GetSelectedSlot()))
+            if(engine_->GetEditSlot() >= 0)
             {
-                *slot_out = engine_->GetSelectedSlot();
+                *slot_out = engine_->GetEditSlot();
                 return EnvTarget::SLOT;
             }
             // Per-key mode, no temp, or an empty selected slot: the knobs
@@ -1696,7 +1756,8 @@ namespace chompi
             *slot_out = -1;
             if(!knob_hold_[5].held) return VolTarget::MASTER;
             if(engine_->IsLoopPlaying()) return VolTarget::LOOP;
-            if(engine_->GetPerKeyMode()) return VolTarget::NONE;
+            if(engine_->GetPerKeyMode() && engine_->GetEditSlot() < 0)
+                return VolTarget::NONE; // per-key, nothing picked
             *slot_out = engine_->GetSelectedSlot();
             return VolTarget::SAMPLE;
         }
@@ -1826,7 +1887,6 @@ namespace chompi
                 return engine_->TempWaiting(); // the temp plays on any key
             if(timing_target_ == KidEngine::DisplayTarget::SLOT)
                 return !engine_->TempWaiting()
-                       && !engine_->GetPerKeyMode()
                        && engine_->GetSlotForKey((int)midi) == timing_slot_;
             return false; // the loop: keys play over it, so hide
         }
@@ -2503,10 +2563,10 @@ namespace chompi
                     if(engine_->SlotHasRecording(slot))
                         SetSmtLedFloat(led_map[slot_swid_[slot]], 1.f, 1.f, 1.f);
                 }
-                // The current sound's slot (chromatic) shows blue, so
-                // you can find it to save over it or come back to it
-                // (Dec 3, Steve). Dimmer if that slot is empty.
-                if(!engine_->GetPerKeyMode())
+                // The current sound's slot shows blue, so you can find
+                // it to save over it or come back to it (Dec 3, Steve).
+                // Dimmer if that slot is empty. Per-key: once picked.
+                if(!engine_->GetPerKeyMode() || engine_->HasPick())
                 {
                     const int sel = engine_->GetSelectedSlot();
                     if(sel >= 0 && sel < 25 && slot_swid_[sel] != 0)

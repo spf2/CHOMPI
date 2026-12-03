@@ -280,6 +280,7 @@ struct KidVoice
                             // away and the sound stalls or stair-steps.
     float speed = 1.f;      // signed playback speed; negative = reverse
     float ratio = 1.f;      // key transposition; speed = knob speed x ratio
+    float own_speed = 1.f;  // per-key: the slot's own saved speed (signed)
     float start_frame = 0.f, end_frame = 0.f;
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
     float env = 0.f;        // amplitude envelope 0..1
@@ -380,6 +381,7 @@ public:
         loop_decay_ = 0.f; loop_decay_gain_ = 1.f;
         loop_fx_pre_ = false; fx_pre_next_ = false; // FX: post by default
         selected_slot_ = 0;
+        picked_ = false;
         per_key_mode_ = false;
         tempo_bpm_ = kKidTempoDefBpm;
         loop_tempo_bpm_ = kKidTempoDefBpm;
@@ -1015,8 +1017,43 @@ public:
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
         selected_slot_ = slot;
+        picked_ = true;
         temp_waiting_ = false;
         request_fifo.PushBack(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
+    }
+    // The sound the knobs edit, or -1. Chromatic: the selected slot.
+    // Per-key: the slot picked with CHOMPI + key (or just stored), so
+    // the knobs never edit a sound nobody chose (Dec 3, Steve: "i want
+    // to be able to adjust samples from per-key mode", option 1).
+    inline int GetEditSlot() const
+    {
+        if(per_key_mode_ && !picked_)
+            return -1;
+        return SlotHasRecording(selected_slot_) ? selected_slot_ : -1;
+    }
+    inline bool HasPick() const { return picked_; }
+    // Host tests: the signed speed of the voice a key is playing (0 if none).
+    float VoiceSpeedForKey(int key) const
+    {
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+            if(voices_[i].active && voices_[i].key == key)
+                return voices_[i].speed;
+        return 0.f;
+    }
+    // Per-key mode: each key plays at its own sound's saved speed; only
+    // the sound being edited (and a waiting temp) follows knob 1 live.
+    inline bool VoiceFollowsKnob(const KidVoice& v) const
+    {
+        return !per_key_mode_ || v.is_temp || v.slot < 0
+            || (picked_ && v.slot == selected_slot_);
+    }
+    inline float SlotOwnSpeed(int s) const
+    {
+        if(s < 0 || s >= (int)kKidNumSlots)
+            return 1.f;
+        bool rev = false;
+        const float m = KnobToSpeed(slot_meta_[s].settings.speed_knob, &rev);
+        return rev ? -m : m;
     }
 
     // ---- note input (via FIFO; KidPage pushes, Prepare() pops in the ISR) ---
@@ -1061,7 +1098,8 @@ public:
             {
                 KidVoice& v = voices_[i];
                 if(v.active && !v.sine)
-                    v.speed = knob_speed * v.ratio;
+                    v.speed = (VoiceFollowsKnob(v) ? knob_speed : v.own_speed)
+                            * v.ratio;
             }
         }
         while(!request_fifo.IsEmpty())
@@ -2114,7 +2152,7 @@ public:
             store_kind_ = StoreKind::LOOP;
         else if(IsLoopRecording() || IsLoopArmed())
             return false; // mid-record: do nothing, never clear by accident
-        else if(!per_key_mode_ && SlotHasRecording(selected_slot_))
+        else if(GetEditSlot() >= 0)
             // Nothing waiting, but a sound is selected (chromatic): store
             // that sound as edited (its trims, envelope, volume). Onto
             // its own slot this saves it in place; onto another slot it
@@ -2123,7 +2161,7 @@ public:
             // accidentally" — before, nothing waiting always meant CLEAR,
             // so saving an edited slot back over itself wiped it.)
             // Clearing still works: select an empty slot first, then
-            // hold the slot to clear (and per-key mode clears as before).
+            // hold the slot to clear (per-key: until a sound is picked, a hold clears as before).
             store_kind_ = StoreKind::SLOT;
         else
             store_kind_ = StoreKind::CLEAR;
@@ -2194,11 +2232,14 @@ public:
             std::copy(&src.mem[0], &src.mem[frames * 2], &dst.mem[0]);
             dst.length_frames = frames;
             meta = slot_meta_[src_slot];
-            meta.settings = cur_settings_;
+            // Chromatic: the live speed/FX. Per-key: the sound's own
+            // settings (FX are the whole keyboard's there, not its own).
+            if(!per_key_mode_)
+                meta.settings = cur_settings_;
             // The copy is now the current sound (Dec 3, Steve: after an
             // overwrite, that slot shows blue after a CHOMPI tap).
-            if(!per_key_mode_)
-                selected_slot_ = slot;
+            selected_slot_ = slot; // per-key too: it's now the picked sound
+            picked_ = true;
             store_src_ = &dst;
             store_src_offset_ = 0;
             store_total_frames_ = frames;
@@ -2225,8 +2266,8 @@ public:
             // (Dec 3, Steve: "the old sample should be blue after i tap
             // the chompi key ... after overwrite"). Before, the keys went
             // back to the previously selected slot.
-            if(!per_key_mode_)
-                selected_slot_ = slot;
+            selected_slot_ = slot; // per-key too: it's now the picked sound
+            picked_ = true;
             store_src_ = &temp_;
             store_src_offset_ = 0;
             store_total_frames_ = frames;
@@ -2413,7 +2454,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-1";
+    static constexpr const char* kKidFwTag = "meta-log-2";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3619,7 +3660,9 @@ private:
                 ? ratio
                 : (per_key_mode_ ? 1.f : ratio);
             voice.ratio = play_ratio;
-            voice.speed = knob_speed * play_ratio;
+            voice.own_speed = SlotOwnSpeed(voice.slot);
+            voice.speed = (VoiceFollowsKnob(voice) ? knob_speed : voice.own_speed)
+                        * play_ratio;
             if(voice.stream_ch >= 0)
             {
                 // Streamed slot: positions are file frames.
@@ -4112,6 +4155,7 @@ private:
     bool loop_fx_pre_ = false;
     bool fx_pre_next_ = false;
     int   selected_slot_ = 0;
+    bool  picked_ = false; // a sound was picked (CHOMPI + key) or stored
     KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;
     bool  temp_waiting_ = false;
