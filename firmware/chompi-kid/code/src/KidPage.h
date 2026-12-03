@@ -839,28 +839,36 @@ namespace chompi
                         break;
                     }
                     // Trim knobs: loop > temp > selected slot.
-                    // Knob positions are the start and END POINTS (0..1);
-                    // the engine stores the end as the fraction cut from
-                    // the end, hence 1 - end.
+                    // Knob positions are the start and END POINTS (0..1)
+                    // in PLAYING order: in reverse, knob 2 is where the
+                    // sound starts playing (near the recording's end) and
+                    // knob 3 where it stops (TrimKnobsToFile). The engine
+                    // stores the end as the fraction cut from the end,
+                    // hence 1 - end.
                     int slot = -1;
                     const TrimTarget target = GetTrimTarget(&slot);
+                    float fs = 0.f, fe = 1.f;
+                    TrimKnobsToFile(target, enc_values_[1], enc_values_[2], &fs, &fe);
                     if(target == TrimTarget::LOOP)
                     {
                         // Fine, like a sample. The engine may hold the
                         // window a bit longer (50 ms minimum), so read the
                         // points back: the knob never runs past them.
-                        engine_->SetLoopWindow(enc_values_[1], enc_values_[2],
-                                               k == 2);
-                        enc_values_[1] = engine_->GetLoopTrimStartFrac();
-                        enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
+                        // The moving point is the file's end when knob 3
+                        // turns forward, or knob 2 turns in reverse.
+                        const bool rev = TrimReversed(target);
+                        engine_->SetLoopWindow(fs, fe, rev ? (k == 1) : (k == 2));
+                        TrimFileToKnobs(target, engine_->GetLoopTrimStartFrac(),
+                                        1.f - engine_->GetLoopTrimEndFrac(),
+                                        &enc_values_[1], &enc_values_[2]);
                     }
                     else if(target == TrimTarget::TEMP)
                     {
-                        engine_->SetTempTrim(enc_values_[1], 1.f - enc_values_[2]);
+                        engine_->SetTempTrim(fs, 1.f - fe);
                     }
                     else if(target == TrimTarget::SLOT)
                     {
-                        engine_->SetSlotTrim(slot, enc_values_[1], 1.f - enc_values_[2]);
+                        engine_->SetSlotTrim(slot, fs, 1.f - fe);
                         // A slot's trim persists (debounced, like the
                         // envelope and the sample volume).
                         trim_dirty_ = true;
@@ -983,14 +991,19 @@ namespace chompi
                             ? engine_->GetTempMeta()
                             : engine_->GetSlotMeta(slot);
                         // Back to the detected sound boundary, but never
-                        // past the other point (they never cross).
+                        // past the other point (they never cross). The
+                        // boundaries are in recording order; the knobs
+                        // in playing order.
+                        float auto1 = 0.f, auto2 = 1.f;
+                        TrimFileToKnobs(target, m.sound_start, m.sound_end,
+                                        &auto1, &auto2);
                         if(k == 1)
                             enc_values_[1] = daisysp::fclamp(
-                                m.sound_start, 0.f,
+                                auto1, 0.f,
                                 enc_values_[2] - kKidMinTrimWindow);
                         else
                             enc_values_[2] = daisysp::fclamp(
-                                m.sound_end,
+                                auto2,
                                 enc_values_[1] + kKidMinTrimWindow, 1.f);
                         ApplyKnob(k);
                         RecallTimingDisplay();
@@ -1226,6 +1239,71 @@ namespace chompi
             return TrimTarget::NONE;
         }
 
+        // ---- trim knobs follow the playing direction (Dec 3, Steve: "the
+        // offsets need to be adjusted when the sound plays backwards") ----
+        // The engine keeps trims in recording order (start = early in the
+        // recording). Knob 2 is where the sound STARTS PLAYING and knob 3
+        // where it STOPS, so in reverse they hold the recording's end and
+        // start, mirrored (and the keyboard display is mirrored to match,
+        // so the playhead always runs left to right).
+        bool TrimReversed(TrimTarget t) const
+        {
+            if(t == TrimTarget::LOOP)
+                return engine_->GetLoopReverse();
+            if(t == TrimTarget::TEMP || t == TrimTarget::SLOT)
+                return engine_->GetReverse();
+            return false;
+        }
+        // Recording-order points (fs, fe: start and end positions, 0..1)
+        // -> knob positions (k1 start, k2 end, playing order). Its own
+        // inverse.
+        void TrimFileToKnobs(TrimTarget t, float fs, float fe, float* k1, float* k2) const
+        {
+            if(TrimReversed(t))
+            {
+                const float a = 1.f - fe, b = 1.f - fs;
+                *k1 = a;
+                *k2 = b;
+            }
+            else
+            {
+                *k1 = fs;
+                *k2 = fe;
+            }
+        }
+        void TrimKnobsToFile(TrimTarget t, float k1, float k2, float* fs, float* fe) const
+        {
+            TrimFileToKnobs(t, k1, k2, fs, fe);
+        }
+        // The target's points in recording order. False for NONE.
+        bool ReadFileTrim(TrimTarget t, int slot, float* fs, float* fe) const
+        {
+            switch(t)
+            {
+                case TrimTarget::LOOP:
+                    *fs = engine_->GetLoopTrimStartFrac();
+                    *fe = 1.f - engine_->GetLoopTrimEndFrac();
+                    return true;
+                case TrimTarget::TEMP:
+                    *fs = engine_->GetTempTrimStart();
+                    *fe = 1.f - engine_->GetTempTrimEnd();
+                    return true;
+                case TrimTarget::SLOT:
+                    *fs = engine_->GetSlotTrimStart(slot);
+                    *fe = 1.f - engine_->GetSlotTrimEnd(slot);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        // Is the timing display's sound playing backwards? (Mirrored.)
+        bool DisplayReversed() const
+        {
+            if(timing_target_ == KidEngine::DisplayTarget::LOOP)
+                return engine_->GetLoopReverse();
+            return engine_->GetReverse();
+        }
+
         // Keep the trim knobs on the current target's values when the
         // target changes (so the knob position matches what it trims).
         // force = re-sync even if the target didn't change (page toggle).
@@ -1233,28 +1311,18 @@ namespace chompi
         {
             int slot = -1;
             const TrimTarget target = GetTrimTarget(&slot);
-            if(force || target != last_trim_target_ || slot != last_trim_slot_)
+            // Flipping into or out of reverse swaps which end each knob
+            // holds, so it re-syncs too.
+            const bool rev = TrimReversed(target);
+            if(force || target != last_trim_target_ || slot != last_trim_slot_
+               || rev != last_trim_reversed_)
             {
                 last_trim_target_ = target;
                 last_trim_slot_ = slot;
-                switch(target)
-                {
-                    // Knob 3 holds the END POINT (1 = the very end); the
-                    // engine stores the fraction cut from the end.
-                    case TrimTarget::LOOP:
-                        enc_values_[1] = engine_->GetLoopTrimStartFrac();
-                        enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
-                        break;
-                    case TrimTarget::TEMP:
-                        enc_values_[1] = engine_->GetTempTrimStart();
-                        enc_values_[2] = 1.f - engine_->GetTempTrimEnd();
-                        break;
-                    case TrimTarget::SLOT:
-                        enc_values_[1] = engine_->GetSlotTrimStart(slot);
-                        enc_values_[2] = 1.f - engine_->GetSlotTrimEnd(slot);
-                        break;
-                    case TrimTarget::NONE: break; // leave the positions
-                }
+                last_trim_reversed_ = rev;
+                float fs = 0.f, fe = 1.f;
+                if(ReadFileTrim(target, slot, &fs, &fe))
+                    TrimFileToKnobs(target, fs, fe, &enc_values_[1], &enc_values_[2]);
                 // A crossed pair (saved by an older build) played the
                 // whole recording from the start point: show that, with
                 // the end at the very end, so the next turn starts clean.
@@ -1266,8 +1334,9 @@ namespace chompi
             {
                 // The loop's auto-trim (main loop, right after the loop
                 // closes) can move the end without changing the target.
-                const float ls = engine_->GetLoopTrimStartFrac();
-                const float le = 1.f - engine_->GetLoopTrimEndFrac();
+                float ls = 0.f, le = 1.f;
+                ReadFileTrim(target, slot, &ls, &le);
+                TrimFileToKnobs(target, ls, le, &ls, &le);
                 if(fabsf(ls - enc_values_[1]) > 0.005f
                    || fabsf(le - enc_values_[2]) > 0.005f)
                 {
@@ -1279,8 +1348,9 @@ namespace chompi
             {
                 // A fresh temp recording (or its auto-trim) can move the
                 // trims without changing the target.
-                const float ts = engine_->GetTempTrimStart();
-                const float te = 1.f - engine_->GetTempTrimEnd();
+                float ts = 0.f, te = 1.f;
+                ReadFileTrim(target, slot, &ts, &te);
+                TrimFileToKnobs(target, ts, te, &ts, &te);
                 if(fabsf(ts - enc_values_[1]) > 0.005f
                    || fabsf(te - enc_values_[2]) > 0.005f)
                 {
@@ -1799,7 +1869,19 @@ namespace chompi
                 return;
             float start_frac = 0.f, end_frac = 1.f;
             engine_->GetDisplayWindow(timing_target_, timing_slot_, &start_frac, &end_frac);
-            const float playhead = engine_->GetDisplayPlayhead(timing_target_, timing_slot_);
+            float playhead = engine_->GetDisplayPlayhead(timing_target_, timing_slot_);
+            // Reverse: mirror the whole picture, so the keys show the
+            // sound in the order it plays — start point (knob 2) on the
+            // left, playhead running left to right — matching the knobs.
+            const bool mirror = DisplayReversed();
+            if(mirror)
+            {
+                const float a = 1.f - end_frac, b = 1.f - start_frac;
+                start_frac = a;
+                end_frac = b;
+                if(playhead >= 0.f)
+                    playhead = 1.f - playhead;
+            }
             // Continuous key index of the playhead. The playhead is 0..1
             // INSIDE the trim window, so map it through the window to an
             // absolute fraction first — otherwise it sweeps end-to-end
@@ -1882,7 +1964,7 @@ namespace chompi
                 float b = 0.f;
                 if(s > start_key && s < end_key)
                 {
-                    const float pk = timing_peaks_[s];
+                    const float pk = timing_peaks_[mirror ? 14 - s : s];
                     b = ((pk > kWaveFloor) ? pk : kWaveFloor) * timing_brightness_;
                 }
                 SetSmtLedFloat(led_map[sw], b, b, b);
@@ -2407,6 +2489,9 @@ namespace chompi
                     sound_start = m.sound_start;
                     sound_end = m.sound_end;
                 }
+                // In playing order, like the knobs.
+                TrimFileToKnobs(target, sound_start, sound_end,
+                                &sound_start, &sound_end);
                 const bool start_past = has_sound
                                         && (enc_values_[1] > sound_start + 0.001f);
                 // Knob 3 is the end point: past = left of the sound's end.
@@ -2701,6 +2786,7 @@ namespace chompi
 
         // CHOMPI hold-to-record / tap-to-select / double-tap to latch.
         bool chompi_held_ = false;
+        bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;
         uint32_t select_armed_until_ = 0;
         // Latched recording (double-tap CHOMPI): keeps recording with
