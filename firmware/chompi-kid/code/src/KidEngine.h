@@ -264,6 +264,7 @@ struct KidVoice
     bool looping = false; // loop-sourced slot: loops; re-press stops it
     float pos = 0.f;        // read position, stereo frames (float for varispeed)
     float speed = 1.f;      // signed playback speed; negative = reverse
+    float ratio = 1.f;      // key transposition; speed = knob speed x ratio
     float start_frame = 0.f, end_frame = 0.f;
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
     float env = 0.f;        // amplitude envelope 0..1
@@ -452,21 +453,21 @@ public:
     }
 
     // ---- UI-facing setters (main loop; plain float writes, ISR-safe) --------
-    // Knob 1: speed. v in 0..1. < 0.08 = reverse (0 -> -1x, 0.08 -> 0);
-    // >= 0.08: 2^((v-0.5)*2), so 0.5 = 1x, 1 = 2x, 0.08 ~= 0.57x.
     // ---- speed knob curve (knob 1 and the loop's knob 5) ----
     // Centre = 1x (the kid default), right half 1x..2x as before. The
-    // left half now reaches TAPE's low end (Dec 3, Steve: "doesn't go
-    // down to low frequencies the way it does in tape"): before, the
-    // forward travel bottomed out at ~0.56x and then jumped into
-    // reverse. Now, like TAPE's free pitch, it slows smoothly to a
-    // near-stop and turns around through zero:
-    //   1.00 .. 0.50  1x .. 2x      (log, as before)
-    //   0.50 .. 0.33  1x .. 0.5x    (log, same feel as the right half)
-    //   0.33 .. 0.15  0.5x .. 0.01x (linear, TAPE's bottom segment)
-    //   0.15 .. 0     reverse, 0.01x .. 1x
-    static constexpr float kSpeedRevEdge = .15f;
-    static constexpr float kSpeedHalfEdge = .33f;
+    // left half reaches TAPE's low end (Dec 3, Steve: "doesn't go down
+    // to low frequencies the way it does in tape"): it slows smoothly
+    // to a near-stop and turns around through zero, and reverse then
+    // speeds up to 2x, like TAPE (Dec 3, Steve: "reverse also seems
+    // weird ... it stops varying pitch when it's going backwards" —
+    // reverse was only the last 8 clicks and topped out at 1x).
+    //   1.00 .. 0.50  forward 1x .. 2x      (log, as before)
+    //   0.50 .. 0.35  forward 1x .. 0.5x    (log)
+    //   0.35 .. 0.22  forward 0.5x .. 0.01x (linear, TAPE's bottom)
+    //   0.22 .. 0     reverse 0.01x .. 2x   (the same shape, mirrored:
+    //                 linear to 0.5x, log to 1x, log to 2x)
+    static constexpr float kSpeedRevEdge = .22f;
+    static constexpr float kSpeedHalfEdge = .35f;
     static constexpr float kSpeedMin = .01f;
     static float KnobToSpeed(float v, bool* reverse)
     {
@@ -474,7 +475,12 @@ public:
         if(v < kSpeedRevEdge)
         {
             *reverse = true;
-            return kSpeedMin + (kSpeedRevEdge - v) / kSpeedRevEdge * (1.f - kSpeedMin);
+            const float u = (kSpeedRevEdge - v) / kSpeedRevEdge; // 0 at edge, 1 at end
+            if(u < .35f)
+                return kSpeedMin + u / .35f * (.5f - kSpeedMin);
+            if(u < .65f)
+                return powf(2.f, (u - .65f) / .3f);       // .5x .. 1x
+            return powf(2.f, (u - .65f) / .35f);          // 1x .. 2x
         }
         *reverse = false;
         if(v < kSpeedHalfEdge)
@@ -910,6 +916,19 @@ public:
     // Called from the audio callback before Process().
     void Prepare()
     {
+        // Sounding notes follow the speed knob live, like TAPE's global
+        // pitch (Dec 3: before, a note kept the speed it started with,
+        // so turning the knob — forward or reverse — only changed the
+        // next note). Crossing into reverse turns a sounding note around.
+        {
+            const float knob_speed = reverse_ ? -speed_ : speed_;
+            for(size_t i = 0; i < kKidMaxPoly; i++)
+            {
+                KidVoice& v = voices_[i];
+                if(v.active && !v.sine)
+                    v.speed = knob_speed * v.ratio;
+            }
+        }
         while(!request_fifo.IsEmpty())
         {
             KidKeyRequest req = request_fifo.PopFront();
@@ -3126,6 +3145,7 @@ private:
             const float play_ratio = is_default_tone
                 ? ratio
                 : (per_key_mode_ ? 1.f : ratio);
+            voice.ratio = play_ratio;
             voice.speed = knob_speed * play_ratio;
             if(voice.stream_ch >= 0)
             {
