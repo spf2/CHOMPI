@@ -215,6 +215,7 @@ namespace chompi
                 if(pressed)
                 {
                     chompi_held_ = true;
+                    chompi_hold_recorded_ = false;
                     chompi_press_time_ = now;
                 }
                 else if(released)
@@ -1270,10 +1271,15 @@ namespace chompi
                 record_latched_ = false;
 
             // ---- CHOMPI hold (~1 s) -> start a temp recording ----
-            if(chompi_held_ && !engine_->IsRecording() && !engine_->IsLoopRecording()
+            // One recording per hold: when the 7 s buffer fills with
+            // CHOMPI still held, the recording stops and is kept; it
+            // used to start a new one at once, erasing it (Dec 3, Steve).
+            if(chompi_held_ && !chompi_hold_recorded_
+               && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
             {
                 engine_->StartTempRecord(PickRecordSource());
+                chompi_hold_recorded_ = true;
                 select_armed_until_ = 0; // not a tap anymore
             }
 
@@ -2601,8 +2607,15 @@ namespace chompi
             // for 3 s: otherwise it would be invisible until the next boot.
             if(engine_->MetaSaveFailedRecently(now_))
                 store_failed = true;
+            // Recording: solid red, blinking fast in the last second
+            // before the 7 s buffer is full. When it fills, the red goes
+            // off and CHOMPI turns blue (a sound is waiting), the same as
+            // letting go (Dec 3, Steve: "maybe red light goes off").
             if(engine_->IsRecording())
-                SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+            {
+                if(engine_->TempSecondsLeft() > 1.f || ((now_ / 100) % 2) == 0)
+                    SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+            }
             else if(store_failed)
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
             else if(storing)
@@ -3091,6 +3104,7 @@ namespace chompi
 
         // CHOMPI hold-to-record / tap-to-select / double-tap to latch.
         bool chompi_held_ = false;
+        bool chompi_hold_recorded_ = false; // this hold already recorded
         bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;
         uint32_t select_armed_until_ = 0;

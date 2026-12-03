@@ -1006,6 +1006,11 @@ public:
     }
     inline const KidSlotMeta& GetTempMeta() const { return temp_meta_; }
     inline bool TempWaiting() const { return temp_waiting_; }
+    // Seconds of room left in the 7 s temp buffer while recording.
+    inline float TempSecondsLeft() const
+    {
+        return (float)(temp_.capacity_frames - temp_.Length()) / sr_;
+    }
 
     // Base pitch (MIDI note, float) for the pitch guide: the detected
     // pitch of the current sound — the waiting temp, else the selected
@@ -2729,7 +2734,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-6";
+    static constexpr const char* kKidFwTag = "meta-log-7";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
