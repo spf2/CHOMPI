@@ -1890,7 +1890,7 @@ public:
         return false;
     }
 
-    enum class StoreKind { NONE, TEMP, LOOP, CLEAR };
+    enum class StoreKind { NONE, TEMP, LOOP, SLOT, CLEAR };
     // Store result, for the UI to show success/failure on the slot key:
     // green flash on success, red flash on failure. Set by BeginStore /
     // PollStore (main loop only); read by KidPage::DrawLeds (any context —
@@ -1932,6 +1932,17 @@ public:
             store_kind_ = StoreKind::LOOP;
         else if(IsLoopRecording() || IsLoopArmed())
             return false; // mid-record: do nothing, never clear by accident
+        else if(!per_key_mode_ && SlotHasRecording(selected_slot_))
+            // Nothing waiting, but a sound is selected (chromatic): store
+            // that sound as edited (its trims, envelope, volume). Onto
+            // its own slot this saves it in place; onto another slot it
+            // copies it there. (Dec 3, Steve: "i should be able to modify
+            // a sample and then overwrite it. it seemed to clear it
+            // accidentally" — before, nothing waiting always meant CLEAR,
+            // so saving an edited slot back over itself wiped it.)
+            // Clearing still works: select an empty slot first, then
+            // hold the slot to clear (and per-key mode clears as before).
+            store_kind_ = StoreKind::SLOT;
         else
             store_kind_ = StoreKind::CLEAR;
 
@@ -1957,8 +1968,52 @@ public:
             return true;
         }
 
+        if(store_kind_ == StoreKind::SLOT)
+        {
+            const int src_slot = selected_slot_;
+            if(src_slot == slot)
+            {
+                // Save in place: the audio is already on the card; the
+                // edits live in the metadata. Write it now.
+                SaveSlotMeta();
+                store_kind_ = StoreKind::NONE;
+                store_active_ = false;
+                SetStoreResult(StoreResult::OK, slot,
+                               daisy::System::GetNow() + kStoreOkMs);
+                return true;
+            }
+            if(slot_meta_[src_slot].source != KidSlotSource::MIC
+               || slots_[src_slot].Empty())
+            {
+                // A loop-sourced slot streams from its file and has no
+                // RAM copy to write from: copying it isn't supported.
+                // Leave the destination untouched and show the red
+                // "didn't save" flash.
+                store_kind_ = StoreKind::NONE;
+                store_active_ = false;
+                SetStoreResult(StoreResult::FAIL, slot,
+                               daisy::System::GetNow() + kStoreFailMs);
+                return true;
+            }
+        }
+
         StopAllVoices();
-        if(store_kind_ == StoreKind::TEMP)
+        if(store_kind_ == StoreKind::SLOT)
+        {
+            // Copy the selected (edited) slot into this one, with its
+            // trims, envelope, volume and waveform.
+            const int src_slot = selected_slot_;
+            const KidBuffer& src = slots_[src_slot];
+            dst.Clear(); // ISR voices go silent while we copy
+            const size_t frames = src.Length();
+            std::copy(&src.mem[0], &src.mem[frames * 2], &dst.mem[0]);
+            dst.length_frames = frames;
+            meta = slot_meta_[src_slot];
+            store_src_ = &dst;
+            store_src_offset_ = 0;
+            store_total_frames_ = frames;
+        }
+        else if(store_kind_ == StoreKind::TEMP)
         {
             // Mic recording: RAM-loaded. Copy to the slot, inherit the temp's
             // boundaries/trims/waveform.

@@ -328,7 +328,22 @@ namespace chompi
                             // A tap: select the slot (chromatic only — in
                             // per-key mode there is nothing to select).
                             if(!engine_->GetPerKeyMode())
+                            {
+                                // Switching to another sound starts it
+                                // clean: speed 1x, FX off, like a new
+                                // recording (Dec 3, Steve: "adjustments
+                                // to one sample should not carry over
+                                // when switching to the next"). Trims,
+                                // envelope and volume are the slot's own
+                                // and come with it. Re-picking the same
+                                // slot keeps the current settings.
+                                const bool switching =
+                                    store_slot_ != engine_->GetSelectedSlot()
+                                    || engine_->TempWaiting();
                                 engine_->SelectSlot(store_slot_);
+                                if(switching)
+                                    ResetForNewSample();
+                            }
                         }
                         // A hold >= 1 s already stored in TickHolds().
                         store_pending_ = false;

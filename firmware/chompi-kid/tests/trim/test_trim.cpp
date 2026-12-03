@@ -91,6 +91,25 @@ int main(){
     printf("  loop auto-trim: window %.2f s (beat %.2f s), start %.3f\n", len_s, bf/48000.f, eng.GetLoopTrimStartFrac());
     Check(eng.GetLoopTrimEndFrac() > 0.1f, "trailing silence trimmed from the new loop");
     Check(eng.GetLoopWindowFrames() % bf == 0, "trimmed loop is a whole number of beats"); }
+  // 9. storing with nothing waiting keeps an edited slot (Dec 3)
+  {
+    eng.ClearLoop(); Run(100);
+    in_amp=0.3f; eng.StartTempRecord(KidRecordSource::MIC); Run(2000); eng.StopTempRecord(); in_amp=0;
+    eng.PollAutoTrim(); Run(10);
+    eng.BeginStore(3); while(!eng.PollStore()){} Run(10);
+    Check(eng.SlotHasRecording(3), "temp stored into slot 3");
+    eng.SelectSlot(3); Run(10);
+    eng.SetSlotTrim(3, 0.2f, 0.1f);
+    eng.BeginStore(3); while(!eng.PollStore()){} Run(10);
+    Check(eng.SlotHasRecording(3) && fabsf(eng.GetSlotTrimStart(3)-0.2f)<1e-4f,
+          "saving an edited slot over itself keeps it (no clear)");
+    eng.BeginStore(5); while(!eng.PollStore()){} Run(10);
+    Check(eng.SlotHasRecording(5) && fabsf(eng.GetSlotTrimStart(5)-0.2f)<1e-4f,
+          "storing onto another slot copies the edited sound");
+    eng.SelectSlot(7); Run(10);
+    eng.BeginStore(5); while(!eng.PollStore()){} Run(10);
+    Check(!eng.SlotHasRecording(5), "with an empty slot selected, the hold still clears");
+  }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;
 }
