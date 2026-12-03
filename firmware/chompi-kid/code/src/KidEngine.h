@@ -2486,7 +2486,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-4";
+    static constexpr const char* kKidFwTag = "meta-log-5";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;

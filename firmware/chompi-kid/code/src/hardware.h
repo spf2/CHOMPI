@@ -290,7 +290,7 @@ namespace chompi
         }
 
         /** Blocking battery reading at boot (before the UI and audio start),
-         *  so the boot battery bars show a real level, not the default. */
+         *  so the boot smile's teeth show a real level, not the default. */
         void BootBattCheck()
         {
             #if NO_BATT

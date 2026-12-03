@@ -155,7 +155,7 @@ int main(void)
     System::Delay(100);
     f_mount(&fsi.GetSDFileSystem(), fsi.GetSDPath(), 1);
 
-    // Real battery reading for the boot battery bars (see BootBattCheck).
+    // Real battery reading for the boot smile's teeth (see BootBattCheck).
     hw.BootBattCheck();
 
     LedSetup();

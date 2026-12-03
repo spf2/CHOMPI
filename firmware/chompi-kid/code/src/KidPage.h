@@ -69,8 +69,9 @@
  *      (turning = adjusting). Reset-all needs no gesture — a power cycle resets
  *      everything (deterministic boot).
  *    - Boot: a one-shot chaotic rainbow flash across the white
- *      keys only (~1.5 s), resolving into a white smiley face (two
- *      eyes + a brightness-arc smile, ~one beat), then fading to normal
+ *      keys only (~1.5 s), resolving into a smiley face (two
+ *      eyes + a smile whose teeth show the battery: missing teeth =
+ *      lower charge, filling in while charging), then fading to normal
  *      (~0.4 s). Purely visual, the device is playable underneath
  *      it, and a key press ends the animation early (flashing or
  *      smile).
@@ -2280,7 +2281,7 @@ namespace chompi
         }
 
         // Compose the frame, then ALWAYS send it. The boot phases (slot-load
-        // bar, battery bar, rainbow, smile) return early out of
+        // bar, rainbow, smile) return early out of
         // ComposeLeds. Before Dec 3 that early return also skipped
         // fill_led_data(), so no boot frame ever reached the LEDs and the
         // keys stayed dark through the whole boot (Steve Dec 3: the
@@ -2336,65 +2337,9 @@ namespace chompi
                 return;
             }
 
-            // ---- battery indicator (2 s, after loading, before the smile) ----
-            // Shows the charge level as a bar on the white keys, no key
-            // press needed. FULL = 15 keys green (charger reports done),
-            // HIGH = 10 green (above 3.3 V), MEDIUM = 5 amber (below
-            // 3.3 V: charge it), LOW = 2 red. The charger chip has no fuel
-            // gauge, so these are the only levels it can tell apart. The
-            // level is read at boot (Hardware::BootBattCheck) before this
-            // shows; before Dec 3 it never was, so it always showed amber.
-            if(!batt_shown_)
-            {
-                if(hw_ != nullptr)
-                    hw_->BMCMediumBattCheck();
-                if(batt_show_start_ == 0)
-                    batt_show_start_ = now_;
-                if(now_ - batt_show_start_ < kBattShowMs)
-                {
-                    int lit = 5;
-                    float r = 1.f, g = 0.6f, b = 0.f; // MEDIUM amber
-                    if(hw_ != nullptr)
-                    {
-                        const auto lvl = hw_->GetBatteryLevel();
-                        if(lvl == Hardware::BatteryLevel::FULL)
-                        {
-                            lit = 15;
-                            r = 0.f; g = 1.f; b = 0.3f;
-                        }
-                        else if(lvl == Hardware::BatteryLevel::HIGH)
-                        {
-                            lit = 10;
-                            r = 0.f; g = 1.f; b = 0.3f;
-                        }
-                        else if(lvl == Hardware::BatteryLevel::LOW)
-                        {
-                            lit = 2;
-                            r = 1.f; g = 0.f; b = 0.f;
-                        }
-                    }
-                    // Charging (plugged in, not yet done): the bars
-                    // breathe, so "charging" reads differently from
-                    // "running on battery" (Dec 3, Steve).
-                    if(hw_ != nullptr && hw_->IsCharging())
-                    {
-                        const float ph = (float)(now_ - batt_show_start_) / 1000.f;
-                        const float br = .55f - .45f * cosf(6.2831853f * ph);
-                        r *= br; g *= br; b *= br;
-                    }
-                    for(int s = 0; s < 15; s++)
-                    {
-                        if(s >= lit)
-                            break;
-                        const int sw = white_swid_[s];
-                        if(sw == 0)
-                            continue;
-                        SetSmtLedFloat(led_map[sw], r, g, b);
-                    }
-                    return;
-                }
-                batt_shown_ = true;
-            }
+            // (The battery bars that used to show here for 2 s are now
+            // the smile's teeth: see SmileTeeth. Dec 3, Steve: "combine
+            // smile and battery indicator ... missing teeth".)
 
             // ---- boot animation: chaotic rainbow flashing,
             //      fading out, resolving into a white smiley face ----
@@ -2550,15 +2495,25 @@ namespace chompi
                     // TEMP (meta-log build): green eyes say this build runs.
                     SetPthLedFloat(kBootEyePthL, 0.f, fade, 0.f);
                     SetPthLedFloat(kBootEyePthR, 0.f, fade, 0.f);
-                    // Mouth ends (black keys).
-                    SetSmtLedFloat(led_map[kBootMouthBlackL],
-                                   fade, fade, fade); // D#3
-                    SetSmtLedFloat(led_map[kBootMouthBlackR],
-                                   fade, fade, fade); // A#4
-                    // Mouth middle (white keys E3..A4).
-                    for(int w = 2; w <= 12; w++)
-                        SetSmtLedFloat(led_map[white_swid_[w]],
-                                       fade, fade, fade);
+                    // Mouth = battery (Dec 3, Steve: "missing teeth"):
+                    // 13 teeth, D#3, white E3..A4, A#4. Full = every
+                    // tooth green; OK = two gaps, green; low = every
+                    // other tooth gone, amber; very low = three teeth,
+                    // red. Charging: the gaps fill in left to right,
+                    // then start again.
+                    float tr, tg, tb;
+                    const uint16_t teeth = SmileTeeth(boot_el - smile_start, &tr, &tg, &tb);
+                    for(int t = 0; t < kMouthTeeth; t++)
+                    {
+                        if(!(teeth & (1u << t)))
+                            continue;
+                        const int sw = (t == 0) ? kBootMouthBlackL
+                                     : (t == kMouthTeeth - 1) ? kBootMouthBlackR
+                                     : white_swid_[t + 1];
+                        if(sw == 0)
+                            continue;
+                        SetSmtLedFloat(led_map[sw], tr * fade, tg * fade, tb * fade);
+                    }
                     return;
                 }
                 boot_anim_done_ = true;
@@ -3001,7 +2956,7 @@ namespace chompi
         static const uint32_t kDisplayFadeMs = 400;     // timing-display fade-out
         // Rainbow dropped (Steve Dec 3: "we can also drop the rainbow. just
         // go to smile when it is ready"): both rainbow phases are 0 ms, so
-        // once the slots are loaded (and the battery bars shown) the boot
+        // once the slots are loaded the boot
         // goes straight to the smile. The rainbow code is left in place.
         static const uint32_t kBootAnimMs = 0;          // was 2000: chaotic flashing
         static const uint32_t kBootFlashMinMs = 100;    // per-key toggle interval, min
@@ -3017,6 +2972,59 @@ namespace chompi
         // chromatic). Middle is white indices 2..12 (E3..A4).
         static const int kBootMouthBlackL = 12; // D#3
         static const int kBootMouthBlackR = 31; // A#4
+        static const int kMouthTeeth = 13;      // D#3, E3..A4 (11), A#4
+        static const uint32_t kChargeFillMs = 1500;  // gaps fill in...
+        static const uint32_t kChargeHoldMs = 600;   // ...then hold full
+
+    public:
+        // Which teeth the boot smile shows (bit t = tooth t, left to
+        // right) and their colour, from the battery level read at boot
+        // (Hardware::BootBattCheck; the charger chip can only tell these
+        // four apart). el = ms since the smile started.
+        static uint16_t SmileTeethFor(int level, bool charging, uint32_t el,
+                                      float* r, float* g, float* b)
+        {
+            const uint16_t all = (1u << kMouthTeeth) - 1;
+            uint16_t m = all;
+            *r = 0.f; *g = 1.f; *b = .3f; // green
+            if(level == 2)      // HIGH: a couple of teeth missing
+                m = all & ~((1u << 4) | (1u << 8));
+            else if(level == 1) // MEDIUM: every other tooth gone, amber
+            {
+                m = 0x1555; // 0,2,4,...,12
+                *r = 1.f; *g = .6f; *b = 0.f;
+            }
+            else if(level == 0) // LOW: three teeth, red
+            {
+                m = (1u << 0) | (1u << 6) | (1u << 12);
+                *r = 1.f; *g = 0.f; *b = 0.f;
+            }
+            if(charging && m != all)
+            {
+                const uint32_t ph = el % (kChargeFillMs + kChargeHoldMs);
+                const int filled = (ph >= kChargeFillMs)
+                    ? kMouthTeeth
+                    : (int)((ph * (uint32_t)(kMouthTeeth + 1)) / kChargeFillMs);
+                for(int t = 0; t < filled && t < kMouthTeeth; t++)
+                    m |= (1u << t);
+            }
+            return m;
+        }
+    private:
+        uint16_t SmileTeeth(uint32_t el, float* r, float* g, float* b)
+        {
+            int level = 1; // no hardware: show MEDIUM
+            bool charging = false;
+            if(hw_ != nullptr)
+            {
+                const auto lvl = hw_->GetBatteryLevel();
+                level = (lvl == Hardware::BatteryLevel::FULL) ? 3
+                      : (lvl == Hardware::BatteryLevel::HIGH) ? 2
+                      : (lvl == Hardware::BatteryLevel::LOW) ? 0 : 1;
+                charging = hw_->IsCharging();
+            }
+            return SmileTeethFor(level, charging, el, r, g, b);
+        }
 
         // ---- key tables (copied from WAVE's NormalPage — same hardware) ----
         // SwId -> MIDI note (0x30..0x48 = C3..C5 for the 25 keys).
@@ -3167,17 +3175,6 @@ namespace chompi
         bool boot_anim_started_ = false;
         bool boot_anim_done_ = false;
         uint32_t boot_anim_start_ = 0;
-        // Battery indicator at boot (Steve Dec 3): after the slot load
-        // finishes and before the rainbow/smile, show the charge level
-        // as a bar on the white keys for 2 s — no key press needed.
-        // FULL = 15 keys green, HIGH = 10 green, MEDIUM = 5 amber,
-        // LOW = 2 red. The level comes from the hardware battery check
-        // (coarse: >3.3 V HIGH, <3.3 V MEDIUM); BMCMediumBattCheck is
-        // nudged each frame so the reading is fresh, not the boot
-        // default (MEDIUM).
-        bool batt_shown_ = false;
-        uint32_t batt_show_start_ = 0;
-        static const uint32_t kBattShowMs = 2000;
         // Keys already down when the boot animation starts (bitmask
         // over sw 7..31). A key held from before boot — or a phantom
         // press from shift-register junk — must NOT kill the animation
