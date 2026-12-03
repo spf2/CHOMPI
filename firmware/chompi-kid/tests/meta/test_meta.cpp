@@ -8,7 +8,7 @@ using namespace chompi;
 static const size_t BS = 24;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2), pre(kKidSlotFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
 static KidEngine* eng=nullptr;
@@ -23,7 +23,7 @@ static void MainLoopPass(){ eng->PollBeginStore(); eng->PollStore(); eng->PollAu
 static void Boot(){
   delete eng; eng=new KidEngine();
   std::fill(slots.begin(),slots.end(),0); std::fill(tmp.begin(),tmp.end(),0);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),snap.data(),base.data(),strm.data(),tone.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),snap.data(),base.data(),strm.data(),tone.data(),pre.data());
   eng->BeginSlotLoad(); while(!eng->PollSlotLoad()){}
   for(int i=0;i<20;i++){ MainLoopPass(); Run(4); }
 }
@@ -204,6 +204,23 @@ int main(){
     eng->ComputeSustain(nb,nk,&no);
     printf("  noise: loop %.0f..%.0f, crossfade %.1f ms, fade %.1f dB/s\n", no.ls, no.le, no.xf/48.f, no.lnk*48000.f*8.6858896f);
     Check(no.ok && !no.pitched && no.xf>=.04f*48000.f && no.ls>=.02f*48000.f, "sustain: a sound with no pitch loops its tail with a long crossfade");
+  }
+  // CHOMPI pre-roll (Dec 3, Steve: recording "feels a little janky bc key
+  // doesn't respond for 1s"): a hold records from the press, and a tap
+  // leaves the waiting sound alone
+  {
+    Boot(); Run(20);
+    in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(400); eng->StopTempRecord(); in_amp=0;
+    const float before=eng->GetTempSeconds();
+    // a tap: pre-roll for 200 ms, then thrown away
+    in_amp=.2f; eng->BeginPreroll(KidRecordSource::MIC); Run(400); eng->CancelPreroll(); in_amp=0; Run(10);
+    Check(eng->TempWaiting() && !eng->IsRecording() && eng->GetTempSeconds()==before, "pre-roll: a CHOMPI tap leaves the waiting sound alone");
+    // a hold: 1 s of pre-roll, then the recording starts and keeps it
+    in_amp=.3f; eng->BeginPreroll(KidRecordSource::MIC); Run(2000); // 1 s
+    eng->StartTempRecord(KidRecordSource::MIC); Run(1000); eng->StopTempRecord(); in_amp=0;
+    const float secs=(eng->GetTempSeconds());
+    printf("  held CHOMPI 1 s then recorded 0.5 s more: the sound is %.2f s\n", secs);
+    Check(secs>1.45f && secs<1.55f, "pre-roll: a hold records from the press, not from 1 s later");
   }
   // kid_log.txt: every boot and every save attempt is written down
   {

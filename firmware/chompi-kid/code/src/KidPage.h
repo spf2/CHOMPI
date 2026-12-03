@@ -217,6 +217,11 @@ namespace chompi
                     chompi_held_ = true;
                     chompi_hold_recorded_ = false;
                     chompi_press_time_ = now;
+                    // Start capturing now: if this becomes a hold, the
+                    // recording begins at the press, not 1 s later.
+                    if(!engine_->IsRecording() && !engine_->IsLoopRecording()
+                       && !engine_->IsLoopArmed())
+                        engine_->BeginPreroll(PickRecordSource());
                 }
                 else if(released)
                 {
@@ -260,6 +265,9 @@ namespace chompi
                     }
                     // A long hold that did not start a recording (e.g. the
                     // temp buffer filled first) is neither tap nor record.
+                    // A tap's pre-roll is thrown away (a double tap's
+                    // second press became the latched recording above).
+                    engine_->CancelPreroll();
                 }
                 return true;
             }
@@ -2615,6 +2623,15 @@ namespace chompi
             {
                 if(engine_->TempSecondsLeft() > 1.f || ((now_ / 100) % 2) == 0)
                     SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+            }
+            else if(chompi_held_ && engine_->IsPrerolling())
+            {
+                // Held, already capturing: red from the press, brightening
+                // to full red at 1 s, when it counts as a recording.
+                float f = (float)(now_ - chompi_press_time_) / (float)kChompiHoldMs;
+                if(f > 1.f)
+                    f = 1.f;
+                SetPthLedFloat(kPthChompi, .2f + .8f * f, 0.f, 0.f);
             }
             else if(store_failed)
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);

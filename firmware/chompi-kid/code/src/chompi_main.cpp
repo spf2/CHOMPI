@@ -47,6 +47,7 @@ int16_t DSY_SDRAM_BSS snap_mem[kKidLoopFrames * 2];
 int16_t DSY_SDRAM_BSS base_mem[kKidLoopFrames * 2];
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS default_tone_mem[kKidDefaultToneFrames * 2];
+int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
 
 volatile bool booting = true;
 uint32_t uit, now;
@@ -175,7 +176,8 @@ int main(void)
                 &snap_mem[0],
                 &base_mem[0],
                 &stream_mem[0],
-                &default_tone_mem[0]);
+                &default_tone_mem[0],
+                &preroll_mem[0]);
 
     now = daisy::System::GetNow();
     uit = now;

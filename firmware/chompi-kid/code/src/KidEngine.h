@@ -349,13 +349,16 @@ public:
               int16_t* snap_mem,
               int16_t* base_mem, // base loop (before any overdub)
               int16_t* stream_mem, // kKidMaxStreams * 2 * kKidStreamChunkFrames * 2
-              int16_t* default_tone_mem) // kKidDefaultToneFrames * 2 int16
+              int16_t* default_tone_mem, // kKidDefaultToneFrames * 2 int16
+              int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
     {
         sr_ = samplerate;
 
         for(size_t s = 0; s < kKidNumSlots; s++)
             slots_[s].Init(&slot_mem[s * kKidSlotFrames * 2], kKidSlotFrames);
         temp_.Init(temp_mem, kKidSlotFrames);
+        if(preroll_mem != nullptr)
+            preroll_.Init(preroll_mem, kKidSlotFrames);
         loop_.Init(loop_mem, kKidLoopFrames);
         snap_.Init(snap_mem, kKidLoopFrames);
         base_.Init(base_mem, kKidLoopFrames);
@@ -1006,6 +1009,7 @@ public:
     }
     inline const KidSlotMeta& GetTempMeta() const { return temp_meta_; }
     inline bool TempWaiting() const { return temp_waiting_; }
+    inline float GetTempSeconds() const { return (float)temp_.Length() / sr_; }
     // Seconds of room left in the 7 s temp buffer while recording.
     inline float TempSecondsLeft() const
     {
@@ -1173,8 +1177,49 @@ public:
     inline KidRecordSource GetRecordSource() const { return record_source_; }
 
     // source: MIC (in[0]), LINE_IN (in[2]/in[3] stereo), RESAMPLE (master).
+    // Pre-roll (Dec 3, Steve: recording "feels a little janky bc key
+    // doesn't respond for 1s"). A CHOMPI press could be a tap (pick a
+    // sound) or the start of a hold (record), and only 1 s tells them
+    // apart. So the press starts capturing at once into a second buffer,
+    // leaving any waiting sound alone; if it becomes a hold, that buffer
+    // becomes the recording, so it begins at the press, not 1 s later.
+    // A tap throws it away.
+    void BeginPreroll(KidRecordSource source)
+    {
+        if(preroll_.mem == nullptr || recording_)
+            return;
+        preroll_.Clear();
+        preroll_source_ = source;
+        rec_env_target_ = 1.f;
+        rec_env_ = 0.f;
+        prerolling_ = true;
+    }
+    void CancelPreroll() { prerolling_ = false; }
+    inline bool IsPrerolling() const { return prerolling_; }
+
     void StartTempRecord(KidRecordSource source)
     {
+        if(prerolling_ && source == preroll_source_ && preroll_.mem != nullptr)
+        {
+            // The pre-roll becomes the temp: swap the two buffers (no
+            // copy; Draw runs in the audio ISR, so nothing reads them
+            // halfway). Clear() bumps the temp's generation, so a voice
+            // still playing the old temp stops reading it. Other voices
+            // keep playing: they are already part of a resample.
+            temp_.Clear();
+            int16_t* m = temp_.mem;
+            temp_.mem = preroll_.mem;
+            temp_.length_frames = preroll_.length_frames;
+            preroll_.mem = m;
+            preroll_.Clear();
+            prerolling_ = false;
+            temp_meta_ = KidSlotMeta();
+            record_source_ = source;
+            rec_env_target_ = 1.f; // keep rec_env_: it is mid-recording
+            recording_ = true;
+            return;
+        }
+        prerolling_ = false;
         // Stop any voice currently playing from the temp buffer BEFORE
         // clearing it: a temp voice reads temp_.mem in the ISR, and if a
         // new recording overwrites the buffer under it, the voice plays
@@ -2734,7 +2779,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-7";
+    static constexpr const char* kKidFwTag = "meta-log-8";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3560,13 +3605,16 @@ public:
         // run the DC blockers itself, so every input sample went through
         // the filters twice — the recording came out subtly filtered.
         float in_l[64], in_r[64];
+        const KidRecordSource live_src =
+            recording_ ? record_source_ : preroll_source_;
+        const bool capturing = recording_ || prerolling_;
         const bool input_live =
-            recording_ && record_source_ != KidRecordSource::RESAMPLE;
+            capturing && live_src != KidRecordSource::RESAMPLE;
         if(input_live)
         {
             for(size_t i = 0; i < size; i++)
             {
-                if(record_source_ == KidRecordSource::LINE_IN)
+                if(live_src == KidRecordSource::LINE_IN)
                 {
                     in_l[i] = dcblock_line_l_.Process(in[2][i] * kKidLineGainRec);
                     in_r[i] = dcblock_line_r_.Process(in[3][i] * kKidLineGainRec);
@@ -3580,8 +3628,11 @@ public:
         }
 
         // --- temp recording: the post-FX master (resample), the mic, or line-in ---
-        if(recording_)
+        // (or the CHOMPI pre-roll, into its own buffer: see BeginPreroll)
+        if(recording_ || prerolling_)
         {
+            KidBuffer& rb = recording_ ? temp_ : preroll_;
+            const KidRecordSource rsrc = recording_ ? record_source_ : preroll_source_;
             // Record fade-in, per sample, ~20 ms to full (5 ms time
             // constant). It used to step once per block with coefficient
             // .001 — a time constant of ~1000 blocks, i.e. half a second,
@@ -3591,7 +3642,12 @@ public:
             for(size_t i = 0; i < size; i++)
             {
                 rec_env_ += rec_coef * (rec_env_target_ - rec_env_);
-                if(temp_.Length() >= temp_.capacity_frames)
+                if(!recording_ && rb.Length() >= rb.capacity_frames)
+                {
+                    prerolling_ = false;
+                    break;
+                }
+                if(recording_ && temp_.Length() >= temp_.capacity_frames)
                 {
                     recording_ = false;
                     temp_waiting_ = temp_.Length() > 0;
@@ -3604,12 +3660,12 @@ public:
                     break;
                 }
                 int16_t l, r;
-                if(record_source_ == KidRecordSource::RESAMPLE)
+                if(rsrc == KidRecordSource::RESAMPLE)
                 {
                     l = f2s16(daisysp::fclamp(mix_l[i] * rec_env_, -1.f, 1.f));
                     r = f2s16(daisysp::fclamp(mix_r[i] * rec_env_, -1.f, 1.f));
                 }
-                else if(record_source_ == KidRecordSource::LINE_IN)
+                else if(rsrc == KidRecordSource::LINE_IN)
                 {
                     l = f2s16(daisysp::fclamp(in_l[i] * rec_env_, -1.f, 1.f));
                     r = f2s16(daisysp::fclamp(in_r[i] * rec_env_, -1.f, 1.f));
@@ -3620,10 +3676,10 @@ public:
                     l = f2s16(m);
                     r = f2s16(m);
                 }
-                const size_t w = temp_.Length();
-                temp_.mem[w * 2] = l;
-                temp_.mem[w * 2 + 1] = r;
-                temp_.length_frames = w + 1;
+                const size_t w = rb.Length();
+                rb.mem[w * 2] = l;
+                rb.mem[w * 2 + 1] = r;
+                rb.length_frames = w + 1;
             }
         }
 
@@ -3654,9 +3710,9 @@ public:
         // Input monitor into the headphones only, while recording from mic
         // or line-in. (Never into the mix/loop — the input is not in the
         // output path. Resample has nothing to monitor.)
-        if(input_live && recording_)
+        if(input_live)
         {
-            const float mon = (record_source_ == KidRecordSource::LINE_IN)
+            const float mon = (live_src == KidRecordSource::LINE_IN)
                 ? kKidLineMonitor : kKidMicMonitor;
             for(size_t i = 0; i < size; i++)
             {
@@ -4506,6 +4562,9 @@ private:
 
     KidBuffer slots_[kKidNumSlots];
     KidBuffer temp_;
+    KidBuffer preroll_; // CHOMPI pre-roll; swaps with temp_ (BeginPreroll)
+    KidRecordSource preroll_source_ = KidRecordSource::MIC;
+    volatile bool prerolling_ = false;
     KidBuffer loop_;
     KidBuffer snap_;
     KidBuffer base_; // loop as first recorded, before any overdub
