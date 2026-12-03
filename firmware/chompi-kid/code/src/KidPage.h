@@ -2282,6 +2282,18 @@ namespace chompi
                     if(engine_->SlotHasRecording(slot))
                         SetSmtLedFloat(led_map[slot_swid_[slot]], 1.f, 1.f, 1.f);
                 }
+                // The current sound's slot (chromatic) shows blue, so
+                // you can find it to save over it or come back to it
+                // (Dec 3, Steve). Dimmer if that slot is empty.
+                if(!engine_->GetPerKeyMode())
+                {
+                    const int sel = engine_->GetSelectedSlot();
+                    if(sel >= 0 && sel < 25 && slot_swid_[sel] != 0)
+                    {
+                        const float k = engine_->SlotHasRecording(sel) ? 1.f : .35f;
+                        SetSmtLedFloat(led_map[slot_swid_[sel]], 0.f, .4f * k, 1.f * k);
+                    }
+                }
             }
 
             // Pressed keys: blue while armed, white otherwise.
