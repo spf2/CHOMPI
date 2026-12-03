@@ -36,7 +36,10 @@ class Warble
         if((float)vinyl_rand() * dv2_31 < onedsr * freq_ctrl_)
         {
             lstart_ = lend_;
-            lend_   = 100.f + ((vinyl_rand() * dv2_31) * 880.f);
+            // Depth scales the delay range: 1 = the full 100..980 sample
+            // range (as before); 0 = a fixed 100-sample delay, so the
+            // pitch doesn't vary at all.
+            lend_   = 100.f + ((vinyl_rand() * dv2_31) * 880.f * depth_);
             coeff_  = (vinyl_rand() * dv2_31) * 0.0001f;
         }
         fonepole(l_, lend_, coeff_);
@@ -58,6 +61,13 @@ class Warble
         freq_ctrl_= val * 30.f + .1f;
     }
 
+    /** depth of the pitch wobble: scales the delay range. 1 = the full
+        100..980 sample range (as before); 0 = no pitch variation. */
+    void SetDepth(float val)
+    {
+        depth_ = val < 0.f ? 0.f : (val > 1.f ? 1.f : val);
+    }
+
   private:
     static constexpr float kDefaultFreqScalar = 1.75f;
     DelayLine<float, 1024> del_l_, del_r_;
@@ -65,6 +75,7 @@ class Warble
     float                  lstart_, lend_, l_, coeff_;
     float                  freq_ctrl_;
     float mix_, mix_target_;
+    float depth_ = 1.f; // pitch-wobble depth: scales the 100..980 delay range
 
     float xfade_target, xfade;
 };

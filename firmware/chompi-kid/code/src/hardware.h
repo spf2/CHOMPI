@@ -204,6 +204,17 @@ namespace chompi
         uint8_t batt_low_bounce = 0;
         uint8_t vin_gd_bounce = 0xff;
 
+        // Low-battery warning state (non-blocking). When the battery is
+        // low and the device is unplugged, MainLoop must NOT block for
+        // 15 s — the old while loop froze the UI and the slot-load bar at
+        // boot (Steve Dec 3: ~10 s stall at 3 lit keys on an empty card).
+        // Instead we track the warning start time; DrawLeds flashes the
+        // PTH LEDs amber while the warning is active, and after 15 s of
+        // continuous low battery the device powers down (shipping mode)
+        // exactly as before. 0 = no warning active.
+        uint32_t batt_warn_start_ = 0;
+        inline bool IsBattWarningActive() const { return batt_warn_start_ != 0; }
+
         uint8_t legacy_cable_bounce = 0;
         uint8_t iindpm_stat_bounce = 0;
 
@@ -271,39 +282,25 @@ namespace chompi
 
             if(batt_low_bounce == 0xff && vin_gd_bounce == 0x00) // unplugged and low battery
             {
-                // 15 s amber warning before shutdown.
-                // Deliberately BLOCKING (audio keeps running - it is interrupt-driven); flashes
-                // all PTH LEDs at 250 ms, re-checks battery each cycle, aborts if power returns.
-                uint32_t shutdown_time_ = System::GetNow();
-                uint32_t last_update = shutdown_time_;
-
-                while(System::GetNow() - shutdown_time_ < 15000)
+                // 15 s amber warning before shutdown — NON-BLOCKING.
+                // (Was a blocking while loop: it froze MainLoop, so the
+                // UI and the slot-load bar sat still for ~10 s at boot
+                // when the battery was marginal. Now we just record the
+                // warning start; DrawLeds flashes the PTH LEDs amber
+                // while IsBattWarningActive(), and MainLoop keeps
+                // running. After 15 s of continuous low battery the
+                // device powers down, exactly as before.)
+                const uint32_t now = System::GetNow();
+                if(batt_warn_start_ == 0)
+                    batt_warn_start_ = now;
+                if(now - batt_warn_start_ >= 15000)
                 {
-                    uint32_t now = System::GetNow();
-                    if(now - last_update >= 250)
-                    {
-                        last_update = now;
-
-                        BMCPerformCheck(); // re-check battery status
-
-                        if(!(batt_low_bounce == 0xff && vin_gd_bounce == 0x00))
-                            return; // break out early if battery status changed
-
-                        bool led_on = (now / 250) % 2 == 0;
-                        for(size_t i = 0; i < kNumPthLeds; ++i)
-                        {
-                            if(led_on)
-                                SetPthLedFloat(i, 1.f, .95f, .05f);
-                            else
-                                SetPthLedFloat(i, 0.f, 0.f, 0.f);
-                        }
-
-                        fill_led_data();
-                    }
+                    MpWrite(0x08, 0B10111111); // SHIPPING MODE
                 }
-
-                MpWrite(0x08, 0B10111111); // SHIPPING MODE
+                return;
             }
+            // Battery OK or plugged in: cancel any warning in progress.
+            batt_warn_start_ = 0;
             
             // plugged into low current source with low batt
             while(batt_low_bounce == 0xff && (legacy_cable_bounce == 0xff || iindpm_stat_bounce == 0xff))
