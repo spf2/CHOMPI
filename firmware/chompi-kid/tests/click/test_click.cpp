@@ -32,9 +32,21 @@ int main(){
   // 2. retrigger the same key every 60 ms
   float worst=0; for(int k=0;k<10;k++){ size_t t=rec.size(); eng.QueueNoteOn(1,72); Run(120); worst=std::max(worst,MaxJump(t,t+480)); }
   printf("retrigger: max jump %.5f, level after last retrigger %.4f\n", worst, Peak(rec.size()-2400,rec.size()));
+  // 2a. a second key must not turn the first one down (Dec 3: the old
+  // 1/sqrt(N) mix-bus gain ducked every held key when another went down).
+  // Two different pitches beat against each other, so over 200 ms the sum
+  // peaks near the sum of the two levels: ~2x one key, not ~1.41x.
+  { eng.QueueNoteOff(1); Run(4000);
+    size_t ta=rec.size(); eng.QueueNoteOn(3,60); Run(400); const float one=Peak(ta+2400,rec.size());
+    size_t tb=rec.size(); eng.QueueNoteOn(4,61); Run(400); const float two=Peak(tb+2400,rec.size());
+    printf("second key: one key peak %.4f, two keys peak %.4f (ratio %.2f, %s)\n", one, two, two/one,
+           two/one > 1.7f ? "PASS no ducking" : "FAIL first key was turned down");
+    eng.QueueNoteOff(3); eng.QueueNoteOff(4); Run(4000); eng.QueueNoteOn(1,72); Run(400); }
   // 2b. mash 14 different keys 5 ms apart (more than the 12 voices)
   { size_t t=rec.size(); for(int k=0;k<14;k++){ eng.QueueNoteOn(10+k,60+k); Run(10);} Run(400);
-    printf("mash 14 keys: max jump %.5f, peak %.4f\n", MaxJump(t,rec.size()), Peak(t,rec.size())); }
+    const float pk=Peak(t,rec.size());
+    printf("mash 14 keys: max jump %.5f, peak %.4f (%s)\n", MaxJump(t,rec.size()), pk,
+           pk <= kKidHpGain*1.0f ? "PASS limiter keeps it under the cap" : "FAIL over the headphone cap"); }
   for(int k=0;k<14;k++) eng.QueueNoteOff(10+k); Run(4000);
   eng.QueueNoteOff(1); Run(4000);
   // 3. record 1 s of a steady 220 Hz mic tone, look at the recording's level

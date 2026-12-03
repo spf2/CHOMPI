@@ -156,8 +156,6 @@ static constexpr float kKidDecayDefSec  = 0.075f;
 // while it still sounds): a short fade instead of a hard cut to zero, so
 // there is no pop.
 static constexpr float kKidFastReleaseSec = 0.004f;
-// Mix-bus gain compensation glide time (see Process()).
-static constexpr float kKidCompGainSec = 0.003f;
 
 // ---- a bounded stereo int16 buffer in SDRAM --------------------------------
 struct KidBuffer
@@ -214,6 +212,19 @@ enum class KidSlotSource : uint8_t { EMPTY = 0, MIC = 1, LOOP = 2 };
 // slice) for the timing display; cached so a streamed slot needs no file
 // read to draw its waveform. file_frames: frames in the slot's WAV file
 // (loop-sourced slots only; 0 for RAM slots).
+// Per-sound playback settings that the knobs change but that aren't
+// part of the recording: speed (knob 1 position) and FX (page, bypass,
+// each page's amount). Each slot remembers its own (Dec 3, Steve: each
+// sample keeps its own speed and FX; switching restores them). A new
+// recording starts from the defaults (1x, FX off).
+struct KidSoundSettings
+{
+    float   speed_knob = .5f;     // knob 1 position; .5 = 1x
+    uint8_t fx_page = 0;
+    uint8_t fx_bypass = 0;
+    float   fx_amount[4] = {0.f, 0.f, 0.f, 0.f};
+};
+
 struct KidSlotMeta
 {
     KidSlotSource source = KidSlotSource::EMPTY;
@@ -230,6 +241,7 @@ struct KidSlotMeta
     float decay = kKidDecayDefSec;
     float wave_peaks[kKidWaveSlices] = {0.f};
     size_t file_frames = 0;
+    KidSoundSettings settings;
 };
 
 // ---- stream channel (loop-sourced slot playback) ---------------------------
@@ -881,6 +893,23 @@ public:
             return false;
         *midi = 69.f + 12.f * log2f(meta->pitch_freq / 440.f);
         return true;
+    }
+
+    // The live speed/FX settings, mirrored here by the page whenever they
+    // change, so a store can give them to the slot it writes.
+    inline void SetCurrentSettings(const KidSoundSettings& st) { cur_settings_ = st; }
+    inline const KidSoundSettings& GetSlotSettings(int slot) const
+    {
+        static const KidSoundSettings kDefault;
+        if(slot < 0 || slot >= (int)kKidNumSlots) return kDefault;
+        return slot_meta_[slot].settings;
+    }
+    // Remember the live settings on a slot (main loop; the caller asks
+    // for the deferred meta save).
+    inline void SetSlotSettings(int slot, const KidSoundSettings& st)
+    {
+        if(slot >= 0 && slot < (int)kKidNumSlots && SlotHasRecording(slot))
+            slot_meta_[slot].settings = st;
     }
 
     // Select a slot for playback. Discards a waiting temp recording (per brief).
@@ -1975,6 +2004,7 @@ public:
             {
                 // Save in place: the audio is already on the card; the
                 // edits live in the metadata. Write it now.
+                slot_meta_[slot].settings = cur_settings_;
                 SaveSlotMeta();
                 store_kind_ = StoreKind::NONE;
                 store_active_ = false;
@@ -2009,6 +2039,11 @@ public:
             std::copy(&src.mem[0], &src.mem[frames * 2], &dst.mem[0]);
             dst.length_frames = frames;
             meta = slot_meta_[src_slot];
+            meta.settings = cur_settings_;
+            // The copy is now the current sound (Dec 3, Steve: after an
+            // overwrite, that slot shows blue after a CHOMPI tap).
+            if(!per_key_mode_)
+                selected_slot_ = slot;
             store_src_ = &dst;
             store_src_offset_ = 0;
             store_total_frames_ = frames;
@@ -2029,6 +2064,14 @@ public:
             // BalanceGainForPeak). Knob 6 can override it any time.
             meta.volume = BalanceGainForPeak(BufferPeak(&temp_, 0, frames));
             temp_waiting_ = false; // stored now; the slot is the sound
+            meta.settings = cur_settings_; // it keeps the speed/FX it had
+            // The slot just written is now the current sound (chromatic),
+            // so the keys keep playing it and a CHOMPI tap shows it blue
+            // (Dec 3, Steve: "the old sample should be blue after i tap
+            // the chompi key ... after overwrite"). Before, the keys went
+            // back to the previously selected slot.
+            if(!per_key_mode_)
+                selected_slot_ = slot;
             store_src_ = &temp_;
             store_src_offset_ = 0;
             store_total_frames_ = frames;
@@ -2213,7 +2256,7 @@ public:
     {
         KidMetaFile mf;
         memcpy(mf.magic, "KIDM", 4);
-        mf.version = 4;
+        mf.version = 5;
         mf.reserved[0] = mf.reserved[1] = mf.reserved[2] = 0;
         for(size_t s = 0; s < kKidNumSlots; s++)
         {
@@ -2234,6 +2277,12 @@ public:
             d.volume = m.volume;
             d.attack = m.attack;
             d.decay = m.decay;
+            d.speed_knob = m.settings.speed_knob;
+            d.fx_page = m.settings.fx_page;
+            d.fx_bypass = m.settings.fx_bypass;
+            d.reserved_fx[0] = d.reserved_fx[1] = 0;
+            for(int i = 0; i < 4; i++)
+                d.fx_amount[i] = m.settings.fx_amount[i];
         }
         FIL f;
         if(f_open(&f, "kid_meta.bin", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
@@ -2261,7 +2310,7 @@ public:
             return false;
         }
         const uint8_t version = hdr[4];
-        if(version < 1 || version > 4)
+        if(version < 1 || version > 5)
         {
             f_close(&f);
             return false;
@@ -2347,9 +2396,9 @@ public:
                 m.attack = 0.f; // v3 had no envelope
                 m.decay = kKidDecayDefSec;
             }
-            else // version 4: attack/decay appended
+            else if(version == 4) // attack/decay appended
             {
-                KidSlotMetaFile d;
+                KidSlotMetaFileV4 d;
                 if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
                 {
                     f_close(&f);
@@ -2373,6 +2422,39 @@ public:
                 m.attack = daisysp::fclamp(d.attack, 0.f, kKidAttackMaxSec);
                 m.decay = daisysp::fclamp(d.decay, kKidDecayMinSec,
                                           kKidDecayMaxSec);
+                // v4 had no per-slot speed/FX: defaults.
+            }
+            else // version 5: per-slot speed and FX appended
+            {
+                KidSlotMetaFile d;
+                if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
+                {
+                    f_close(&f);
+                    return false;
+                }
+                m.source = (KidSlotSource)d.source;
+                if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
+                    m.source = KidSlotSource::EMPTY;
+                m.has_sound = d.has_sound != 0;
+                m.sound_start = d.sound_start;
+                m.sound_end = d.sound_end;
+                m.start_trim = d.start_trim;
+                m.end_trim = d.end_trim;
+                for(size_t i = 0; i < kKidWaveSlices; i++)
+                    m.wave_peaks[i] = d.wave_peaks[i];
+                m.file_frames = 0;
+                m.has_pitch = d.has_pitch != 0;
+                m.pitch_freq = d.pitch_freq;
+                m.pitch_cents = d.pitch_cents;
+                m.volume = daisysp::fclamp(d.volume, 0.f, 3.f);
+                m.attack = daisysp::fclamp(d.attack, 0.f, kKidAttackMaxSec);
+                m.decay = daisysp::fclamp(d.decay, kKidDecayMinSec,
+                                          kKidDecayMaxSec);
+                m.settings.speed_knob = daisysp::fclamp(d.speed_knob, 0.f, 1.f);
+                m.settings.fx_page = d.fx_page % 4;
+                m.settings.fx_bypass = d.fx_bypass ? 1 : 0;
+                for(int i = 0; i < 4; i++)
+                    m.settings.fx_amount[i] = daisysp::fclamp(d.fx_amount[i], 0.f, 1.f);
             }
         }
         f_close(&f);
@@ -2835,36 +2917,21 @@ public:
         }
 
         // --- final gain (capped) + limiter -> headphone + line out ---
-        // Mix-bus gain compensation: count the active sources (voices plus
-        // the loop if it's playing) and scale the mix by 1/sqrt(N), so
-        // mashing many keys doesn't sum past full scale and make the
-        // limiter clamp harshly. Smoothed, so the gain glides instead of
-        // jumping when a voice starts/stops.
-        //
-        // Sources are counted by their envelope level (a voice fading out
-        // counts for less and less), not as all-or-nothing: counting a
-        // releasing voice at full weight and then dropping it made the
-        // gain jump when it finally ended. The gain glides per sample
-        // (~3 ms) — the old once-per-block step was itself a click.
-        // (Steve Dec 3: clipping when playing a second key — the glide
-        // is fast enough that the limiter only has a few ms to cover.)
-        float comp_target;
-        {
-            float n = 0.f;
-            for(size_t i = 0; i < kKidMaxPoly; i++)
-                if(voices_[i].active)
-                    n += voices_[i].env;
-            if(IsLoopPlaying())
-                n += 1.f;
-            comp_target = (n <= 1.f) ? 1.f : 1.f / sqrtf(n);
-        }
-        const float comp_coef = 1.f - expf(-1.f / (kKidCompGainSec * sr_));
+        // Voices simply sum, as in TAPE. There used to be a mix-bus
+        // "gain compensation" here that scaled the whole mix by 1/sqrt(N)
+        // for N sounding voices, added to tame clipping when a second key
+        // was played. It made every held key duck each time another key
+        // went down (Steve Dec 3: "something going on with volume when
+        // multiple keys are played"), and the clipping it covered for is
+        // gone (the onset/steal clicks were fixed separately). Headroom
+        // now comes from the master cap (0.7) and the peak limiter below,
+        // which only turns the mix down when it really goes past full
+        // scale (many loud keys at once), then soft-limits.
         daisysp::fonepole(master_vol_, master_vol_target_, .001f);
         for(size_t i = 0; i < size; i++)
         {
-            comp_gain_ += comp_coef * (comp_target - comp_gain_);
-            float l = mix_l[i] * master_vol_ * comp_gain_;
-            float r = mix_r[i] * master_vol_ * comp_gain_;
+            float l = mix_l[i] * master_vol_;
+            float r = mix_r[i] * master_vol_;
             l = lim_l_.Process(l);
             r = lim_r_.Process(r);
             out[0][i] = l * kKidHpGain;
@@ -3557,6 +3624,23 @@ private:
         float pitch_cents;
         float volume; // per-slot playback volume (0..1)
     };
+    struct __attribute__((packed)) KidSlotMetaFileV4
+    {
+        uint8_t source;
+        uint8_t has_sound;
+        float sound_start;
+        float sound_end;
+        float start_trim;
+        float end_trim;
+        float wave_peaks[kKidWaveSlices];
+        uint8_t has_pitch;
+        uint8_t reserved_pitch;
+        float pitch_freq;
+        float pitch_cents;
+        float volume;
+        float attack;
+        float decay;
+    };
     struct __attribute__((packed)) KidSlotMetaFile
     {
         uint8_t source;
@@ -3573,6 +3657,12 @@ private:
         float volume; // per-slot playback volume (0..1)
         float attack; // per-slot envelope: fade-in at the start, seconds
         float decay;  // per-slot envelope: fade-out at the end, seconds
+        // v5: the slot's own speed and FX (KidSoundSettings)
+        float speed_knob;
+        uint8_t fx_page;
+        uint8_t fx_bypass;
+        uint8_t reserved_fx[2];
+        float fx_amount[4];
     };
     struct __attribute__((packed)) KidMetaFile
     {
@@ -3639,14 +3729,6 @@ private:
     float loop_scrub_ = 0.f;
     float loop_scrub_turns_ = 0.f;
     float master_vol_ = .7f, master_vol_target_ = .7f;
-    // Mix-bus gain compensation (smoothed): when many keys play at once,
-    // the voices sum and can exceed full scale by 2-4x, so the peak
-    // limiter clamps hard and it sounds harsh/resonant. Scale the mix by
-    // 1/sqrt(N) for N active sources, so the total stays in range and the
-    // limiter stays a safety net instead of the level control. Smoothed
-    // with a fonepole so the gain doesn't jump (click) when a voice
-    // starts or stops. A single voice is untouched (gain 1.0).
-    float comp_gain_ = 1.f;
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
     // Loop decay (main loop writes, ISR reads): each time the loop
     // wraps, its playback gain is multiplied by (1 - loop_decay_), so
@@ -3669,6 +3751,7 @@ private:
     bool loop_fx_pre_ = false;
     bool fx_pre_next_ = false;
     int   selected_slot_ = 0;
+    KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;
     bool  temp_waiting_ = false;
 

@@ -176,6 +176,7 @@ namespace chompi
             // over the knob positions.
             if(trim_is_envelope_) SyncEnvKnobs(); else SyncTrimKnobs();
             SyncVolumeKnob();
+            TrackSoundSettings();
             MaybeSaveTrim();
             MaybeSaveSampleVol();
             MaybeSaveEnv();
@@ -329,20 +330,34 @@ namespace chompi
                             // per-key mode there is nothing to select).
                             if(!engine_->GetPerKeyMode())
                             {
-                                // Switching to another sound starts it
-                                // clean: speed 1x, FX off, like a new
-                                // recording (Dec 3, Steve: "adjustments
-                                // to one sample should not carry over
-                                // when switching to the next"). Trims,
-                                // envelope and volume are the slot's own
-                                // and come with it. Re-picking the same
-                                // slot keeps the current settings.
+                                // Switching to another sound brings that
+                                // sound's own settings (Dec 3, Steve:
+                                // "adjustments to one sample should not
+                                // carry over when switching to the next").
+                                // Trims, envelope and volume are the
+                                // slot's own; speed and FX are now too.
+                                // Re-picking the same slot keeps the
+                                // current settings.
                                 const bool switching =
                                     store_slot_ != engine_->GetSelectedSlot()
                                     || engine_->TempWaiting();
+                                if(switching)
+                                    RememberSettingsOnCurrentSlot();
                                 engine_->SelectSlot(store_slot_);
                                 if(switching)
-                                    ResetForNewSample();
+                                {
+                                    // Each sample keeps its own speed and
+                                    // FX (Dec 3, Steve: yes). An empty
+                                    // slot starts from 1x / FX off.
+                                    if(engine_->SlotHasRecording(store_slot_))
+                                    {
+                                        ApplySoundSettings(
+                                            engine_->GetSlotSettings(store_slot_));
+                                        ResetCommonPageState();
+                                    }
+                                    else
+                                        ResetForNewSample();
+                                }
                             }
                         }
                         // A hold >= 1 s already stored in TickHolds().
@@ -1197,10 +1212,107 @@ namespace chompi
         void ResetCommonForNewRecording()
         {
             ResetKnob(3); // all FX amounts 0, bypass off
+            ResetCommonPageState();
+        }
+        void ResetCommonPageState()
+        {
             if(trim_is_envelope_)
                 trim_is_envelope_ = false; // back to the trim page
             last_trim_target_ = TrimTarget::NONE; // re-sync knobs 2/3
             last_trim_slot_ = -1;
+        }
+
+        // ---- per-sound speed and FX (Dec 3, Steve) ----
+        // Each slot remembers knob 1's speed and the FX (page, bypass,
+        // amounts). The live settings are mirrored to the engine (a store
+        // gives them to the slot it writes) and, while a stored slot is
+        // the current sound (chromatic, nothing waiting), written onto
+        // that slot as they change; the SD write is debounced.
+        KidSoundSettings CurrentSoundSettings() const
+        {
+            KidSoundSettings st;
+            st.speed_knob = enc_values_[0];
+            st.fx_page = (uint8_t)fx_page_;
+            st.fx_bypass = engine_->GetFxBypass() ? 1 : 0;
+            for(int p = 0; p < 4; p++)
+                st.fx_amount[p] = fx_amount_pos_[p];
+            return st;
+        }
+        static bool SameSettings(const KidSoundSettings& a, const KidSoundSettings& b)
+        {
+            if(a.speed_knob != b.speed_knob || a.fx_page != b.fx_page
+               || a.fx_bypass != b.fx_bypass)
+                return false;
+            for(int p = 0; p < 4; p++)
+                if(a.fx_amount[p] != b.fx_amount[p])
+                    return false;
+            return true;
+        }
+        int CurrentSettingsSlot() const
+        {
+            if(engine_->GetPerKeyMode() || engine_->TempWaiting()
+               || engine_->IsRecording())
+                return -1;
+            const int sel = engine_->GetSelectedSlot();
+            return engine_->SlotHasRecording(sel) ? sel : -1;
+        }
+        void ApplySoundSettings(const KidSoundSettings& st)
+        {
+            enc_values_[0] = st.speed_knob;
+            engine_->SetSpeedKnob(enc_values_[0]);
+            quant_fifth_[0] = false;
+            quant_chunk_[0] = 0.f;
+            fx_page_ = st.fx_page % 4;
+            engine_->SetFxPage(fx_page_);
+            for(int p = 0; p < 4; p++)
+            {
+                fx_amount_pos_[p] = st.fx_amount[p];
+                engine_->SetFxAmount(p, st.fx_amount[p]);
+            }
+            enc_values_[3] = fx_amount_pos_[fx_page_];
+            engine_->SetFxBypass(st.fx_bypass != 0);
+            last_settings_ = st;
+            engine_->SetCurrentSettings(st);
+        }
+        // Before switching away: make sure the slot holds its latest.
+        void RememberSettingsOnCurrentSlot()
+        {
+            const int slot = CurrentSettingsSlot();
+            if(slot < 0)
+                return;
+            engine_->SetSlotSettings(slot, CurrentSoundSettings());
+            engine_->RequestSaveSlotMeta();
+            settings_dirty_ = false;
+        }
+        void TrackSoundSettings()
+        {
+            // Once the slots have loaded, the selected slot's own
+            // settings apply (boot starts at 1x / FX off until then).
+            if(!settings_booted_ && !engine_->IsLoadingSlots())
+            {
+                settings_booted_ = true;
+                const int slot = CurrentSettingsSlot();
+                if(slot >= 0)
+                    ApplySoundSettings(engine_->GetSlotSettings(slot));
+            }
+            const KidSoundSettings cur = CurrentSoundSettings();
+            if(!SameSettings(cur, last_settings_))
+            {
+                last_settings_ = cur;
+                engine_->SetCurrentSettings(cur);
+                const int slot = CurrentSettingsSlot();
+                if(slot >= 0 && settings_booted_)
+                {
+                    engine_->SetSlotSettings(slot, cur); // RAM now
+                    settings_dirty_ = true;             // SD, debounced
+                    settings_change_time_ = now_;
+                }
+            }
+            if(settings_dirty_ && now_ - settings_change_time_ >= 1000)
+            {
+                settings_dirty_ = false;
+                engine_->RequestSaveSlotMeta();
+            }
         }
         // New sample (the temp): knob 1 speed back to 1x (forward). Knob
         // 1 is tempo while a loop is armed/recording, so only the speed
@@ -2795,6 +2907,10 @@ namespace chompi
         // used not to persist at all — only env/vol did. The ~3 s reset
         // needs the trim to stick, so trim gets the same treatment.)
         bool trim_dirty_ = false;
+        KidSoundSettings last_settings_;
+        bool settings_dirty_ = false;
+        uint32_t settings_change_time_ = 0;
+        bool settings_booted_ = false;
         uint32_t trim_change_time_ = 0;
         // Per-slot envelope persistence: the meta file is written 1 s
         // after the knob stops moving, so a fast spin writes once.
