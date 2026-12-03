@@ -12,23 +12,67 @@
  *      automatic: a playing loop -> resample (master output); else
  *      line-in if a cable is plugged in (jack detect), else the mic.
  *      Release stops; the recording is auto-trimmed (statistical,
- *      non-destructive) the moment it stops.
+ *      non-destructive) the moment it stops. Double-tap CHOMPI (two
+ *      taps within ~400 ms) starts a LATCHED recording instead — it
+ *      keeps going with no button held until a tap stops it.
  *    - Yellow loop key: tap to arm-record / close (always-extend snap) /
  *      overdub. The loop starts at the FIRST key press, not the yellow
  *      tap; closing with no notes = no loop. Hold ~2 s -> undo the last
- *      overdub (snapshot). Both play+loop held ~1 s -> clear.
+ *      overdub (snapshot); hold ~3 s -> delete all overdub layers, back
+ *      to the base loop (same long hold as knob 4's reset). The loop LED
+ *      blinks yellow while undo is coming, red while delete-all is coming.
+ *      Both play+loop held ~1 s -> clear. Hold yellow + turn knob 4 ->
+ *      toggle the FX pre/post setting for the next loop (post = the loop
+ *      records dry and plays through the master FX, the default; pre =
+ *      the loop bakes in whatever FX is on at record time and plays back
+ *      bypassing the master FX). Once per hold; the turn suppresses the
+ *      tap / undo / delete-all for that hold. The loop LED shows the
+ *      pending mode while held (amber = pre, dim red = post) and the
+ *      loop's stored mode once it is playing (dim amber = pre).
  *    - Blue play key: tap to play/pause. Hold while paused -> jump to start.
  *    - Knob 1: speed/pitch normally; TEMPO while recording a loop
  *      (60-140 BPM, default 100). No push. The pitch guide lives on the
  *      piano keys (amber between notes, green on the note).
  *    - Knobs 2/3: trim — the loop (whole beats) when one is playing, the
  *      waiting temp (both modes), or the selected slot (chromatic only).
- *      The timing display (waveform + green playhead on the 15 white keys)
- *      follows the trim target.
+ *      Push either knob to switch the pair to the envelope page: knob 2
+ *      = attack (fade-in, 0..1 s), knob 3 = decay (fade-out, 5 ms..2 s),
+ *      per slot, saved. The loop has no envelope. Trim rings are
+ *      yellow/orange (red past the sound boundary); envelope rings are
+ *      cyan. The timing display (waveform + playhead on the 15 white
+ *      keys) follows the trim target: green playhead for loops, blue
+ *      for samples. The playhead is interpolated across the two
+ *      adjacent keys so it glides smoothly (15 keys is coarse).
  *    - Knob 4 FX: push cycles echo / lo-fi / filter / warble; each keeps
  *      its own amount, all stack, all default off. Long press (~1 s)
  *      bypasses all FX (amounts kept); the ring blinks while bypassed.
- *    - Knob 5 loop speed, knob 6 volume (push toggles master / loop).
+ *      Hold-and-rotate on the echo page adjusts the delay time
+ *      (0.1..1 s, default 0.375 s); on the filter page it adjusts the
+ *      resonance (0..0.9, default 0.35); on the warble page it adjusts
+ *      the tape modulation depth (0..1, default 1 = the full pitch
+ *      wobble) — momentary, release returns the knob to FX amount; a
+ *      turn while held suppresses the page cycle and the bypass for
+ *      that hold.
+ *    - Knob 5 loop speed, knob 6 volume (momentary press-and-turn:
+ *      turn alone = master, turn while pressed = loop / sample).
+ *    - Hold any knob ~3 s -> reset that knob to its default (knob 1
+ *      speed 1x / tempo 100 BPM; knob 2 start trim -> auto-trim, attack
+ *      -> 0; knob 3 end trim -> auto-trim, decay -> 75 ms; knob 4 all FX
+ *      amounts -> 0 and the bypass off; knob 5 loop speed -> 1x; knob 6
+ *      ALL THREE volume targets -> their defaults (master .7, loop .8,
+ *      sample 1.0)). The ring fills up as
+ *      you hold (brightness ramps 0 -> 1 over the 3 s) so the reset is
+ *      visible before it triggers. A turn while held cancels it
+ *      (turning = adjusting). Knob 4 has two stages: 0..1 s fills in
+ *      the FX colour (bypass coming), 1..3 s fills in white (reset
+ *      coming). Reset-all needs no gesture — a power cycle resets
+ *      everything (deterministic boot).
+ *    - Boot: a one-shot chaotic rainbow flash across the white
+ *      keys only (~1.5 s), resolving into a white smiley face (two
+ *      eyes + a brightness-arc smile, ~one beat), then fading to normal
+ *      (~0.4 s). Purely visual, the device is playable underneath
+ *      it, and a key press ends the animation early (flashing or
+ *      smile).
  *
  *  Hold timing lives here (Draw runs at the canvas rate, ~60 Hz) because
  *  the audio engine must never block on a button. The engine does the
@@ -67,9 +111,9 @@ namespace chompi
             fx_page_ = 0;
             for(int p = 0; p < 4; p++)
                 fx_amount_pos_[p] = 0.f;
-            volume_is_loop_ = false;
             master_vol_ = .7f;
             loop_vol_ = .8f;
+            sample_vol_ = 1.f;
 
             // Slot -> SwId, and white-key number -> SwId (invert key_map).
             for(int i = 0; i < 25; i++)
@@ -85,13 +129,27 @@ namespace chompi
                     white_swid_[white_key_num[sw] - 1] = sw;
             }
 
-            // Toggle switch: read the initial position (true = chromatic,
-            // the v1/default mode; false = per-key). The polarity is a
-            // choice — the design doc doesn't specify it.
+            // Toggle switch: read the initial position (true = per-key,
+            // false = chromatic). The polarity was swapped Dec 3, 2026:
+            // UP (chromatic — one sample played across the keys) is the
+            // primary/musical mode; DOWN is per-key (each key its own
+            // slot). Steve: the original assignment (UP = per-key) was a
+            // UX mistake.
             last_toggle_state_ = hw_->GetToggleState();
-            engine_->SetPerKeyMode(!last_toggle_state_);
+            engine_->SetPerKeyMode(last_toggle_state_);
             last_trim_target_ = TrimTarget::NONE;
             last_trim_slot_ = -1;
+            last_env_target_ = EnvTarget::NONE;
+            last_env_slot_ = -1;
+            trim_is_envelope_ = false;
+            trim_dirty_ = false;
+            trim_change_time_ = 0;
+            env_dirty_ = false;
+            env_change_time_ = 0;
+            last_vol_target_ = VolTarget::MASTER;
+            last_vol_slot_ = -1;
+            sample_vol_dirty_ = false;
+            sample_vol_change_time_ = 0;
             prev_loop_state_ = KidLoopState::EMPTY;
 
             for(int k = 0; k < 6; k++)
@@ -107,7 +165,14 @@ namespace chompi
 
             PollToggle();
             TickHolds();
-            SyncTrimKnobs();
+            // Knobs 2/3 sync to the active page's target (trim or
+            // envelope) — only one sync runs, so the pages never fight
+            // over the knob positions.
+            if(trim_is_envelope_) SyncEnvKnobs(); else SyncTrimKnobs();
+            SyncVolumeKnob();
+            MaybeSaveTrim();
+            MaybeSaveSampleVol();
+            MaybeSaveEnv();
             UpdateDisplays();
             DrawLeds();
         }
@@ -122,6 +187,19 @@ namespace chompi
             const uint32_t now = daisy::System::GetNow();
 
             // ---- CHOMPI key (KEY_26) ----
+            // Ignore CHOMPI while the boot animation is still running.
+            // A phantom press from shift-register junk at power-on (or the
+            // press that skips the animation) must not arm the selector or
+            // start a recording — a stuck recording shows a red CHOMPI LED
+            // and captures noise/sine into the temp buffer, which is what
+            // Steve saw on Dec 3 (red LED at startup, first recording was
+            // noise over sine). Piano keys still end the animation and
+            // play normally; CHOMPI just needs a press after the smile.
+            if(buttonID == static_cast<uint16_t>(Hardware::SwId::KEY_26)
+               && !boot_anim_done_)
+            {
+                return true;
+            }
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::KEY_26))
             {
                 if(pressed)
@@ -134,13 +212,40 @@ namespace chompi
                     chompi_held_ = false;
                     if(engine_->IsRecording())
                     {
-                        // Release stops a temp recording.
+                        // Release stops a temp recording — held or
+                        // latched. A latched recording is stopped by a
+                        // tap: that tap's release lands here too, so any
+                        // release while latched stops it. (The double-tap
+                        // that *started* the latch already returned
+                        // before recording began, so it can't stop what
+                        // it just started.)
                         engine_->StopTempRecord();
+                        record_latched_ = false;
                     }
                     else if(now - chompi_press_time_ < kChompiHoldMs)
                     {
-                        // A tap arms slot-select for the next key.
-                        select_armed_until_ = now + kSelectWindowMs;
+                        // A tap. A second tap within the double-tap
+                        // window starts a LATCHED recording instead of
+                        // arming slot-select: the first tap's arming is
+                        // cancelled, so the slot indicators never
+                        // visibly flicker. The latch keeps recording
+                        // with no button held until a tap stops it.
+                        if(now - last_chompi_tap_time_ <= kDoubleTapMs
+                           && now < select_armed_until_
+                           && !engine_->IsLoopRecording()
+                           && !engine_->IsLoopArmed())
+                        {
+                            select_armed_until_ = 0;
+                            last_chompi_tap_time_ = 0;
+                            engine_->StartTempRecord(PickRecordSource());
+                            record_latched_ = true;
+                        }
+                        else
+                        {
+                            // A tap arms slot-select for the next key.
+                            select_armed_until_ = now + kSelectWindowMs;
+                            last_chompi_tap_time_ = now;
+                        }
                     }
                     // A long hold that did not start a recording (e.g. the
                     // temp buffer filled first) is neither tap nor record.
@@ -239,6 +344,7 @@ namespace chompi
                 {
                     loop_held_ = true;
                     loop_press_time_ = now;
+                    loop_turned_ = false;
                 }
                 else if(released)
                 {
@@ -247,6 +353,20 @@ namespace chompi
                     if(suppress_loop_)
                     {
                         suppress_loop_ = false; // this release was the clear
+                    }
+                    else if(loop_turned_)
+                    {
+                        // Hold yellow + turn knob 4: toggled the FX
+                        // pre/post setting for the next loop. The turn
+                        // suppresses the tap / undo / delete-all for
+                        // this hold.
+                        loop_turned_ = false;
+                    }
+                    else if(now - loop_press_time_ >= kUndoAllHoldMs)
+                    {
+                        // Hold ~3 s (same long hold as knob 4's reset):
+                        // delete all overdub layers, back to the base loop.
+                        engine_->DeleteAllOverdubLayers();
                     }
                     else if(now - loop_press_time_ >= kUndoHoldMs)
                     {
@@ -264,17 +384,25 @@ namespace chompi
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_3_SW))
             {
                 // Knob 4 (FX) push: short press cycles the FX page;
-                // long press (~1 s) toggles the FX bypass (in TickHolds).
+                // long press (~1 s) toggles the FX bypass (in TickHolds);
+                // hold ~3 s resets all FX amounts (also in TickHolds).
+                // Hold-and-rotate (turn while held) adjusts the echo
+                // delay time / filter resonance / warble depth instead —
+                // it suppresses the cycle, the bypass, and the reset for
+                // that hold.
                 if(pressed)
                 {
-                    fx_push_held_ = true;
-                    fx_push_time_ = now;
+                    knob_hold_[3].held = true;
+                    knob_hold_[3].time = now;
+                    knob_hold_[3].turned = false;
+                    knob_hold_[3].reset_done = false;
                     fx_bypass_toggled_ = false;
                 }
                 else if(released)
                 {
-                    fx_push_held_ = false;
-                    if(!fx_bypass_toggled_ && now - fx_push_time_ < kFxLongPressMs)
+                    knob_hold_[3].held = false;
+                    if(!fx_bypass_toggled_ && !knob_hold_[3].turned
+                       && now - knob_hold_[3].time < kFxLongPressMs)
                     {
                         fx_page_ = (fx_page_ + 1) % 4;
                         engine_->SetFxPage(fx_page_);
@@ -287,17 +415,101 @@ namespace chompi
             }
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_6_SW))
             {
-                // Knob 6 (volume) push: master <-> loop volume.
+                // Knob 6 (volume) is momentary press-and-turn (Steve
+                // Dec 1, replacing the tap-to-toggle): turn without
+                // pressing = master volume; turn while pressed = the
+                // contextual second target (loop volume while a loop is
+                // playing, sample volume for the selected slot when it
+                // isn't). There is NO mode state anymore — release goes
+                // back to master, so the knob can never get stuck in
+                // the wrong mode. The knob syncs to the new target's
+                // value on press and back to master on release, so it
+                // never jumps the volume. A ~3 s hold without turning
+                // resets ALL THREE volume targets (master .7, loop .8,
+                // sample 1.0); a turn while held cancels the reset, as
+                // for every knob.
                 if(pressed)
                 {
-                    volume_is_loop_ = !volume_is_loop_;
-                    ApplyKnob(5);
+                    knob_hold_[5].held = true;
+                    knob_hold_[5].time = now;
+                    knob_hold_[5].turned = false;
+                    knob_hold_[5].reset_done = false;
+                    SyncVolumeKnob();
+                }
+                else if(released)
+                {
+                    knob_hold_[5].held = false;
+                    SyncVolumeKnob();
+                }
+                return true;
+            }
+
+            // Knob 2 / knob 3 push (ENC_1_SW / ENC_2_SW — the pushes are
+            // wired one position over from the knobs, same as TAPE's
+            // attack/decay knobs): tap (short press) toggles the pair's
+            // page — trim (start/end) vs envelope (attack/decay). Both
+            // knobs switch together. The toggle is on release, not
+            // press, so a ~3 s hold resets the knob instead of toggling
+            // the page first. Sync the knobs to the new page's values
+            // for its target, so the toggle never jumps the value it
+            // lands on.
+            if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_1_SW)
+               || buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_2_SW))
+            {
+                const int k = (buttonID
+                               == static_cast<uint16_t>(Hardware::SwId::ENC_1_SW))
+                                  ? 1 : 2;
+                if(pressed)
+                {
+                    knob_hold_[k].held = true;
+                    knob_hold_[k].time = now;
+                    knob_hold_[k].turned = false;
+                    knob_hold_[k].reset_done = false;
+                }
+                else if(released)
+                {
+                    knob_hold_[k].held = false;
+                    if(!knob_hold_[k].turned && !knob_hold_[k].reset_done
+                       && now - knob_hold_[k].time < kKnobTapMs)
+                    {
+                        trim_is_envelope_ = !trim_is_envelope_;
+                        if(trim_is_envelope_) SyncEnvKnobs(true);
+                        else SyncTrimKnobs(true);
+                        ApplyKnob(1);
+                        ApplyKnob(2);
+                    }
+                }
+                return true;
+            }
+
+            // Knob 1 / knob 5 pushes (ENC_4_SW / ENC_5_SW): no tap
+            // action — they only exist for the ~3 s hold-to-reset
+            // gesture (tracked here so TickHolds can fire it).
+            // NOTE: ENC_5_SW is a macro (= 4, the big purple knob's push
+            // comes from the encoder itself, not the shift register),
+            // so it is used bare here, not as Hardware::SwId::ENC_5_SW.
+            if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_4_SW)
+               || buttonID == ENC_5_SW)
+            {
+                const int k = (buttonID
+                               == static_cast<uint16_t>(Hardware::SwId::ENC_4_SW))
+                                  ? 0 : 4;
+                if(pressed)
+                {
+                    knob_hold_[k].held = true;
+                    knob_hold_[k].time = now;
+                    knob_hold_[k].turned = false;
+                    knob_hold_[k].reset_done = false;
+                }
+                else if(released)
+                {
+                    knob_hold_[k].held = false;
                 }
                 return true;
             }
 
             // Everything else is inert: the toggle switch (polled in Draw),
-            // the other knob pushes (ENC_1/2/4/5_SW), the NC positions.
+            // the NC positions.
             return true;
         }
 
@@ -308,6 +520,12 @@ namespace chompi
             (void)stepsPerRevolution;
             if(encoderID > 5)
                 return true;
+            // A turn while the knob is held means "adjusting", not
+            // "resetting": it suppresses the ~3 s reset for this hold
+            // (and, for knob 4, the page cycle and the bypass — the
+            // hold-and-rotate gesture).
+            if(knob_hold_[encoderID].held)
+                knob_hold_[encoderID].turned = true;
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
             if(encoderID == 0)
@@ -319,6 +537,19 @@ namespace chompi
                 {
                     tempo_pos_ = daisysp::fclamp(tempo_pos_ + (float)turns * .01f, 0.f, 1.f);
                     ApplyKnob(0);
+                }
+                else if(knob_hold_[0].held)
+                {
+                    // Hold-and-rotate: quantized pitch steps (5ths /
+                    // octaves) instead of the continuous slide.
+                    // Momentary — release returns the knob to continuous.
+                    // The turn already cancelled the ~3 s reset above.
+                    QuantizeStep(0, turns);
+                    // Turning the speed knob shows the pitch guide on the
+                    // keys (1 s hold after the last turn, then 0.4 s fade)
+                    // — it reads the live speed, so it shows the
+                    // quantized pitch.
+                    pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
                 }
                 else
                 {
@@ -338,10 +569,108 @@ namespace chompi
                 int slot = -1;
                 if(GetTrimTarget(&slot) == TrimTarget::NONE)
                     return true;
+                // Knob 3 (end trim) is reversed on the trim page: its value
+                // is the fraction CUT from the end, so turning it clockwise
+                // (which raises the value) moves the end point LEFT, which
+                // feels backwards. Invert the turn on the trim page so
+                // clockwise moves the end point RIGHT (longer sample). The
+                // envelope page (decay) keeps the normal direction:
+                // clockwise = longer decay.
+                const int16_t dir =
+                    (encoderID == 2 && !trim_is_envelope_) ? -turns : turns;
                 enc_values_[encoderID] = daisysp::fclamp(
-                    enc_values_[encoderID] + (float)turns * .01f, 0.f, 1.f);
+                    enc_values_[encoderID] + (float)dir * .01f, 0.f, 1.f);
                 ApplyKnob((int)encoderID);
                 RecallTimingDisplay();
+                return true;
+            }
+            if(encoderID == 3 && loop_held_)
+            {
+                // Hold yellow + turn knob 4: toggle the FX pre/post
+                // setting for the next loop (Steve Dec 1). Once per
+                // hold — the first turn flips it; further turns in the
+                // same hold do nothing, so the mode never flickers.
+                // The turn suppresses yellow's tap / undo / delete-all
+                // for this hold (loop_turned_, checked on release).
+                // The loop LED shows the pending mode while held (see
+                // DrawLeds). The loop itself keeps its recorded mode —
+                // the setting only affects the next recording.
+                if(!loop_turned_)
+                {
+                    engine_->ToggleFxPreNext();
+                    loop_turned_ = true;
+                }
+                return true;
+            }
+            if(encoderID == 3 && knob_hold_[3].held)
+            {
+                // Hold-and-rotate on knob 4: on the echo page it adjusts
+                // the delay time (0.1..1 s); on the filter page it
+                // adjusts the resonance (0..0.9); on the warble page it
+                // adjusts the tape modulation depth (0..1). On the lo-fi
+                // page it does nothing. Either way the turn is momentary
+                // — the knob goes back to FX amount on release, and the
+                // turn suppresses the page cycle, the bypass, and the
+                // reset for this hold.
+                if(fx_page_ == 0)
+                    engine_->SetDelayTime(engine_->GetDelayTime()
+                                          + (float)turns * 0.009f);
+                else if(fx_page_ == 2)
+                    engine_->SetFilterRes(engine_->GetFilterRes()
+                                          + (float)turns * 0.009f);
+                else if(fx_page_ == 3)
+                    engine_->SetWarbleDepth(engine_->GetWarbleDepth()
+                                            + (float)turns * 0.01f);
+                return true;
+            }
+            if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused())
+            {
+                // Hold-and-rotate while the loop is paused: loop decay,
+                // continuous 0..100% (~1% per detent). Each cycle the
+                // loop's gain is multiplied by (1 - decay), so it fades
+                // out over cycles; 0 = off (plays forever, the default).
+                // While the loop is playing, hold-and-rotate is pitch
+                // quantize (below); while paused the knob is scrub, so
+                // the held turn is free for decay. The turn already
+                // cancelled the ~3 s reset above.
+                engine_->SetLoopDecay(engine_->GetLoopDecay()
+                                      + (float)turns * .01f);
+                decay_show_until_ = daisy::System::GetNow() + kDecayShowMs;
+                return true;
+            }
+            if(encoderID == 4 && engine_->IsLoopPaused())
+            {
+                // Scrub while paused (like TAPE): the playhead follows the
+                // knob turns; the stored speed is untouched, so resuming
+                // plays at the old speed from the scrubbed position.
+                engine_->ScrubLoop((float)turns);
+                return true;
+            }
+            if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPlaying())
+            {
+                // Hold-and-rotate while the loop is playing: quantized
+                // loop speed steps (5ths / octaves), like TAPE
+                // quantizing the looper pitch. While paused the knob is
+                // scrub, not quantize. The turn already cancelled the
+                // ~3 s reset above.
+                QuantizeStep(1, turns);
+                return true;
+            }
+            if(encoderID == 5)
+            {
+                // Knob 6 (volume): the turn target is momentary — held
+                // = loop/sample, released = master (GetVolTarget reads
+                // the switch live). A stored slot's volume can be up
+                // to 3x (auto-balance), so the sample target's knob
+                // range is 0..3 while master and loop stay 0..1; the
+                // position is the volume on the target's own scale, so
+                // syncing to a boosted slot never jumps it.
+                int slot = -1;
+                const VolTarget target = GetVolTarget(&slot);
+                const float maxv = (target == VolTarget::SAMPLE) ? 3.f : 1.f;
+                enc_values_[5] = daisysp::fclamp(
+                    enc_values_[5] + (float)turns * .01f, 0.f, maxv);
+                ApplyKnob(5);
                 return true;
             }
             enc_values_[encoderID] = daisysp::fclamp(
@@ -351,6 +680,59 @@ namespace chompi
         }
 
     private:
+        // One quantized pitch step on knob 1 (speed, knob 0) or knob 5
+        // (loop speed, knob 1): hold-and-rotate. Accumulates turns;
+        // every 4 turns multiplies the current ratio by a 5th (x1.4983
+        // up / x0.7492 down) or a 4th (x1.3348 up / x0.6674 down),
+        // alternating, so the pitch lands on 5ths and octaves like
+        // TAPE's quantized pitch: up 1x -> 1.5x -> 2x, down 1x -> 0.75x
+        // -> 0.5x. Clamped to 0.5x..2x; a step past the end is ignored
+        // (the chunk stays, so the next turn retries it). A reversed
+        // speed snaps forward on the first step. The knob position is
+        // synced to the new ratio so the continuous slide resumes from
+        // the quantized pitch on release — except the 0.5x rung, which
+        // sits below the knob curve's forward bottom (0.08 ~= 0.56x),
+        // so it parks at the bottom of the travel and the next
+        // continuous turn picks up from ~0.56x. The pitch guide reads
+        // the live speed magnitude, so it shows the quantized pitch.
+        void QuantizeStep(int knob, int16_t turns)
+        {
+            const int q = (knob == 0) ? 0 : 1;
+            quant_chunk_[q] += (float)turns * .25f;
+            if(quant_chunk_[q] < 1.f && quant_chunk_[q] > -1.f)
+                return;
+            quant_chunk_[q] = roundf(quant_chunk_[q]);
+
+            const float cur = (knob == 0)
+                                  ? engine_->GetSpeedMagnitude()
+                                  : engine_->GetLoopSpeedMagnitude();
+            float mul;
+            if(quant_fifth_[q])
+                mul = quant_chunk_[q] < 0 ? .667419927085f : 1.33483985417f;
+            else
+                mul = quant_chunk_[q] < 0 ? .749153538438f : 1.49830707688f;
+            const float next = cur * mul;
+            if(next > 2.f || next < .5f)
+                return; // past the end: ignore (chunk stays, retried next turn)
+            quant_fifth_[q] = !quant_fifth_[q];
+            quant_chunk_[q] = 0.f;
+
+            // Sync the knob position to the new ratio (forward curve:
+            // v = 0.5 + log2(ratio)/2), clamped to the forward travel.
+            const float pos = daisysp::fclamp(.5f + log2f(next) * .5f,
+                                              .08f, 1.f);
+            if(knob == 0)
+            {
+                engine_->SetSpeedRatio(next);
+                enc_values_[0] = pos;
+            }
+            else
+            {
+                engine_->SetLoopSpeedRatio(next);
+                enc_values_[4] = pos;
+            }
+        }
+
         void ApplyKnob(int k)
         {
             switch(k)
@@ -366,6 +748,41 @@ namespace chompi
                 case 1:
                 case 2:
                 {
+                    if(trim_is_envelope_)
+                    {
+                        // Envelope page: knob 2 = attack, knob 3 = decay,
+                        // for the temp or the selected slot. The loop has
+                        // no envelope (it is a mix, not a voice), so the
+                        // knobs do nothing while one is playing. The temp
+                        // needs no save (its envelope rides along when it
+                        // is stored); a slot saves, debounced.
+                        int slot = -1;
+                        const EnvTarget target = GetEnvTarget(&slot);
+                        if(target == EnvTarget::TEMP)
+                        {
+                            if(k == 1)
+                                engine_->SetTempAttack(
+                                    KidEngine::AttackFromKnob(enc_values_[1]));
+                            else
+                                engine_->SetTempDecay(
+                                    KidEngine::DecayFromKnob(enc_values_[2]));
+                        }
+                        else if(target == EnvTarget::SLOT)
+                        {
+                            if(k == 1)
+                                engine_->SetSlotAttack(
+                                    slot,
+                                    KidEngine::AttackFromKnob(enc_values_[1]));
+                            else
+                                engine_->SetSlotDecay(
+                                    slot,
+                                    KidEngine::DecayFromKnob(enc_values_[2]));
+                            env_dirty_ = true;
+                            env_change_time_ = daisy::System::GetNow();
+                        }
+                        // NONE: the knobs do nothing.
+                        break;
+                    }
                     // Trim knobs: loop (whole beats) > temp > selected slot.
                     int slot = -1;
                     const TrimTarget target = GetTrimTarget(&slot);
@@ -383,6 +800,10 @@ namespace chompi
                     else if(target == TrimTarget::SLOT)
                     {
                         engine_->SetSlotTrim(slot, enc_values_[1], enc_values_[2]);
+                        // A slot's trim persists (debounced, like the
+                        // envelope and the sample volume).
+                        trim_dirty_ = true;
+                        trim_change_time_ = daisy::System::GetNow();
                     }
                     // NONE: the knobs do nothing.
                     break;
@@ -394,17 +815,166 @@ namespace chompi
                     break;
                 case 4: engine_->SetLoopSpeedKnob(enc_values_[4]); break;
                 case 5:
-                    if(volume_is_loop_)
+                    // Knob 6 (volume) is momentary: master when
+                    // released, loop volume while a loop is playing,
+                    // sample volume (selected slot) when it isn't and
+                    // the knob is held. The target is read live, so a
+                    // turn always lands on the target the knob is
+                    // actually controlling right now.
                     {
-                        loop_vol_ = enc_values_[5];
-                        engine_->SetLoopVol(loop_vol_);
+                        int slot = -1;
+                        const VolTarget target = GetVolTarget(&slot);
+                        switch(target)
+                        {
+                            case VolTarget::MASTER:
+                                master_vol_ = enc_values_[5];
+                                engine_->SetMasterVol(master_vol_);
+                                break;
+                            case VolTarget::LOOP:
+                                loop_vol_ = enc_values_[5];
+                                engine_->SetLoopVol(loop_vol_);
+                                break;
+                            case VolTarget::SAMPLE:
+                                sample_vol_ = enc_values_[5];
+                                engine_->SetSlotVol(slot, sample_vol_);
+                                sample_vol_dirty_ = true;
+                                sample_vol_change_time_ =
+                                    daisy::System::GetNow();
+                                break;
+                            case VolTarget::NONE:
+                                break; // per-key mode, no sample target
+                        }
+                    }
+                    break;
+                default: break;
+            }
+        }
+
+        // Reset one knob to its default (the ~3 s hold gesture). The
+        // defaults are the boot values: knob 1 speed 1x / tempo 100 BPM;
+        // knob 2 start trim -> the auto-trim value, attack -> 0; knob 3
+        // end trim -> the auto-trim value, decay -> 75 ms; knob 4 all FX
+        // amounts -> 0 (and the bypass off, so the knob is ready to
+        // use); knob 5 loop speed -> 1x; knob 6 the active volume target
+        // -> its default (master .7, loop .8, sample 1.0). Per-slot
+        // values persist via the debounced saves (trim / envelope /
+        // volume). Reset-all needs no gesture — a power cycle already
+        // resets everything (deterministic boot).
+        void ResetKnob(int k)
+        {
+            switch(k)
+            {
+                case 0:
+                    // Knob 1 is contextual: tempo while a loop is being
+                    // recorded, speed otherwise.
+                    if(engine_->IsLoopRecording() || engine_->IsLoopArmed())
+                    {
+                        tempo_pos_ = .5f; // 60 + .5*80 = 100 BPM
+                        ApplyKnob(0);
                     }
                     else
                     {
-                        master_vol_ = enc_values_[5];
-                        engine_->SetMasterVol(master_vol_);
+                        enc_values_[0] = .5f; // centre = 1x
+                        ApplyKnob(0);
+                    }
+                    // Reset the quantize alternation too, so the next
+                    // hold-and-rotate step from 1x is a 5th.
+                    quant_fifth_[0] = false;
+                    quant_chunk_[0] = 0.f;
+                    break;
+                case 1:
+                case 2:
+                {
+                    if(trim_is_envelope_)
+                    {
+                        // Envelope page: attack -> 0, decay -> 75 ms.
+                        int slot = -1;
+                        if(GetEnvTarget(&slot) == EnvTarget::NONE)
+                            break;
+                        if(k == 1)
+                            enc_values_[1] = KidEngine::KnobFromAttack(0.f);
+                        else
+                            enc_values_[2] = KidEngine::KnobFromDecay(
+                                kKidDecayDefSec);
+                        ApplyKnob(k);
+                    }
+                    else
+                    {
+                        // Trim page: back to the auto-trim value (the
+                        // detected sound boundaries; the full loop for a
+                        // loop). The end trim is the fraction cut from
+                        // the end, so its auto value is 1 - sound_end.
+                        int slot = -1;
+                        const TrimTarget target = GetTrimTarget(&slot);
+                        if(target == TrimTarget::NONE)
+                            break;
+                        if(target == TrimTarget::LOOP)
+                        {
+                            if(k == 1) enc_values_[1] = 0.f;
+                            else enc_values_[2] = 0.f;
+                        }
+                        else if(target == TrimTarget::TEMP)
+                        {
+                            const KidSlotMeta& m = engine_->GetTempMeta();
+                            if(k == 1) enc_values_[1] = m.sound_start;
+                            else enc_values_[2] = 1.f - m.sound_end;
+                        }
+                        else // SLOT
+                        {
+                            const KidSlotMeta& m = engine_->GetSlotMeta(slot);
+                            if(k == 1) enc_values_[1] = m.sound_start;
+                            else enc_values_[2] = 1.f - m.sound_end;
+                        }
+                        ApplyKnob(k);
                     }
                     break;
+                }
+                case 3:
+                {
+                    // All FX amounts -> 0, and the bypass off — a clean
+                    // slate, so the knob is ready to use.
+                    for(int p = 0; p < 4; p++)
+                    {
+                        fx_amount_pos_[p] = 0.f;
+                        engine_->SetFxAmount(p, 0.f);
+                    }
+                    enc_values_[3] = 0.f;
+                    engine_->SetFxBypass(false);
+                    break;
+                }
+                case 4:
+                    enc_values_[4] = .5f; // centre = 1x
+                    ApplyKnob(4);
+                    // Reset the quantize alternation too, so the next
+                    // hold-and-rotate step from 1x is a 5th.
+                    quant_fifth_[1] = false;
+                    quant_chunk_[1] = 0.f;
+                    break;
+                case 5:
+                {
+                    // No mode state anymore: a 3 s hold without turning
+                    // resets ALL THREE volume targets to their defaults
+                    // (master .7, loop .8, sample 1.0). The knob syncs
+                    // to the current target's new default (forced — the
+                    // target itself didn't change), so the next turn
+                    // starts from the reset value instead of the old
+                    // one. The sample value persists via the debounced
+                    // meta save, like a knob turn.
+                    master_vol_ = .7f;
+                    engine_->SetMasterVol(master_vol_);
+                    loop_vol_ = .8f;
+                    engine_->SetLoopVol(loop_vol_);
+                    if(!engine_->GetPerKeyMode())
+                    {
+                        const int slot = engine_->GetSelectedSlot();
+                        sample_vol_ = 1.f;
+                        engine_->SetSlotVol(slot, sample_vol_);
+                        sample_vol_dirty_ = true;
+                        sample_vol_change_time_ = daisy::System::GetNow();
+                    }
+                    SyncVolumeKnob(true);
+                    break;
+                }
                 default: break;
             }
         }
@@ -429,40 +999,53 @@ namespace chompi
             if(tog != last_toggle_state_)
             {
                 last_toggle_state_ = tog;
-                engine_->SetPerKeyMode(!tog);
+                engine_->SetPerKeyMode(tog);
                 // The trim target may have changed (per-key has no
                 // selected slot); SyncTrimKnobs picks it up.
             }
+        }
+
+        // Record source is automatic, the same for hold and latched
+        // recording: a playing loop -> resample (master output); else
+        // line-in if a cable is plugged in (jack detect); else the mic.
+        // No mode, no selector.
+        KidRecordSource PickRecordSource()
+        {
+            if(engine_->IsLoopPlaying())
+                return KidRecordSource::RESAMPLE;
+            if(hw_->jack_detect.Read())
+                return KidRecordSource::LINE_IN;
+            return KidRecordSource::MIC;
         }
 
         void TickHolds()
         {
             const uint32_t now = now_;
 
+            // A latched recording can end on its own (the temp buffer
+            // filled), with no CHOMPI release to clear the flag.
+            if(record_latched_ && !engine_->IsRecording())
+                record_latched_ = false;
+
             // ---- CHOMPI hold (~1 s) -> start a temp recording ----
             if(chompi_held_ && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
             {
-                // Source is automatic: a playing loop -> resample (master
-                // output); else line-in if a cable is plugged in
-                // (jack detect); else the mic. No mode, no selector.
-                KidRecordSource src = KidRecordSource::MIC;
-                if(engine_->IsLoopPlaying())
-                    src = KidRecordSource::RESAMPLE;
-                else if(hw_->jack_detect.Read())
-                    src = KidRecordSource::LINE_IN;
-                engine_->StartTempRecord(src);
+                engine_->StartTempRecord(PickRecordSource());
                 select_armed_until_ = 0; // not a tap anymore
             }
 
             // ---- key hold (~1 s) -> store temp / loop / clear ----
             if(store_pending_ && now - store_key_time_ >= kStoreHoldMs)
             {
-                if(engine_->BeginStore(store_slot_))
-                {
-                    store_blink_key_ = store_key_;
-                    store_blink_until_ = now + kStoreBlinkMs;
-                }
+                // Deferred: BeginStore does SD file I/O, which must run
+                // in the main loop, never in Draw()/the audio ISR.
+                // Request it here; MainLoop performs it via PollBeginStore.
+                // The blink shows for the save either way (it lasts for
+                // max(2 s, the store operation) via StorePending()).
+                engine_->RequestBeginStore(store_slot_);
+                store_blink_key_ = store_key_;
+                store_blink_until_ = now + kStoreBlinkMs;
                 store_pending_ = false;
                 store_key_ = -1;
             }
@@ -483,10 +1066,30 @@ namespace chompi
             }
 
             // ---- knob 4 long press (~1 s) -> FX bypass ----
-            if(fx_push_held_ && !fx_bypass_toggled_ && now - fx_push_time_ >= kFxLongPressMs)
+            // A turn while held suppresses it (hold-and-rotate is delay
+            // time / resonance / depth, not a bypass).
+            if(knob_hold_[3].held && !fx_bypass_toggled_
+               && !knob_hold_[3].turned
+               && now - knob_hold_[3].time >= kFxLongPressMs)
             {
                 engine_->SetFxBypass(!engine_->GetFxBypass());
                 fx_bypass_toggled_ = true;
+            }
+
+            // ---- hold any knob ~3 s -> reset that knob to its default ----
+            // A turn while held suppresses it (turning = adjusting, not
+            // resetting). The ring fills up as you hold (see DrawLeds)
+            // so the reset is visible before it triggers. Fires once
+            // per hold.
+            for(int k = 0; k < 6; k++)
+            {
+                if(knob_hold_[k].held && !knob_hold_[k].reset_done
+                   && !knob_hold_[k].turned
+                   && now - knob_hold_[k].time >= kKnobResetMs)
+                {
+                    ResetKnob(k);
+                    knob_hold_[k].reset_done = true;
+                }
             }
         }
 
@@ -504,23 +1107,30 @@ namespace chompi
             // The waiting temp recording (BOTH modes).
             if(engine_->TempWaiting())
                 return TrimTarget::TEMP;
-            // The selected slot (chromatic only).
-            if(!engine_->GetPerKeyMode())
+            // The selected slot (chromatic only) — but only if it holds
+            // a recording. An empty slot has nothing to trim; returning
+            // SLOT for it made ApplyKnob set trim_dirty_ at boot (for the
+            // default selected slot 0), which scheduled a pointless
+            // metadata save 1 s after every boot. (Dec 2, 2026.)
+            if(!engine_->GetPerKeyMode()
+               && engine_->SlotHasRecording(engine_->GetSelectedSlot()))
             {
                 *slot_out = engine_->GetSelectedSlot();
                 return TrimTarget::SLOT;
             }
-            // Per-key mode, no loop, no temp: the knobs do nothing.
+            // Per-key mode, no loop, no temp, or an empty selected slot:
+            // the knobs do nothing.
             return TrimTarget::NONE;
         }
 
         // Keep the trim knobs on the current target's values when the
         // target changes (so the knob position matches what it trims).
-        void SyncTrimKnobs()
+        // force = re-sync even if the target didn't change (page toggle).
+        void SyncTrimKnobs(bool force = false)
         {
             int slot = -1;
             const TrimTarget target = GetTrimTarget(&slot);
-            if(target != last_trim_target_ || slot != last_trim_slot_)
+            if(force || target != last_trim_target_ || slot != last_trim_slot_)
             {
                 last_trim_target_ = target;
                 last_trim_slot_ = slot;
@@ -556,6 +1166,158 @@ namespace chompi
             }
         }
 
+        // ---- envelope targets (knobs 2/3, second page) ----
+        // Same priority as trim, but the loop has no envelope (it is a
+        // mix, not a voice) — a playing loop makes the envelope page
+        // inert, even while the trim page is trimming the loop.
+        enum class EnvTarget { NONE, TEMP, SLOT };
+        EnvTarget GetEnvTarget(int* slot_out) const
+        {
+            *slot_out = -1;
+            // The waiting temp recording (BOTH modes).
+            if(engine_->TempWaiting())
+                return EnvTarget::TEMP;
+            // The selected slot (chromatic only) — but only if it holds
+            // a recording; an empty slot has no envelope to shape.
+            // (Dec 2, 2026 — same spurious-save guard as GetTrimTarget.)
+            if(!engine_->GetPerKeyMode()
+               && engine_->SlotHasRecording(engine_->GetSelectedSlot()))
+            {
+                *slot_out = engine_->GetSelectedSlot();
+                return EnvTarget::SLOT;
+            }
+            // Per-key mode, no temp, or an empty selected slot: the knobs
+            // do nothing.
+            return EnvTarget::NONE;
+        }
+
+        // Keep the envelope knobs on the current target's values when
+        // the target changes (so the knob position matches the envelope
+        // it shapes). force = re-sync even if the target didn't change
+        // (page toggle).
+        void SyncEnvKnobs(bool force = false)
+        {
+            int slot = -1;
+            const EnvTarget target = GetEnvTarget(&slot);
+            if(force || target != last_env_target_ || slot != last_env_slot_)
+            {
+                last_env_target_ = target;
+                last_env_slot_ = slot;
+                switch(target)
+                {
+                    case EnvTarget::TEMP:
+                        enc_values_[1] =
+                            KidEngine::KnobFromAttack(engine_->GetTempAttack());
+                        enc_values_[2] =
+                            KidEngine::KnobFromDecay(engine_->GetTempDecay());
+                        break;
+                    case EnvTarget::SLOT:
+                        enc_values_[1] = KidEngine::KnobFromAttack(
+                            engine_->GetSlotAttack(slot));
+                        enc_values_[2] = KidEngine::KnobFromDecay(
+                            engine_->GetSlotDecay(slot));
+                        break;
+                    case EnvTarget::NONE: break; // leave the positions
+                }
+            }
+        }
+
+        // Persist a changed slot trim, debounced: 1 s after the knob
+        // stops moving, so a fast spin writes the meta file once. (The
+        // temp needs no save — its trim rides along when it is stored,
+        // and the store saves the meta file itself.)
+        void MaybeSaveTrim()
+        {
+            if(trim_dirty_
+               && now_ - trim_change_time_ >= 1000)
+            {
+                trim_dirty_ = false;
+                // Deferred: the actual SD write happens in MainLoop
+                // (PollSaveMeta) — never do FatFS I/O from Draw(), which
+                // runs in the audio ISR. See KidEngine::RequestSaveSlotMeta.
+                engine_->RequestSaveSlotMeta();
+            }
+        }
+
+        // Persist a changed slot envelope, debounced: 1 s after the knob
+        // stops moving, so a fast spin writes the meta file once. (The
+        // temp needs no save — its envelope rides along when it is
+        // stored, and the store saves the meta file itself.)
+        void MaybeSaveEnv()
+        {
+            if(env_dirty_
+               && now_ - env_change_time_ >= 1000)
+            {
+                env_dirty_ = false;
+                // Deferred (see MaybeSaveTrim): SD write in MainLoop only.
+                engine_->RequestSaveSlotMeta();
+            }
+        }
+
+        // ---- volume targets (knob 6) ----
+        // The second target is momentary, not a mode (Steve Dec 1): it
+        // follows whether knob 6's switch is held RIGHT NOW — loop
+        // volume while a loop is playing, sample volume (selected slot,
+        // chromatic only) when it isn't; released, the knob is always
+        // master volume. There is no stored mode to get stuck in.
+        enum class VolTarget { MASTER, LOOP, SAMPLE, NONE };
+        VolTarget GetVolTarget(int* slot_out) const
+        {
+            *slot_out = -1;
+            if(!knob_hold_[5].held) return VolTarget::MASTER;
+            if(engine_->IsLoopPlaying()) return VolTarget::LOOP;
+            if(engine_->GetPerKeyMode()) return VolTarget::NONE;
+            *slot_out = engine_->GetSelectedSlot();
+            return VolTarget::SAMPLE;
+        }
+
+        // Keep the volume knob on the current target's value when the
+        // target changes (so the knob position matches what it controls,
+        // and pressing it never jumps the volume it lands on). The
+        // force flag re-syncs even when the target didn't change —
+        // ResetKnob uses it after resetting all three values.
+        void SyncVolumeKnob(bool force = false)
+        {
+            int slot = -1;
+            const VolTarget target = GetVolTarget(&slot);
+            if(force || target != last_vol_target_ || slot != last_vol_slot_)
+            {
+                last_vol_target_ = target;
+                last_vol_slot_ = slot;
+                switch(target)
+                {
+                    case VolTarget::MASTER:
+                        enc_values_[5] = master_vol_;
+                        break;
+                    case VolTarget::LOOP:
+                        enc_values_[5] = loop_vol_;
+                        break;
+                    case VolTarget::SAMPLE:
+                        // A stored slot's volume can be up to 3x
+                        // (auto-balance), so the knob position follows
+                        // it past 1.0 — the turn clamp for the sample
+                        // target is 0..3, so the volume never jumps
+                        // when the knob syncs to a boosted slot.
+                        enc_values_[5] = engine_->GetSlotVol(slot);
+                        break;
+                    case VolTarget::NONE: break; // leave the position
+                }
+            }
+        }
+
+        // Persist a changed sample volume, debounced: 1 s after the knob
+        // stops moving, so a fast spin writes the meta file once.
+        void MaybeSaveSampleVol()
+        {
+            if(sample_vol_dirty_
+               && now_ - sample_vol_change_time_ >= 1000)
+            {
+                sample_vol_dirty_ = false;
+                // Deferred (see MaybeSaveTrim): SD write in MainLoop only.
+                engine_->RequestSaveSlotMeta();
+            }
+        }
+
         // ---- timing display (waveform + playhead, white keys only) ----
         void ShowTimingDisplay(bool persistent)
         {
@@ -573,15 +1335,29 @@ namespace chompi
             timing_persistent_ = persistent;
             timing_on_time_ = now_;
             timing_fading_ = false;
-            RefreshTimingPeaks();
+            // No waveform for the target (e.g. the selected slot is
+            // empty and plays a sine) -> don't show a blank display.
+            if(!RefreshTimingPeaks())
+            {
+                timing_on_ = false;
+                return;
+            }
+            // Playthrough tracking for the cycle mode below: if the
+            // target is already playing, the playthrough is under way.
+            const float ph = engine_->GetDisplayPlayhead(timing_target_, timing_slot_);
+            timing_saw_playhead_ = (ph >= 0.f);
+            timing_last_playhead_ = (ph >= 0.f) ? ph : 0.f;
         }
 
-        void RefreshTimingPeaks()
+        // False when the target has no waveform to show.
+        bool RefreshTimingPeaks()
         {
-            engine_->GetWaveformPeaks(timing_target_, timing_slot_, timing_peaks_);
+            return engine_->GetWaveformPeaks(timing_target_, timing_slot_, timing_peaks_);
         }
 
         // Turning a trim knob recalls the display (exactly when you trim).
+        // The display comes back ONLY here — never on its own — so the
+        // keyboard stays clean while performing.
         void RecallTimingDisplay()
         {
             const KidLoopState ls = engine_->GetLoopState();
@@ -590,7 +1366,27 @@ namespace chompi
             else if(ls == KidLoopState::PLAYING || ls == KidLoopState::OVERDUBBING)
                 ShowTimingDisplay(false); // one cycle, then fade
             else
-                ShowTimingDisplay(true); // a static sample: persistent
+                // A sample (temp or slot): persistent while it isn't
+                // playing, so you can look at the waveform and trim it;
+                // one full playthrough, then fade, while it is playing.
+                ShowTimingDisplay(!TrimTargetPlaying());
+        }
+
+        // Is the current trim target's sound playing right now?
+        // (Loop = the loop playing; temp/slot = a voice on that source.)
+        bool TrimTargetPlaying() const
+        {
+            int slot = -1;
+            const TrimTarget target = GetTrimTarget(&slot);
+            if(target == TrimTarget::NONE)
+                return false;
+            if(target == TrimTarget::LOOP)
+                return engine_->IsLoopPlaying();
+            const KidEngine::DisplayTarget dt =
+                (target == TrimTarget::TEMP)
+                    ? KidEngine::DisplayTarget::TEMP
+                    : KidEngine::DisplayTarget::SLOT;
+            return engine_->GetDisplayPlayhead(dt, slot) >= 0.f;
         }
 
         void StartTimingFade()
@@ -627,9 +1423,15 @@ namespace chompi
                 prev_loop_state_ = ls;
             }
 
-            // Auto-fade: in cycle mode the display stays up for ONE full
-            // loop cycle, then a 1 s hold and a 0.4 s fade (the pitch-guide
-            // pattern). Persistent (paused) never fades on its own.
+            // Auto-fade (Steve Dec 1, CONFIRMED): in cycle mode the
+            // display stays up for ONE full cycle, then a 0.4 s fade —
+            // one full loop cycle for loops, one full playthrough for a
+            // sample. Not a fixed hold: the point is to see the playhead
+            // sweep the whole waveform once. A loop cycle is timed from
+            // when the display was shown; a sample playthrough ends
+            // when its voice ends (one-shot) or wraps (looping slot).
+            // Persistent (paused / static) never fades on its own, and
+            // the display comes back only on a trim-dial turn.
             timing_brightness_ = 0.f;
             if(timing_on_)
             {
@@ -644,13 +1446,47 @@ namespace chompi
                     else
                         timing_brightness_ = 1.f - (float)el / kDisplayFadeMs;
                 }
-                else if(!timing_persistent_ && engine_->IsLoopPlaying())
+                else if(!timing_persistent_
+                        && timing_target_ == KidEngine::DisplayTarget::LOOP
+                        && engine_->IsLoopPlaying())
                 {
                     const uint32_t cycle_ms = engine_->GetLoopWindowFrames() / 48;
-                    if(now_ - timing_on_time_ >= cycle_ms + kPitchGuideHoldMs)
+                    if(now_ - timing_on_time_ >= cycle_ms)
                         StartTimingFade();
                     else
                         timing_brightness_ = 1.f;
+                }
+                else if(!timing_persistent_
+                        && timing_target_ != KidEngine::DisplayTarget::LOOP)
+                {
+                    // Sample playthrough: the voice's playhead ends the
+                    // cycle — it goes away (one-shot) or jumps (a wrap
+                    // of a looping slot). Any single-tick jump over
+                    // half the sample must be a wrap: normal playback
+                    // advances a few percent per tick at most, and a
+                    // trim change re-shows the display (resetting the
+                    // tracking) before the playhead can move.
+                    const float ph = engine_->GetDisplayPlayhead(timing_target_, timing_slot_);
+                    if(ph >= 0.f)
+                    {
+                        if(timing_saw_playhead_
+                           && fabsf(ph - timing_last_playhead_) > 0.5f)
+                            StartTimingFade(); // wrapped: one playthrough done
+                        else
+                        {
+                            timing_saw_playhead_ = true;
+                            timing_last_playhead_ = ph;
+                            timing_brightness_ = 1.f;
+                        }
+                    }
+                    else if(timing_saw_playhead_)
+                    {
+                        StartTimingFade(); // voice ended: one playthrough done
+                    }
+                    else
+                    {
+                        timing_brightness_ = 1.f; // not playing yet; wait
+                    }
                 }
                 else
                 {
@@ -678,8 +1514,9 @@ namespace chompi
             if(now >= pitch_guide_until_)
                 bright = 1.f - (float)(now - pitch_guide_until_) / kPitchGuideFadeMs;
 
-            // Base pitch of the current sound (detected pitch, or middle
-            // C for a sine). No confident pitch -> neutral, show nothing.
+            // Base pitch of the current sound (detected pitch of the
+            // sample/temp). No confident pitch, or an empty slot (sine) ->
+            // neutral, show nothing.
             float base_midi = 60.f;
             if(!engine_->GetGuideBaseMidi(&base_midi))
                 return;
@@ -806,6 +1643,16 @@ namespace chompi
 
         // Waveform + playhead on the 15 white keys. Drawn first so the
         // pressed-key / pitch-guide draws can override it on a key.
+        // One display with two modes: green playhead for loops, blue
+        // for samples (temp + slot). The playhead is INTERPOLATED,
+        // not snapped to a key: 15 keys is coarse (~0.47 s per key for
+        // a 7 s sample, ~160 ms per key for a 4-beat loop at 100 BPM),
+        // so the playhead renders as a brightness gradient across the
+        // two adjacent keys (weights sum to 1, so it glides smoothly
+        // instead of jumping in big steps). The waveform itself stays
+        // 15 steps — there are only 15 LEDs to show it on, so finer
+        // waveform data has nowhere to go; the playhead is a position,
+        // which a two-key gradient genuinely conveys.
         void DrawTimingDisplay()
         {
             if(timing_brightness_ <= 0.f)
@@ -813,17 +1660,49 @@ namespace chompi
             float start_frac = 0.f, end_frac = 1.f;
             engine_->GetDisplayWindow(timing_target_, timing_slot_, &start_frac, &end_frac);
             const float playhead = engine_->GetDisplayPlayhead(timing_target_, timing_slot_);
-            const int head_slice = (playhead >= 0.f) ? (int)(playhead * 15.f) : -1;
+            // Continuous key index of the playhead. The playhead is 0..1
+            // INSIDE the trim window, so map it through the window to an
+            // absolute fraction first — otherwise it sweeps end-to-end
+            // across all 15 keys even when the trim gates the display to
+            // a sub-range. Key s is centred at s + 0.5 in slice
+            // coordinates, so k = abs * 15 - 0.5, clamped to [0, 14] (at
+            // the very start/end the playhead sits fully on the
+            // first/last key).
+            float head_k = -1.f;
+            if(playhead >= 0.f)
+            {
+                const float abs_frac = start_frac
+                    + playhead * (end_frac - start_frac);
+                head_k = abs_frac * 15.f - 0.5f;
+                if(head_k < 0.f)
+                    head_k = 0.f;
+                if(head_k > 14.f)
+                    head_k = 14.f;
+            }
+            const int head0 = (head_k >= 0.f) ? (int)head_k : -1;
+            const float head_frac = (head_k >= 0.f) ? (head_k - (float)head0) : 0.f;
+            // Playhead colour: green for loops, blue for samples.
+            const bool blue = (timing_target_ != KidEngine::DisplayTarget::LOOP);
             for(int s = 0; s < 15; s++)
             {
                 const int sw = white_swid_[s];
                 if(sw == 0)
                     continue;
-                if(s == head_slice)
+                // Interpolated playhead: the two adjacent keys share
+                // the playhead brightness by distance, overriding the
+                // waveform on those keys.
+                float head_w = 0.f;
+                if(s == head0)
+                    head_w = 1.f - head_frac;
+                else if(s == head0 + 1)
+                    head_w = head_frac;
+                if(head_w > 0.f)
                 {
-                    // Playhead: green, overriding the waveform.
-                    SetSmtLedFloat(led_map[sw], 0.f, timing_brightness_,
-                                   0.3f * timing_brightness_);
+                    const float hb = head_w * timing_brightness_;
+                    if(blue)
+                        SetSmtLedFloat(led_map[sw], 0.f, 0.3f * hb, hb);
+                    else
+                        SetSmtLedFloat(led_map[sw], 0.f, hb, 0.3f * hb);
                     continue;
                 }
                 // Slice centre outside the trim window -> dark.
@@ -844,6 +1723,255 @@ namespace chompi
                 SetPthLedFloat(i, 0.f, 0.f, 0.f);
 
             const bool blink = ((now_ / 250) % 2) == 0; // ~2 Hz blink phase
+
+            // ---- slot loading progress ----
+            // At power-on the engine loads kid_01..kid_25.wav from the SD
+            // card, which takes a few seconds — and until now nothing
+            // moved on the LEDs during it, so a static purple frame just
+            // sat there looking frozen. Show a progress bar instead: the
+            // white keys light up left-to-right as slots load (25 slots
+            // over 15 keys), with the next key pulsing so it's visibly
+            // alive. Once loading finishes, the boot animation below
+            // runs as before.
+            if(engine_->IsLoadingSlots())
+            {
+                // Fractional progress (0.0..25.0): slots done plus the
+                // fraction of the current slot already read, so a large
+                // file in one slot still moves the bar instead of sitting
+                // still while its chunks load.
+                const float done = engine_->GetLoadProgressFrac();
+                const float keys = done * 15.f / 25.f; // 0.0..15.0
+                const int lit = (int)keys; // keys fully lit
+                const float frac = keys - (float)lit; // partial next key
+                for(int s = 0; s < 15; s++)
+                {
+                    const int sw = white_swid_[s];
+                    if(sw == 0)
+                        continue;
+                    if(s < lit)
+                        SetSmtLedFloat(led_map[sw], 0.2f, 0.4f, 1.f);
+                    else if(s == lit)
+                        SetSmtLedFloat(led_map[sw],
+                                       0.2f * frac, 0.4f * frac, 1.f * frac);
+                }
+                return;
+            }
+
+            // ---- battery indicator (2 s, after loading, before the smile) ----
+            // Shows the charge level as a bar on the white keys, no key
+            // press needed. FULL = 15 keys green, HIGH = 10 green,
+            // MEDIUM = 5 amber, LOW = 2 red. The hardware check is
+            // nudged each frame so the level is fresh (it defaults to
+            // MEDIUM at boot until the first check completes).
+            if(!batt_shown_)
+            {
+                if(hw_ != nullptr)
+                    hw_->BMCMediumBattCheck();
+                if(batt_show_start_ == 0)
+                    batt_show_start_ = now_;
+                if(now_ - batt_show_start_ < kBattShowMs)
+                {
+                    int lit = 5;
+                    float r = 1.f, g = 0.6f, b = 0.f; // MEDIUM amber
+                    if(hw_ != nullptr)
+                    {
+                        const auto lvl = hw_->GetBatteryLevel();
+                        if(lvl == Hardware::BatteryLevel::FULL)
+                        {
+                            lit = 15;
+                            r = 0.f; g = 1.f; b = 0.3f;
+                        }
+                        else if(lvl == Hardware::BatteryLevel::HIGH)
+                        {
+                            lit = 10;
+                            r = 0.f; g = 1.f; b = 0.3f;
+                        }
+                        else if(lvl == Hardware::BatteryLevel::LOW)
+                        {
+                            lit = 2;
+                            r = 1.f; g = 0.f; b = 0.f;
+                        }
+                    }
+                    for(int s = 0; s < 15; s++)
+                    {
+                        if(s >= lit)
+                            break;
+                        const int sw = white_swid_[s];
+                        if(sw == 0)
+                            continue;
+                        SetSmtLedFloat(led_map[sw], r, g, b);
+                    }
+                    return;
+                }
+                batt_shown_ = true;
+            }
+
+            // ---- boot animation: chaotic rainbow flashing,
+            //      fading out, resolving into a white smiley face ----
+            // Runs once at power-on: chaotic rainbow flashing ~2 s,
+            // fade-out to dark ~0.8 s, smile hold 10 s, fade ~0.4 s.
+            // Purely visual — input and audio keep working underneath,
+            // and a key press ends it early (during the flashing, the
+            // fade-out, or the smile) so the keys answer immediately.
+            // White keys only for the flashing (Steve Dec 1), and the
+            // rainbow is BACK — chaotic, not a sweep or a fade-in:
+            // each key flashes on and off in its own rainbow colour
+            // by position. The smile is the kid-specific part — the
+            // device smiles at him when it turns on. Eyes are two
+            // panel LEDs (PTH 2 and PTH 4, near knobs 2 and 4); the
+            // mouth bends up to the black keys (D#3 and A#4 at the
+            // ends, white keys E3..A4 in the middle). Unlit keys and
+            // panel LEDs read as dark — DrawLeds clears all of them
+            // at the top of every frame, so only lit ones show.
+            // After it ends, the normal state takes over below.
+            if(!boot_anim_done_)
+            {
+                if(!boot_anim_started_)
+                {
+                    boot_anim_start_ = now_;
+                    boot_anim_started_ = true;
+                    // Snapshot keys already down: a key held from before
+                    // boot (or a phantom press) must not kill the
+                    // animation on its first frame — only a NEW press
+                    // after the animation starts ends it early.
+                    boot_keys_down_mask_ = 0;
+                    for(int sw = 7; sw <= 31; sw++)
+                        if(key_down_[sw])
+                            boot_keys_down_mask_ |= (1u << sw);
+                    // Chaotic flashing: seed a small xorshift PRNG
+                    // from the millisecond timer at boot (varies per
+                    // boot — SD load time alone jitters it by tens of
+                    // ms), then give each white key a random starting
+                    // state (on or off) and a random first toggle
+                    // time, so the first frame is already chaotic,
+                    // not all-off or all-on. Visual only — not
+                    // cryptography, just a different pattern each
+                    // time the device turns on.
+                    boot_rand_state_ = boot_anim_start_;
+                    if(boot_rand_state_ == 0)
+                        boot_rand_state_ = 0x9E3779B9u;
+                    for(int w = 0; w < 15; w++)
+                    {
+                        boot_flash_on_[w] = (BootRand() & 1u) != 0;
+                        boot_flash_next_[w] = BootRand()
+                            % (kBootFlashMaxMs - kBootFlashMinMs + 1)
+                            + kBootFlashMinMs;
+                    }
+                }
+                // A key ends the animation only if it went down AFTER
+                // the animation started — keys already down at start
+                // (held from before boot, or a phantom press) are
+                // ignored, so the rainbow/smile isn't killed on its
+                // first frame by a key that was already held.
+                // And during the rainbow itself (the first ~2.8 s),
+                // key presses are ignored entirely: the rainbow is
+                // short, and a phantom press must not kill it before
+                // it ever shows. (Steve Dec 3: never sees the rainbow,
+                // even with no keys touched — a phantom press was
+                // likely killing it on the first frame after the
+                // snapshot.) A key press ends only the smile.
+                const uint32_t boot_el = now_ - boot_anim_start_;
+                const bool in_rainbow =
+                    (boot_el < kBootAnimMs + kBootFadeOutMs);
+                bool any_key_down = false;
+                if(!in_rainbow)
+                {
+                    for(int sw = 7; sw <= 31; sw++)
+                    {
+                        if(key_down_[sw]
+                           && (boot_keys_down_mask_ & (1u << sw)) == 0)
+                        {
+                            any_key_down = true;
+                            break;
+                        }
+                    }
+                }
+                if(any_key_down)
+                {
+                    boot_anim_done_ = true;
+                }
+                else if(in_rainbow)
+                {
+                    // Chaotic RAINBOW flashing, white keys only, then
+                    // a fade-out to dark: every key blinks independently
+                    // in its own rainbow colour by POSITION (red on the
+                    // left through magenta on the right, same palette
+                    // as WAVE's), hard on/off, no rhythm, no order. Each
+                    // key holds a state and a next-toggle time; when
+                    // the clock passes it, the key flips and draws a
+                    // new random interval in [100, 400] ms. Draw runs
+                    // at ~60 Hz, so the toggles land within a frame.
+                    // Once the flashing phase ends, the same pattern
+                    // keeps toggling but scales down to dark over
+                    // kBootFadeOutMs, so the rainbow fades away before
+                    // the smile appears. Panel LEDs stay dark here.
+                    float fade = 1.f;
+                    if(boot_el >= kBootAnimMs)
+                        fade = 1.f - (float)(boot_el - kBootAnimMs)
+                                   / (float)kBootFadeOutMs;
+                    static const float rainbow_r[8] =
+                        {1.f, 1.f, 1.f, 0.f, 0.f, .29f, .93f, 1.f};
+                    static const float rainbow_g[8] =
+                        {0.f, .57f, 1.f, 1.f, 0.f, 0.f, .51f, 0.f};
+                    static const float rainbow_b[8] =
+                        {0.f, 0.f, 0.f, 0.f, 1.f, .51f, .93f, 0.f};
+                    for(int w = 0; w < 15; w++)
+                    {
+                        if(boot_el >= boot_flash_next_[w])
+                        {
+                            boot_flash_on_[w] = !boot_flash_on_[w];
+                            boot_flash_next_[w] = boot_el + BootRand()
+                                % (kBootFlashMaxMs - kBootFlashMinMs + 1)
+                                + kBootFlashMinMs;
+                        }
+                        if(boot_flash_on_[w])
+                        {
+                            const float u = (float)w / 14.f * 7.f;
+                            const int i0 = u >= 7.f ? 6 : (int)u;
+                            const float frac = u - (float)i0;
+                            const float r = (rainbow_r[i0]
+                                          + (rainbow_r[i0 + 1] - rainbow_r[i0]) * frac) * fade;
+                            const float g = (rainbow_g[i0]
+                                          + (rainbow_g[i0 + 1] - rainbow_g[i0]) * frac) * fade;
+                            const float b = (rainbow_b[i0]
+                                          + (rainbow_b[i0 + 1] - rainbow_b[i0]) * frac) * fade;
+                            SetSmtLedFloat(led_map[white_swid_[w]], r, g, b);
+                        }
+                    }
+                    return; // panel LEDs stay dark until the smile
+                }
+                else if(boot_el < kBootAnimMs + kBootFadeOutMs + kBootSmileMs + kDisplayFadeMs)
+                {
+                    // Smile: white. Eyes are two PANEL LEDs (PTH 2 and
+                    // PTH 4 — knob 2 and knob 4, flanking knob 3 at the
+                    // centre of the knob row) at full brightness. Mouth
+                    // bends up to the black keys: ends are D#3 and A#4
+                    // (upper row), middle is white keys E3..A4 (white
+                    // indices 2..12, lower row) — all full brightness,
+                    // no arc; the 2D shape (ends lifted to the black
+                    // row) is the curve. All other keys and panel LEDs
+                    // dark. Fades out over the last 0.4 s.
+                    const uint32_t smile_start = kBootAnimMs + kBootFadeOutMs;
+                    float fade = 1.f;
+                    if(boot_el >= smile_start + kBootSmileMs)
+                        fade = 1.f - (float)(boot_el - smile_start - kBootSmileMs)
+                                   / (float)kDisplayFadeMs;
+                    // Eyes (panel LEDs).
+                    SetPthLedFloat(kBootEyePthL, fade, fade, fade);
+                    SetPthLedFloat(kBootEyePthR, fade, fade, fade);
+                    // Mouth ends (black keys).
+                    SetSmtLedFloat(led_map[kBootMouthBlackL],
+                                   fade, fade, fade); // D#3
+                    SetSmtLedFloat(led_map[kBootMouthBlackR],
+                                   fade, fade, fade); // A#4
+                    // Mouth middle (white keys E3..A4).
+                    for(int w = 2; w <= 12; w++)
+                        SetSmtLedFloat(led_map[white_swid_[w]],
+                                       fade, fade, fade);
+                    return;
+                }
+                boot_anim_done_ = true;
+            }
 
             // ---- piano keys (SMT LEDs) ----
             DrawTimingDisplay();
@@ -881,6 +2009,23 @@ namespace chompi
                     SetSmtLedFloat(led_map[store_blink_key_], 0.f, 0.f, 0.f);
             }
 
+            // Store result: only failure shows. On success the blue blink
+            // just ends (it runs for max(2 s, the store), so it completes
+            // its last flash cleanly) — a green flash on top of it was
+            // redundant noise. On failure the destination key flashes red
+            // for 3 s, so a failed save is visible (the sample still plays
+            // from RAM, but it won't survive a power cycle).
+            {
+                int res_slot = -1;
+                uint32_t res_until = 0;
+                const auto res = engine_->GetStoreResult(&res_slot, &res_until);
+                if(res == KidEngine::StoreResult::FAIL
+                   && res_slot >= 0 && res_slot < 25 && now_ < res_until)
+                {
+                    SetSmtLedFloat(led_map[slot_swid_[res_slot]], 1.f, 0.f, 0.f);
+                }
+            }
+
             // Pitch guide (on top — it answers the knob).
             DrawPitchGuide();
 
@@ -905,7 +2050,7 @@ namespace chompi
             else if(!engine_->IsLoopEmpty())
                 SetPthLedFloat(kPthPlay, 0.f, .2f, .15f);
 
-            // ---- loop LED (PTH 8): the metronome lives here ----
+            // ---- loop LED (PTH 8) ----
             if(play_held_ && loop_held_ && !both_clear_fired_)
             {
                 if(blink)
@@ -913,11 +2058,80 @@ namespace chompi
             }
             else if(engine_->GetLoopState() == KidLoopState::RECORDING)
             {
-                // Metronome: pulse bright on the beat (first 15% of each
-                // beat), dim between. Beat 1 is the first note. RECORDING
-                // only — during overdub the beat anchor (the first note of
-                // the original record) is stale, and the loop itself is
-                // the timekeeper there.
+                // Solid red while recording. The metronome pulse lives
+                // on knob 1's LED now (see the knob 1 section below) —
+                // knob 1 is the tempo knob while recording, so the beat
+                // blinks next to the knob that sets it.
+                SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
+            }
+            else if(engine_->IsLoopArmed())
+            {
+                // Armed: dim red, no blink — the metronome hasn't started.
+                // (The pending FX pre/post setting is not shown here;
+                // the mode becomes visible once the loop is playing.)
+                SetPthLedFloat(kPthLoop, 0.35f, 0.f, 0.f);
+            }
+            else if(loop_held_ && loop_turned_)
+            {
+                // Hold yellow + turn knob 4: show the pending FX
+                // pre/post setting while held — amber = pre (the next
+                // loop bakes its FX), dim red = post (the default).
+                // This replaces the undo / delete-all blink for this
+                // hold, because the turn suppressed those actions.
+                if(engine_->GetFxPreNext())
+                    SetPthLedFloat(kPthLoop, .2f, .2f, 0.f); // pre: amber
+                else
+                    SetPthLedFloat(kPthLoop, .2f, 0.f, 0.f); // post: dim red
+            }
+            else if(loop_held_ && now_ - loop_press_time_ >= 1000)
+            {
+                // Hold progression on the loop LED, same two-stage shape
+                // as knob 4's bypass/reset: yellow blink = undo one layer
+                // coming (release at 2..3 s peels the last layer), red
+                // blink from 3 s = delete all layers coming (release then
+                // drops every overdub and keeps the base loop).
+                if(now_ - loop_press_time_ >= kUndoAllHoldMs)
+                {
+                    if(blink)
+                        SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f); // delete all coming: red blink
+                }
+                else if(blink)
+                    SetPthLedFloat(kPthLoop, 1.f, 1.f, 0.f); // undo coming: yellow blink
+            }
+            else if(!engine_->IsLoopEmpty())
+            {
+                // Loop exists: dim red — or dim amber if this loop is
+                // pre-mode (its FX is baked in and it bypasses the
+                // master FX), so you can tell at a glance. While playing
+                // with decay on, the LED dims with the decay gain, so
+                // the loop visibly fades out cycle by cycle; paused
+                // shows the normal dim colour (the decay only advances
+                // while playing). At full gain this is the normal dim
+                // colour — no change when decay is off.
+                const float dim = engine_->IsLoopPlaying()
+                                      ? .2f * engine_->GetLoopDecayGain()
+                                      : .2f;
+                if(engine_->GetLoopFxPre())
+                    SetPthLedFloat(kPthLoop, dim, dim, 0.f); // pre: amber
+                else
+                    SetPthLedFloat(kPthLoop, dim, 0.f, 0.f); // post: dim red
+            }
+
+            // ---- knob LEDs (PTH 1..6, 9) ----
+            float r = 0.f, g = 0.f, b = 0.f;
+
+            // Knob 1: SpeedColor normally (blue slow / green 1x / red
+            // fast / purple reverse). While RECORDING a loop, knob 1 is
+            // the tempo knob, so SpeedColor does not apply — instead the
+            // metronome pulses here: bright red for the first 15% of
+            // each beat, dim red between. Beat 1 is the first note.
+            // RECORDING only — during overdub the beat anchor (the
+            // first note of the original record) is stale and the loop
+            // itself is the timekeeper, so PTH 1 shows SpeedColor
+            // then, as usual. Same timing, tempo source and anchor as
+            // the metronome had on the loop LED — only the LED moved.
+            if(engine_->GetLoopState() == KidLoopState::RECORDING)
+            {
                 const float bpm = engine_->GetTempoBpm();
                 const uint32_t beat_ms = (uint32_t)(60000.f / bpm);
                 const uint32_t elapsed = now_ - engine_->GetLoopRecordStartMs();
@@ -925,33 +2139,39 @@ namespace chompi
                                         ? (float)(elapsed % beat_ms) / (float)beat_ms
                                         : 0.f;
                 const float b = (phase < 0.15f) ? 1.f : 0.35f;
-                SetPthLedFloat(kPthLoop, b, 0.f, 0.f);
+                SetPthLedFloat(1, b, 0.f, 0.f);
             }
-            else if(engine_->IsLoopArmed())
+            else
             {
-                // Armed: dim red, no blink — the metronome hasn't started.
-                SetPthLedFloat(kPthLoop, 0.35f, 0.f, 0.f);
-            }
-            else if(loop_held_ && now_ - loop_press_time_ >= 1000)
-            {
-                if(blink)
-                    SetPthLedFloat(kPthLoop, 1.f, 1.f, 0.f); // undo coming: yellow blink
-            }
-            else if(!engine_->IsLoopEmpty())
-            {
-                SetPthLedFloat(kPthLoop, .2f, 0.f, 0.f); // loop exists: dim red
+                SpeedColor(enc_values_[0], &r, &g, &b);
+                SetPthLedFloat(1, r, g, b);
             }
 
-            // ---- knob LEDs (PTH 1..6, 9) ----
-            float r = 0.f, g = 0.f, b = 0.f;
-
-            // Knob 1 (speed): colour shows the speed (SpeedColor, unchanged).
-            SpeedColor(enc_values_[0], &r, &g, &b);
-            SetPthLedFloat(1, r, g, b);
-
-            // Knobs 2/3 (trim): red past the detected sound boundary
-            // (temp/slot only — never the loop window); yellow/orange
-            // otherwise; dim grey when there is no trim target.
+            // Knobs 2/3: trim page is yellow/orange (red past the
+            // detected sound boundary); envelope page is cyan, brightness
+            // = attack/decay. The colours never collide: cyan is not
+            // used on any other knob ring.
+            if(trim_is_envelope_)
+            {
+                int slot = -1;
+                const EnvTarget target = GetEnvTarget(&slot);
+                if(target == EnvTarget::NONE)
+                {
+                    SetPthLedFloat(2, .15f, .15f, .15f);
+                    SetPthLedFloat(3, .15f, .15f, .15f);
+                }
+                else
+                {
+                    const float a = .15f + .85f * enc_values_[1];
+                    const float d = .15f + .85f * enc_values_[2];
+                    SetPthLedFloat(2, 0.f, a, a); // cyan = attack
+                    SetPthLedFloat(3, 0.f, d, d); // cyan = decay
+                }
+            }
+            else
+            // Trim page: red past the detected sound boundary (temp/slot
+            // only — never the loop window); yellow/orange otherwise;
+            // dim grey when there is no trim target.
             {
                 int slot = -1;
                 const TrimTarget target = GetTrimTarget(&slot);
@@ -1020,9 +2240,19 @@ namespace chompi
             }
 
             // Knob 5 (loop speed): same colour as knob 1; the two LEDs
-            // alternate while the loop plays (it going round).
+            // alternate while the loop plays (it going round). While
+            // adjusting the loop decay (hold-and-rotate while paused),
+            // the ring shows the decay amount instead: amber, brightness
+            // = decay (dim = off, full = 100%), for 1 s after the last
+            // turn.
             SpeedColor(enc_values_[4], &r, &g, &b);
-            if(engine_->IsLoopPlaying())
+            if(now_ < decay_show_until_ && engine_->IsLoopPaused())
+            {
+                const float d = engine_->GetLoopDecay();
+                SetPthLedFloat(5, .15f + .85f * d, .15f + .7f * d, 0.f);
+                SetPthLedFloat(6, .15f + .85f * d, .15f + .7f * d, 0.f);
+            }
+            else if(engine_->IsLoopPlaying())
             {
                 const bool left = ((now_ / 250) % 2) == 0;
                 SetPthLedFloat(5, left ? r : 0.f, left ? g : 0.f, left ? b : 0.f);
@@ -1034,24 +2264,117 @@ namespace chompi
                 SetPthLedFloat(6, r, g, b);
             }
 
-            // Knob 6 (volume): white = master, green = loop volume. In loop
-            // mode the LED pulses once per loop cycle.
-            const float vol = enc_values_[5];
-            if(volume_is_loop_)
+            // Knob 6 (volume): white = master, green = loop volume,
+            // blue = sample volume (selected slot). The target is
+            // momentary — it follows whether the knob is held right
+            // now, so the LED shows what the knob is controlling at
+            // this moment, and release goes back to white (master).
+            // In loop mode the LED pulses once per loop cycle. Colours
+            // match the device's semantic colours: green = loop
+            // (CHOMPI LED), blue = sample (CHOMPI LED = temp waiting).
+            // A stored slot's volume can be up to 3x (auto-balance),
+            // so the brightness is clamped — the LED reads full for
+            // anything at or above 1x, it can't show above that.
+            int vol_slot = -1;
+            const VolTarget vol_target = GetVolTarget(&vol_slot);
+            const float vol = daisysp::fclamp(enc_values_[5], 0.f, 1.f);
+            if(vol_target == VolTarget::LOOP)
             {
-                float pulse = 1.f;
-                if(engine_->IsLoopPlaying())
-                {
-                    const float pos = engine_->GetLoopPosition(); // 0..1
-                    pulse = .6f + .4f * cosf(6.2831853f * pos);
-                }
+                const float pos = engine_->GetLoopPosition(); // 0..1
+                const float pulse = .6f + .4f * cosf(6.2831853f * pos);
                 const float br = (.15f + .85f * vol) * pulse;
-                SetPthLedFloat(kPthVol, 0.f, br, br * .7f);
+                SetPthLedFloat(kPthVol, 0.f, br, 0.f); // green = loop
             }
-            else
+            else if(vol_target == VolTarget::SAMPLE)
             {
                 const float br = .15f + .85f * vol;
-                SetPthLedFloat(kPthVol, br, br, br);
+                SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
+            }
+            else // MASTER (and NONE, which has no second target to show)
+            {
+                const float br = .15f + .85f * vol;
+                SetPthLedFloat(kPthVol, br, br, br); // white = master
+            }
+
+            // ---- per-knob reset hold: the ring fills up as you hold ----
+            // While a knob is held still, its LED shows the hold progress
+            // instead of its value: brightness ramps 0 -> 1 over the 3 s,
+            // so the reset is visible before it triggers. A turn while
+            // held cancels the fill (turning = adjusting, not resetting).
+            // Knob 4 has two stages: 0..1 s fills in the FX colour
+            // (bypass coming), 1..3 s fills in white (reset coming).
+            for(int k = 0; k < 6; k++)
+            {
+                if(!knob_hold_[k].held || knob_hold_[k].reset_done
+                   || knob_hold_[k].turned)
+                    continue;
+                const uint32_t held_ms = now_ - knob_hold_[k].time;
+                if(k == 3)
+                {
+                    if(held_ms < kFxLongPressMs)
+                    {
+                        // Stage 1: the FX page's colour, full brightness
+                        // (FxColor scales by the amount, so divide that
+                        // out to keep the hue), ramping 0 -> 1.
+                        const float p1 = (float)held_ms / (float)kFxLongPressMs;
+                        FxColor(fx_page_, enc_values_[3], &r, &g, &b);
+                        const float bright = .15f + .85f * enc_values_[3];
+                        if(bright > 0.f)
+                        {
+                            r /= bright; g /= bright; b /= bright;
+                        }
+                        SetPthLedFloat(4, r * p1, g * p1, b * p1);
+                    }
+                    else
+                    {
+                        // Stage 2: white (distinct from the FX colour),
+                        // ramping 0 -> 1 over the remaining 2 s.
+                        const float p2 = (float)(held_ms - kFxLongPressMs)
+                                         / (float)(kKnobResetMs - kFxLongPressMs);
+                        const float br = daisysp::fclamp(p2, 0.f, 1.f);
+                        SetPthLedFloat(4, br, br, br);
+                    }
+                }
+                else
+                {
+                    // White fill, brightness = progress. Knob 5 has two
+                    // LEDs (PTH 5 + 6); knob 6 is PTH 9; the rest are
+                    // PTH k+1.
+                    const float prog = daisysp::fclamp(
+                        (float)held_ms / (float)kKnobResetMs, 0.f, 1.f);
+                    if(k == 4)
+                    {
+                        SetPthLedFloat(5, prog, prog, prog);
+                        SetPthLedFloat(6, prog, prog, prog);
+                    }
+                    else if(k == 5)
+                    {
+                        SetPthLedFloat(kPthVol, prog, prog, prog);
+                    }
+                    else
+                    {
+                        SetPthLedFloat(k + 1, prog, prog, prog);
+                    }
+                }
+            }
+
+            // ---- low-battery warning (non-blocking) ----
+            // When the battery is low and the device is unplugged,
+            // LowBatteryLockoutCheck() records the warning start instead
+            // of blocking MainLoop for 15 s (that freeze was the ~10 s
+            // stall at boot). While the warning is active, flash all PTH
+            // LEDs amber at 250 ms so it's visible; after 15 s the
+            // device powers down (shipping mode) as before.
+            if(hw_ != nullptr && hw_->IsBattWarningActive())
+            {
+                const bool led_on = ((now_ / 250) % 2) == 0;
+                for(int i = 0; i < 10; i++)
+                {
+                    if(led_on)
+                        SetPthLedFloat(i, 1.f, .95f, .05f);
+                    else
+                        SetPthLedFloat(i, 0.f, 0.f, 0.f);
+                }
             }
 
             fill_led_data();
@@ -1059,16 +2382,35 @@ namespace chompi
 
         // ---- hold timings (all ms) ----
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
+        static const uint32_t kDoubleTapMs = 400;     // two CHOMPI taps -> latch record
         static const uint32_t kStoreHoldMs = 1000;    // hold key -> store
         static const uint32_t kSelectWindowMs = 2000; // CHOMPI tap -> key window
         static const uint32_t kPlayHoldMs = 500;      // hold play (paused) -> start
-        static const uint32_t kUndoHoldMs = 2000;     // hold loop -> undo overdub
+        static const uint32_t kUndoHoldMs = 2000;     // hold loop -> undo one overdub layer
+        static const uint32_t kUndoAllHoldMs = 3000;  // hold loop -> delete all overdub layers (same long hold as knob 4's reset)
         static const uint32_t kBothHoldMs = 1000;     // both held -> clear loop
         static const uint32_t kFxLongPressMs = 1000;  // hold knob 4 -> FX bypass
+        static const uint32_t kKnobResetMs = 3000;    // hold any knob -> reset it
+        static const uint32_t kKnobTapMs = 1000;      // a tap is a press < 1 s
         static const uint32_t kStoreBlinkMs = 2000;   // store blink, min 2 s
         static const uint32_t kPitchGuideHoldMs = 1000; // guide hold after knob 1
         static const uint32_t kPitchGuideFadeMs = 400;  // guide fade-out
+        static const uint32_t kDecayShowMs = 1000;      // ring shows decay after knob 5
         static const uint32_t kDisplayFadeMs = 400;     // timing-display fade-out
+        static const uint32_t kBootAnimMs = 2000;       // chaotic flashing at power-on
+        static const uint32_t kBootFlashMinMs = 100;    // per-key toggle interval, min
+        static const uint32_t kBootFlashMaxMs = 400;    // per-key toggle interval, max
+        static const uint32_t kBootFadeOutMs = 800;     // rainbow fade-out to dark before the smile
+        static const uint32_t kBootSmileMs = 10000;     // smile hold: 10 s (Steve Dec 1)
+        // Smile eyes: panel LEDs PTH 2 (knob 2) and PTH 4 (knob 4),
+        // flanking knob 3 at the centre of the knob row (Steve Dec 1).
+        static const int kBootEyePthL = 2;
+        static const int kBootEyePthR = 4;
+        // Smile mouth ends (black keys): D#3 and A#4, by SwId
+        // (see key_map — SwId order is hardware scan order, not
+        // chromatic). Middle is white indices 2..12 (E3..A4).
+        static const int kBootMouthBlackL = 12; // D#3
+        static const int kBootMouthBlackR = 31; // A#4
 
         // ---- key tables (copied from WAVE's NormalPage — same hardware) ----
         // SwId -> MIDI note (0x30..0x48 = C3..C5 for the 25 keys).
@@ -1092,9 +2434,9 @@ namespace chompi
         float tempo_pos_ = .5f; // 0..1 -> 60..140 BPM (knob 1, recording)
         int fx_page_ = 0;
         float fx_amount_pos_[4] = {0.f, 0.f, 0.f, 0.f}; // per-page amounts
-        bool volume_is_loop_ = false;
         float master_vol_ = .7f;
         float loop_vol_ = .8f;
+        float sample_vol_ = 1.f;
 
         int slot_swid_[25] = {0}; // slot -> SwId (inverted from key_map)
         int white_swid_[15] = {0}; // white-key number (1..15) -> SwId
@@ -1102,14 +2444,39 @@ namespace chompi
         bool last_toggle_state_ = true; // true = chromatic (v1 default)
         TrimTarget last_trim_target_ = TrimTarget::NONE;
         int last_trim_slot_ = -1;
+        // Knobs 2/3 page: false = trim (start/end), true = envelope
+        // (attack/decay). Both knobs switch together on either push.
+        bool trim_is_envelope_ = false;
+        EnvTarget last_env_target_ = EnvTarget::NONE;
+        int last_env_slot_ = -1;
+        // Per-slot trim persistence: the meta file is written 1 s after
+        // the knob stops moving, so a fast spin writes once. (Trim turns
+        // used not to persist at all — only env/vol did. The ~3 s reset
+        // needs the trim to stick, so trim gets the same treatment.)
+        bool trim_dirty_ = false;
+        uint32_t trim_change_time_ = 0;
+        // Per-slot envelope persistence: the meta file is written 1 s
+        // after the knob stops moving, so a fast spin writes once.
+        bool env_dirty_ = false;
+        uint32_t env_change_time_ = 0;
+        VolTarget last_vol_target_ = VolTarget::MASTER;
+        int last_vol_slot_ = -1;
+        // Per-slot volume persistence: the meta file is written 1 s after
+        // the knob stops moving, so a fast spin writes once, not per detent.
+        bool sample_vol_dirty_ = false;
+        uint32_t sample_vol_change_time_ = 0;
         KidLoopState prev_loop_state_ = KidLoopState::EMPTY;
 
         uint32_t now_ = 0;
 
-        // CHOMPI hold-to-record / tap-to-select.
+        // CHOMPI hold-to-record / tap-to-select / double-tap to latch.
         bool chompi_held_ = false;
         uint32_t chompi_press_time_ = 0;
         uint32_t select_armed_until_ = 0;
+        // Latched recording (double-tap CHOMPI): keeps recording with
+        // no button held until a tap stops it.
+        bool record_latched_ = false;
+        uint32_t last_chompi_tap_time_ = 0;
 
         // Tap-CHOMPI + hold-a-key to store.
         bool store_pending_ = false;
@@ -1124,21 +2491,95 @@ namespace chompi
         uint32_t play_press_time_ = 0;
         bool loop_held_ = false;
         uint32_t loop_press_time_ = 0;
+        // Hold yellow + turn knob 4 toggles the FX pre/post setting for
+        // the next loop (Steve Dec 1). loop_turned_ is set on the first
+        // turn in a hold; it suppresses yellow's tap / undo / delete-all
+        // for that hold (turning = adjusting, not holding), like a knob's
+        // `turned` flag suppresses its reset.
+        bool loop_turned_ = false;
         bool both_clear_fired_ = false;
         bool suppress_play_ = false; // this release already did the clear
         bool suppress_loop_ = false;
 
+        // Per-knob push-and-hold (for the ~3 s reset gesture). One entry
+        // per knob (encoder ID 0..5). Knob 4 also uses fx_bypass_toggled_
+        // below (its 1 s bypass) — the reset is its second stage at 3 s.
+        // `turned` means the knob was turned while held: turning is
+        // adjusting, not resetting, so it suppresses the reset (and, for
+        // knob 4, the page cycle and the bypass — the hold-and-rotate
+        // gesture).
+        struct KnobHold
+        {
+            bool held = false;
+            uint32_t time = 0;
+            bool turned = false;
+            bool reset_done = false;
+        };
+        KnobHold knob_hold_[6];
         // Knob 4 (FX) push: short = cycle page, long = bypass.
-        bool fx_push_held_ = false;
-        uint32_t fx_push_time_ = 0;
         bool fx_bypass_toggled_ = false;
+
+        // Pitch quantize (hold-and-rotate on knob 1 / knob 5): every 4
+        // knob turns steps the pitch by one musical interval,
+        // alternating a 5th and a 4th (TAPE's ladder), so it lands on
+        // 5ths and octaves. [0] = knob 1 (speed), [1] = knob 5 (loop
+        // speed). The chunk accumulates turns (0.25 per turn); the
+        // fifth flag is which interval the next step uses.
+        bool  quant_fifth_[2] = {false, false};
+        float quant_chunk_[2] = {0.f, 0.f};
 
         bool key_down_[40] = {false};
 
         // Pitch guide: show until 1 s after the last knob-1 turn.
         uint32_t pitch_guide_until_ = 0;
 
-        // Timing display: waveform + green playhead on the 15 white keys.
+        // Loop decay display: the knob-5 ring shows the decay amount
+        // until 1 s after the last hold-and-rotate turn while paused.
+        uint32_t decay_show_until_ = 0;
+
+        // Boot animation: one-shot chaotic rainbow flashing across
+        // the white keys, resolving into a white smile.
+        bool boot_anim_started_ = false;
+        bool boot_anim_done_ = false;
+        uint32_t boot_anim_start_ = 0;
+        // Battery indicator at boot (Steve Dec 3): after the slot load
+        // finishes and before the rainbow/smile, show the charge level
+        // as a bar on the white keys for 2 s — no key press needed.
+        // FULL = 15 keys green, HIGH = 10 green, MEDIUM = 5 amber,
+        // LOW = 2 red. The level comes from the hardware battery check
+        // (coarse: >3.3 V HIGH, <3.3 V MEDIUM); BMCMediumBattCheck is
+        // nudged each frame so the reading is fresh, not the boot
+        // default (MEDIUM).
+        bool batt_shown_ = false;
+        uint32_t batt_show_start_ = 0;
+        static const uint32_t kBattShowMs = 2000;
+        // Keys already down when the boot animation starts (bitmask
+        // over sw 7..31). A key held from before boot — or a phantom
+        // press from shift-register junk — must NOT kill the animation
+        // on its first frame; only a NEW press after the animation
+        // starts ends it early. (Steve Dec 3: never sees the rainbow
+        // or smile — likely a key down at animation start.)
+        uint32_t boot_keys_down_mask_ = 0;
+        bool boot_flash_on_[15] = {false}; // per-white-key flash state
+        uint32_t boot_flash_next_[15] = {0}; // next toggle time (ms since boot start)
+        uint32_t boot_rand_state_ = 0;       // xorshift state, seeded at boot
+
+        // Tiny xorshift32 PRNG for the boot flash pattern — visual
+        // only, not cryptography. State must be nonzero (seeded from
+        // the boot millisecond timer, guarded at the call site).
+        uint32_t BootRand()
+        {
+            uint32_t x = boot_rand_state_;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            boot_rand_state_ = x;
+            return x;
+        }
+
+        // Timing display: waveform + playhead on the 15 white keys.
+        // Green playhead for loops, blue for samples; the playhead is
+        // interpolated across two adjacent keys (see DrawTimingDisplay).
         bool timing_on_ = false;
         bool timing_persistent_ = false; // true = stays up (paused / static)
         uint32_t timing_on_time_ = 0;
@@ -1148,6 +2589,11 @@ namespace chompi
         int timing_slot_ = -1;
         float timing_peaks_[15] = {0.f};
         float timing_brightness_ = 0.f;
+        // Cycle-mode playthrough tracking (samples): the target voice
+        // has been seen playing, and its playhead last tick (a jump
+        // over half the sample in one tick is a wrap = one playthrough).
+        bool timing_saw_playhead_ = false;
+        float timing_last_playhead_ = 0.f;
     };
 
     // SwId -> MIDI note. (Same hardware as WAVE; copied from its NormalPage.)

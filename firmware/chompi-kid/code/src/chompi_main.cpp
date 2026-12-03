@@ -44,19 +44,25 @@ int16_t DSY_SDRAM_BSS slot_mem[kKidNumSlots * kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS loop_mem[kKidLoopFrames * 2];
 int16_t DSY_SDRAM_BSS snap_mem[kKidLoopFrames * 2];
+int16_t DSY_SDRAM_BSS base_mem[kKidLoopFrames * 2];
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
+int16_t DSY_SDRAM_BSS default_tone_mem[kKidDefaultToneFrames * 2];
 
-bool booting = true;
+volatile bool booting = true;
 uint32_t uit, now;
 
 void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, size_t size)
 {
     if(booting)
     {
-        // Silence while booting; the UI still runs so the LEDs come up.
+        // Silence while booting. Read the controls (this flushes the
+        // shift registers, which can hold junk at power-on) but do NOT
+        // generate UI events: junk in the shift registers would be read
+        // as spurious button presses, queueing a phantom note-on (a sine
+        // that plays at boot with no key pressed) and ending the boot
+        // animation early (any key down skips it). The main loop drives
+        // the UI once booting clears.
         hw.ProcessAllControls();
-        ui.GenerateEvents();
-        ui.DoEvents();
 
         for(size_t i = 0; i < size; i++)
             out[0][i] = out[1][i] = out[2][i] = out[3][i] = 0.f;
@@ -100,9 +106,17 @@ void MainLoop(void* data)
     // Chunked slot file I/O — one chunk per main-loop pass, so the UI and
     // audio never stall on the SD card.
     engine.PollSlotLoad();
+    // Deferred store start (requested from Draw via RequestBeginStore).
+    // Runs here, in the main loop only — never do FatFS I/O in the audio
+    // ISR (see KidEngine::RequestBeginStore).
+    engine.PollBeginStore();
     engine.PollStore();
     engine.PollAutoTrim();
     engine.PollStreams();
+    // Deferred metadata save (requested from Draw via RequestSaveSlotMeta).
+    // Runs here, in the main loop only — never do FatFS I/O in the audio
+    // ISR (see KidEngine::RequestSaveSlotMeta).
+    engine.PollSaveMeta();
 
 #if !NO_BATT
     static uint32_t batt = 0;
@@ -154,7 +168,9 @@ int main(void)
                 &temp_mem[0],
                 &loop_mem[0],
                 &snap_mem[0],
-                &stream_mem[0]);
+                &base_mem[0],
+                &stream_mem[0],
+                &default_tone_mem[0]);
 
     now = daisy::System::GetNow();
     uit = now;
