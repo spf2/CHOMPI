@@ -372,7 +372,8 @@ public:
         // defaults (knobs at boot)
         speed_ = 1.f; reverse_ = false; speed_glide_ = 1.f;
         fx_page_ = 0;
-        fx_amount_[0] = fx_amount_[1] = fx_amount_[2] = fx_amount_[3] = 0.f;
+        fx_amount_[0] = fx_amount_[1] = fx_amount_[3] = 0.f;
+        fx_amount_[2] = FxNeutral(2);
         fx_amount_cur_ = 0.f;
         fx_bypassed_ = false;
         loop_speed_ = 1.f; loop_reverse_ = false; loop_speed_glide_ = 1.f;
@@ -865,7 +866,25 @@ public:
                    ? loop_end_frame_ - loop_start_frame_ : 0;
     }
     // ---- FX -----------------------------------------------------------------
-    inline void SetFxPage(int p)      { fx_page_ = p % 4; ClearFxTails(); }
+    inline void SetFxPage(int p)
+    {
+        // Only a real page change clears the tails: re-applying the same
+        // page (picking a sound) used to cut the echo off mid-ring.
+        if(p % 4 == fx_page_)
+            return;
+        fx_page_ = p % 4;
+        ClearFxTails();
+    }
+    // Each page's "no effect" amount: 0, except the filter, whose
+    // middle is open (0 = dark low-pass, 1 = bright high-pass).
+    static float FxNeutral(int page) { return (page % 4) == 2 ? .5f : 0.f; }
+    // The hold-and-rotate settings back to their defaults (reset all).
+    void ResetFxParams()
+    {
+        SetDelayTime(kKidDelayDefSec);
+        SetFilterRes(.35f);
+        SetWarbleDepth(1.f);
+    }
     inline int  GetFxPage() const    { return fx_page_; }
     // Echo delay time, seconds (0.1..1, default 0.375). Set by holding
     // knob 4 and turning it on the echo page; live — the delay line
@@ -1667,6 +1686,16 @@ public:
         snap_win_end_ = loop_end_frame_;
         snap_start_beat_ = loop_start_beat_;
         snap_end_beat_ = loop_end_beat_;
+        // From paused (or mid wind-down): play and layer, like TAPE. The
+        // tape is put straight to full speed so the first layer isn't
+        // squashed onto the stopped spot (Dec 3: before, yellow while
+        // paused layered everything onto one frozen position).
+        if(loop_state_ == KidLoopState::PAUSED || loop_pause_pending_)
+        {
+            loop_pause_pending_ = false;
+            loop_speed_eff_ = 1.f;
+        }
+        loop_speed_target_ = 1.f;
         loop_state_ = KidLoopState::OVERDUBBING;
         loop_peaks_dirty_ = true; // the overdub changes the waveform
     }
@@ -2454,7 +2483,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-2";
+    static constexpr const char* kKidFwTag = "meta-log-3";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3766,9 +3795,12 @@ private:
         warble_.Init(sr_);
         warble_.SetFreq(0.f);
         warble_.SetDepth(warble_depth_);
-        fx_amount_cur_ = 0.f;
+        // Start from the page's own "off" so the new page fades in from
+        // no effect (the filter used to sweep up from dark low-pass).
+        fx_amount_cur_ = FxNeutral(fx_page_);
         dly_amt_ = 0.f;
         reverb_amt_ = 0.f;
+        fx_active_ = false;
     }
 
     void ApplyFx(float* l, float* r, size_t size)
@@ -3776,8 +3808,17 @@ private:
         if(fx_bypassed_)
             return; // all FX off, amounts preserved
         const float amount = fx_amount_[fx_page_];
-        if(amount <= .001f && fx_amount_cur_ <= .001f)
-            return; // bypassed, nothing to do
+        const float off = FxNeutral(fx_page_);
+        if(fabsf(amount - off) <= .001f && fabsf(fx_amount_cur_ - off) <= .001f)
+        {
+            // No effect. Once it has faded out, clear the echo and
+            // reverb, so turning it back up later doesn't replay
+            // what was in the delay line back then.
+            if(fx_active_)
+                ClearFxTails();
+            return;
+        }
+        fx_active_ = true;
 
         daisysp::fonepole(fx_amount_cur_, amount, .002f);
 
@@ -4110,7 +4151,8 @@ private:
     float tempo_bpm_ = kKidTempoDefBpm;
     float loop_tempo_bpm_ = kKidTempoDefBpm;
     int   fx_page_ = 0;
-    float fx_amount_[4] = {0.f, 0.f, 0.f, 0.f};
+    float fx_amount_[4] = {0.f, 0.f, .5f, 0.f};
+    bool  fx_active_ = false; // an effect was audible (tails to clear)
     bool  fx_bypassed_ = false;
     float delay_time_ = kKidDelayDefSec; // echo delay time, seconds (main loop)
     float warble_depth_ = 1.f; // warble depth, 0..1 (main loop)

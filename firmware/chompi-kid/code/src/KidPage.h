@@ -47,28 +47,26 @@
  *      for samples. The playhead is interpolated across the two
  *      adjacent keys so it glides smoothly (15 keys is coarse).
  *    - Knob 4 FX: push cycles echo / lo-fi / filter / warble; each keeps
- *      its own amount, all stack, all default off. Long press (~1 s)
- *      bypasses all FX (amounts kept); the ring blinks while bypassed.
+ *      its own amount, all default off (the filter's off is the middle,
+ *      open). Hold ~3 s resets all FX. There is no bypass hold any more.
  *      Hold-and-rotate on the echo page adjusts the delay time
  *      (0.1..1 s, default 0.375 s); on the filter page it adjusts the
  *      resonance (0..0.9, default 0.35); on the warble page it adjusts
  *      the tape modulation depth (0..1, default 1 = the full pitch
  *      wobble) — momentary, release returns the knob to FX amount; a
- *      turn while held suppresses the page cycle and the bypass for
+ *      turn while held suppresses the page cycle and the reset for
  *      that hold.
  *    - Knob 5 loop speed, knob 6 volume (momentary press-and-turn:
  *      turn alone = master, turn while pressed = loop / sample).
  *    - Hold any knob ~3 s -> reset that knob to its default (knob 1
  *      speed 1x / tempo 100 BPM; knob 2 start trim -> auto-trim, attack
  *      -> 0; knob 3 end trim -> auto-trim, decay -> 75 ms; knob 4 all FX
- *      amounts -> 0 and the bypass off; knob 5 loop speed -> 1x; knob 6
+ *      off, page echo, delay time / resonance / depth defaults; knob 5 loop speed -> 1x; knob 6
  *      ALL THREE volume targets -> their defaults (master .7, loop .8,
  *      sample 1.0)). The ring fills up as
  *      you hold (brightness ramps 0 -> 1 over the 3 s) so the reset is
  *      visible before it triggers. A turn while held cancels it
- *      (turning = adjusting). Knob 4 has two stages: 0..1 s fills in
- *      the FX colour (bypass coming), 1..3 s fills in white (reset
- *      coming). Reset-all needs no gesture — a power cycle resets
+ *      (turning = adjusting). Reset-all needs no gesture — a power cycle resets
  *      everything (deterministic boot).
  *    - Boot: a one-shot chaotic rainbow flash across the white
  *      keys only (~1.5 s), resolving into a white smiley face (two
@@ -113,7 +111,7 @@ namespace chompi
             tempo_pos_ = .5f; // 100 BPM (60 + .5 * 80)
             fx_page_ = 0;
             for(int p = 0; p < 4; p++)
-                fx_amount_pos_[p] = 0.f;
+                fx_amount_pos_[p] = KidEngine::FxNeutral(p);
             master_vol_ = .7f;
             loop_vol_ = .8f;
             sample_vol_ = 1.f;
@@ -451,12 +449,12 @@ namespace chompi
             // ---- knob pushes ----
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_3_SW))
             {
-                // Knob 4 (FX) push: short press cycles the FX page;
-                // long press (~1 s) toggles the FX bypass (in TickHolds);
-                // hold ~3 s resets all FX amounts (also in TickHolds).
-                // Hold-and-rotate (turn while held) adjusts the echo
-                // delay time / filter resonance / warble depth instead —
-                // it suppresses the cycle, the bypass, and the reset for
+                // Knob 4 (FX) push: a press cycles the FX page; hold ~3 s
+                // resets all FX (in TickHolds), like the other knobs.
+                // The ~1 s bypass hold is gone (Dec 3, Steve: "too
+                // confusing"). Hold-and-rotate (turn while held) adjusts
+                // the echo delay time / filter resonance / warble depth
+                // instead — it suppresses the cycle and the reset for
                 // that hold.
                 if(pressed)
                 {
@@ -464,13 +462,11 @@ namespace chompi
                     knob_hold_[3].time = now;
                     knob_hold_[3].turned = false;
                     knob_hold_[3].reset_done = false;
-                    fx_bypass_toggled_ = false;
                 }
                 else if(released)
                 {
                     knob_hold_[3].held = false;
-                    if(!fx_bypass_toggled_ && !knob_hold_[3].turned
-                       && now - knob_hold_[3].time < kFxLongPressMs)
+                    if(!knob_hold_[3].reset_done && !knob_hold_[3].turned)
                     {
                         fx_page_ = (fx_page_ + 1) % 4;
                         engine_->SetFxPage(fx_page_);
@@ -601,7 +597,7 @@ namespace chompi
                 // Knob 1 is contextual: tempo while recording a loop,
                 // speed/pitch otherwise. Tempo has its own position so the
                 // speed doesn't jump when the context changes.
-                if(engine_->IsLoopRecording() || engine_->IsLoopArmed())
+                if(KnobOneIsTempo())
                 {
                     tempo_pos_ = daisysp::fclamp(tempo_pos_ + (float)turns * .01f, 0.f, 1.f);
                     ApplyKnob(0);
@@ -854,8 +850,7 @@ namespace chompi
             if(daisy::System::GetNow() - snap_turn_ms_ < kSnapSettleMs)
                 return;
             snap_pending_ = false;
-            if(enc_values_[0] != snap_knob_ || engine_->IsLoopRecording()
-               || engine_->IsLoopArmed())
+            if(enc_values_[0] != snap_knob_ || KnobOneIsTempo())
                 return;
             bool rev = false;
             const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
@@ -923,6 +918,15 @@ namespace chompi
             }
         }
 
+        // Knob 1 is the tempo knob only while the first take of a loop is
+        // armed or recording. While layering (overdub) the loop's length
+        // is fixed, so knob 1 stays the keys' pitch (Dec 3, Steve: fix,
+        // to match TAPE).
+        bool KnobOneIsTempo() const
+        {
+            return engine_->GetLoopState() == KidLoopState::RECORDING
+                || engine_->IsLoopArmed();
+        }
         void ApplyKnob(int k)
         {
             switch(k)
@@ -930,7 +934,7 @@ namespace chompi
                 case 0:
                     // Knob 1 is contextual: tempo while a loop is being
                     // recorded (its own position), speed otherwise.
-                    if(engine_->IsLoopRecording() || engine_->IsLoopArmed())
+                    if(KnobOneIsTempo())
                         engine_->SetTempoBpm(60.f + tempo_pos_ * 80.f);
                     else
                         engine_->SetSpeedKnob(enc_values_[0]);
@@ -1014,6 +1018,10 @@ namespace chompi
                 }
                 case 3:
                     // FX amount for the current page (each page keeps its own).
+                    // The filter page stops just above 0: a stored 0 means
+                    // an old, never-touched filter (see ApplySoundSettings).
+                    if(fx_page_ == 2 && enc_values_[3] < kFilterFloor)
+                        enc_values_[3] = kFilterFloor;
                     fx_amount_pos_[fx_page_] = enc_values_[3];
                     engine_->SetFxAmount(fx_page_, enc_values_[3]);
                     break;
@@ -1071,7 +1079,7 @@ namespace chompi
                 case 0:
                     // Knob 1 is contextual: tempo while a loop is being
                     // recorded, speed otherwise.
-                    if(engine_->IsLoopRecording() || engine_->IsLoopArmed())
+                    if(KnobOneIsTempo())
                     {
                         tempo_pos_ = .5f; // 60 + .5*80 = 100 BPM
                         ApplyKnob(0);
@@ -1147,14 +1155,20 @@ namespace chompi
                 }
                 case 3:
                 {
-                    // All FX amounts -> 0, and the bypass off — a clean
-                    // slate, so the knob is ready to use.
+                    // Reset ALL FX (Dec 3, Steve: "long press to reset
+                    // all"): every page back to no effect (the filter's
+                    // is the middle, open), the page back to echo, and
+                    // the hold-and-rotate settings (delay time, filter
+                    // resonance, warble depth) back to their defaults.
                     for(int p = 0; p < 4; p++)
                     {
-                        fx_amount_pos_[p] = 0.f;
-                        engine_->SetFxAmount(p, 0.f);
+                        fx_amount_pos_[p] = KidEngine::FxNeutral(p);
+                        engine_->SetFxAmount(p, fx_amount_pos_[p]);
                     }
-                    enc_values_[3] = 0.f;
+                    fx_page_ = 0;
+                    engine_->SetFxPage(fx_page_);
+                    enc_values_[3] = fx_amount_pos_[fx_page_];
+                    engine_->ResetFxParams();
                     engine_->SetFxBypass(false);
                     break;
                 }
@@ -1204,7 +1218,7 @@ namespace chompi
                 case KidLoopState::RECORDING: engine_->RequestLoopClose(); break;
                 case KidLoopState::PLAYING: engine_->StartOverdub(); break;
                 case KidLoopState::PAUSED: engine_->StartOverdub(); break;
-                case KidLoopState::OVERDUBBING: engine_->RequestLoopClose(); break;
+                case KidLoopState::OVERDUBBING: engine_->StopOverdub(); break; // like TAPE: yellow turns layering off
             }
         }
 
@@ -1292,17 +1306,6 @@ namespace chompi
                 }
             }
 
-            // ---- knob 4 long press (~1 s) -> FX bypass ----
-            // A turn while held suppresses it (hold-and-rotate is delay
-            // time / resonance / depth, not a bypass).
-            if(knob_hold_[3].held && !fx_bypass_toggled_
-               && !knob_hold_[3].turned
-               && now - knob_hold_[3].time >= kFxLongPressMs)
-            {
-                engine_->SetFxBypass(!engine_->GetFxBypass());
-                fx_bypass_toggled_ = true;
-            }
-
             // ---- hold any knob ~3 s -> reset that knob to its default ----
             // A turn while held suppresses it (turning = adjusting, not
             // resetting). The ring fills up as you hold (see DrawLeds)
@@ -1327,7 +1330,7 @@ namespace chompi
         // the trim page showing its (auto-trimmed) start and end.
         void ResetCommonForNewRecording()
         {
-            ResetKnob(3); // all FX amounts 0, bypass off
+            ResetKnob(3); // all FX off
             ResetCommonPageState();
         }
         void ResetCommonPageState()
@@ -1414,13 +1417,20 @@ namespace chompi
             engine_->SetFxPage(fx_page_);
             for(int p = 0; p < 4; p++)
             {
-                fx_amount_pos_[p] = st.fx_amount[p];
-                engine_->SetFxAmount(p, st.fx_amount[p]);
+                float a = st.fx_amount[p];
+                // The filter's "off" is the middle (open). Settings saved
+                // before Dec 3 hold 0 there, which the old code also
+                // treated as off; read it as open so they sound the same.
+                if(p == 2 && a < kFilterFloor * .5f)
+                    a = KidEngine::FxNeutral(2);
+                fx_amount_pos_[p] = a;
+                engine_->SetFxAmount(p, a);
             }
             enc_values_[3] = fx_amount_pos_[fx_page_];
-            engine_->SetFxBypass(st.fx_bypass != 0);
-            last_settings_ = st;
-            engine_->SetCurrentSettings(st);
+            // No bypass any more: a sound saved bypassed plays its FX.
+            engine_->SetFxBypass(false);
+            last_settings_ = CurrentSoundSettings();
+            engine_->SetCurrentSettings(last_settings_);
         }
         // Before switching away: make sure the slot holds its latest.
         void RememberSettingsOnCurrentSlot()
@@ -2141,7 +2151,10 @@ namespace chompi
                 Lerp3(amt, dark_green, bright_green, r, g, b);
             }
             // Amount also drives brightness: dry is dim, wet is bright.
-            const float bright = .15f + .85f * amt;
+            // The filter's dry is the middle, so its brightness is how
+            // far the knob is from there.
+            const float wet = page == 2 ? fabsf(amt - .5f) * 2.f : amt;
+            const float bright = .15f + .85f * wet;
             *r *= bright;
             *g *= bright;
             *b *= bright;
@@ -2674,10 +2687,20 @@ namespace chompi
             }
             else if(engine_->IsLoopArmed())
             {
-                // Armed: dim red, no blink — the metronome hasn't started.
+                // Armed: red blink (300 ms, like TAPE), so a tap on yellow
+                // visibly did something before the first key starts it.
                 // (The pending FX pre/post setting is not shown here;
                 // the mode becomes visible once the loop is playing.)
-                SetPthLedFloat(kPthLoop, 0.35f, 0.f, 0.f);
+                const bool on = ((now_ / 300) % 2) == 0;
+                SetPthLedFloat(kPthLoop, on ? 1.f : 0.f, 0.f, 0.f);
+            }
+            else if(engine_->GetLoopState() == KidLoopState::OVERDUBBING)
+            {
+                // Layering: yellow, fading across each loop cycle like
+                // TAPE, so it looks different from plain playing.
+                const float pos = engine_->GetLoopPosition(); // 0..1
+                const float br = .25f + .75f * (1.f - pos);
+                SetPthLedFloat(kPthLoop, br, .9f * br, 0.f);
             }
             else if(loop_held_ && loop_turned_)
             {
@@ -2833,27 +2856,9 @@ namespace chompi
                 }
             }
 
-            // Knob 4 (FX): page colour, amount = brightness. While bypassed
-            // the ring blinks (1 s on/off) in the current effect's colour,
-            // alternating with fully dark.
-            if(engine_->GetFxBypass())
-            {
-                const bool on = ((now_ / 1000) % 2) == 0;
-                if(on)
-                {
-                    FxColor(fx_page_, enc_values_[3], &r, &g, &b);
-                    SetPthLedFloat(4, r, g, b);
-                }
-                else
-                {
-                    SetPthLedFloat(4, 0.f, 0.f, 0.f);
-                }
-            }
-            else
-            {
-                FxColor(fx_page_, enc_values_[3], &r, &g, &b);
-                SetPthLedFloat(4, r, g, b);
-            }
+            // Knob 4 (FX): page colour, amount = brightness.
+            FxColor(fx_page_, enc_values_[3], &r, &g, &b);
+            SetPthLedFloat(4, r, g, b);
 
             // Knob 5 (loop speed): same colour as knob 1; the two LEDs
             // alternate while the loop plays (it going round). While
@@ -2917,41 +2922,12 @@ namespace chompi
             // instead of its value: brightness ramps 0 -> 1 over the 3 s,
             // so the reset is visible before it triggers. A turn while
             // held cancels the fill (turning = adjusting, not resetting).
-            // Knob 4 has two stages: 0..1 s fills in the FX colour
-            // (bypass coming), 1..3 s fills in white (reset coming).
             for(int k = 0; k < 6; k++)
             {
                 if(!knob_hold_[k].held || knob_hold_[k].reset_done
                    || knob_hold_[k].turned)
                     continue;
                 const uint32_t held_ms = now_ - knob_hold_[k].time;
-                if(k == 3)
-                {
-                    if(held_ms < kFxLongPressMs)
-                    {
-                        // Stage 1: the FX page's colour, full brightness
-                        // (FxColor scales by the amount, so divide that
-                        // out to keep the hue), ramping 0 -> 1.
-                        const float p1 = (float)held_ms / (float)kFxLongPressMs;
-                        FxColor(fx_page_, enc_values_[3], &r, &g, &b);
-                        const float bright = .15f + .85f * enc_values_[3];
-                        if(bright > 0.f)
-                        {
-                            r /= bright; g /= bright; b /= bright;
-                        }
-                        SetPthLedFloat(4, r * p1, g * p1, b * p1);
-                    }
-                    else
-                    {
-                        // Stage 2: white (distinct from the FX colour),
-                        // ramping 0 -> 1 over the remaining 2 s.
-                        const float p2 = (float)(held_ms - kFxLongPressMs)
-                                         / (float)(kKnobResetMs - kFxLongPressMs);
-                        const float br = daisysp::fclamp(p2, 0.f, 1.f);
-                        SetPthLedFloat(4, br, br, br);
-                    }
-                }
-                else
                 {
                     // White fill, brightness = progress. Knob 5 has two
                     // LEDs (PTH 5 + 6); knob 6 is PTH 9; the rest are
@@ -3008,7 +2984,7 @@ namespace chompi
         static const uint32_t kUndoHoldMs = 2000;     // hold loop -> undo one overdub layer
         static const uint32_t kUndoAllHoldMs = 3000;  // hold loop -> delete all overdub layers (same long hold as knob 4's reset)
         static const uint32_t kBothHoldMs = 1000;     // both held -> clear loop
-        static const uint32_t kFxLongPressMs = 1000;  // hold knob 4 -> FX bypass
+        static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static const uint32_t kKnobResetMs = 3000;    // hold any knob -> reset it
         static const uint32_t kKnobTapMs = 1000;      // a tap is a press < 1 s
         // Sample trim step per turn unit (ui.h sends 3 units per detent,
@@ -3139,8 +3115,7 @@ namespace chompi
         bool suppress_loop_ = false;
 
         // Per-knob push-and-hold (for the ~3 s reset gesture). One entry
-        // per knob (encoder ID 0..5). Knob 4 also uses fx_bypass_toggled_
-        // below (its 1 s bypass) — the reset is its second stage at 3 s.
+        // per knob (encoder ID 0..5).
         // `turned` means the knob was turned while held: turning is
         // adjusting, not resetting, so it suppresses the reset (and, for
         // knob 4, the page cycle and the bypass — the hold-and-rotate
@@ -3154,7 +3129,6 @@ namespace chompi
         };
         KnobHold knob_hold_[6];
         // Knob 4 (FX) push: short = cycle page, long = bypass.
-        bool fx_bypass_toggled_ = false;
 
         // Pitch quantize (hold-and-rotate on knob 1 / knob 5): every 4
         // knob turns steps the pitch by one musical interval,

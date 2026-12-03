@@ -116,6 +116,40 @@ int main(){
     Check(eng->SlotHasRecording(7) && eng->GetSelectedSlot()==7, "per-key: CHOMPI + hold copies the picked sound (and picks the copy)");
     eng->SetPerKeyMode(false);
   }
+  // Loop: yellow while paused plays and layers (Dec 3 fix, like TAPE)
+  {
+    Boot(); Run(20);
+    eng->StartLoopRecord(); eng->QueueNoteOn(20,60); Run(1000); eng->QueueNoteOff(20);
+    eng->RequestLoopClose(); for(int i=0;i<4000 && eng->GetLoopState()!=KidLoopState::PLAYING;i++) Run(1);
+    eng->ToggleLoopPlay(); Run(1500); // wind down to a pause
+    Check(eng->IsLoopPaused(), "loop: blue pauses");
+    eng->StartOverdub(); const float p0=eng->GetLoopPosition(); Run(200); const float p1=eng->GetLoopPosition();
+    printf("  overdub from pause: position %.3f -> %.3f\n", p0, p1);
+    Check(eng->GetLoopState()==KidLoopState::OVERDUBBING && fabsf(p1-p0)>.01f, "loop: layering from a pause plays the loop (it used to sit on one spot)");
+    eng->StopOverdub();
+    Check(eng->GetLoopState()==KidLoopState::PLAYING, "loop: layering stops and the loop keeps playing");
+    eng->ClearLoop(); Run(10);
+  }
+  // FX: no ghost echo when the echo comes back up after being off
+  {
+    Boot(); Run(20);
+    eng->SetFxPage(0); eng->SetFxAmount(0,.9f); Run(200);
+    eng->QueueNoteOn(21,60); Run(400); eng->QueueNoteOff(21);
+    eng->SetFxAmount(0,0.f); Run(8000); // fades out, then idle
+    eng->SetFxAmount(0,.9f);
+    float peak=0; for(int b=0;b<2000;b++){ Run(1); for(size_t i=0;i<BS;i++) peak=fmaxf(peak,fabsf(outb[0][i])); }
+    printf("  echo turned back up with nothing playing: peak %.5f\n", peak);
+    Check(peak<1e-3f, "FX: turning the echo back up doesn't replay an old echo");
+    Check(KidEngine::FxNeutral(2)==.5f && eng->GetFxAmount(2)==.5f, "FX: the filter starts open (its off is the middle)");
+    auto note_peak=[&](int key){ float pk=0; eng->QueueNoteOn(key,60); for(int b=0;b<400;b++){ Run(1); for(size_t i=0;i<BS;i++) pk=fmaxf(pk,fabsf(outb[0][i])); } eng->QueueNoteOff(key); Run(2000); return pk; };
+    eng->SetFxAmount(0,0.f); Run(8000);
+    const float dpk0=note_peak(24);
+    eng->SetFxPage(2); const float fpk=note_peak(22);
+    eng->SetFxPage(0); const float dpk=note_peak(23);
+    printf("  no FX before %.4f\n", dpk0);
+    printf("  a note through the open filter page %.4f, with no FX %.4f\n", fpk, dpk);
+    Check(fabsf(fpk-dpk)<.02f*dpk+1e-4f, "FX: the filter page at its start sounds the same as no FX");
+  }
   // kid_log.txt: every boot and every save attempt is written down
   {
     MainLoopPass(); Run(4); MainLoopPass();
