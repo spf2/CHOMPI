@@ -46,7 +46,8 @@ namespace chompi
 // on real device recordings) -----------------------------------------------
 static constexpr size_t kYinWindow     = 2048; // samples per analysis window
 static constexpr float  kYinFreqMin    = 65.f;  // lag range, low end (Hz)
-static constexpr float  kYinFreqMax    = 2000.f;// lag range, high end (Hz)
+static constexpr float  kYinFreqMax    = 4000.f;// lag range, high end (Hz);
+    // was 2000 — a whistle or a high toy note (Dec 3) got no pitch
 static constexpr float  kYinThreshold  = 0.15f; // CMND threshold for a dip
 static constexpr float  kYinConfMin    = 0.90f; // confidence gate (CMND <= 0.10)
 static constexpr float  kYinFundMin    = 0.05f; // fundamental-energy gate:
@@ -55,7 +56,9 @@ static constexpr float  kYinFundMin    = 0.05f; // fundamental-energy gate:
     // spurious common period (its GCD) has almost no energy at that
     // frequency, so it fails this gate even though YIN is confident
     // about the period. Starting point — calibrate on device recordings.
-static constexpr size_t kYinMaxWindows = 7;     // windows per recording
+static constexpr size_t kYinMaxWindows = 12;    // windows per recording, spread
+    // over the whole sound (Dec 3: they used to be the first ~0.2 s only,
+    // so a sung note that scoops into pitch read as its scoop)
 static constexpr size_t kYinHop        = 1024;  // window spacing (samples)
 static constexpr size_t kYinCmndSize   = 740;   // CMND scratch: tau_max+1
                                                 // (738 @ 48 kHz) + margin
@@ -86,6 +89,27 @@ inline float ClampF(float v, float lo, float hi)
 // Used to reject a chord's spurious common period (its GCD): YIN is
 // confident about the period because the combined signal repeats there,
 // but there is no partial at that frequency, so the ratio is ~0.
+inline float FundamentalEnergyRatio(const float* x, size_t n,
+                                    float f0, float sr);
+// Energy at the pitch's first three harmonics (f0, 2 f0, 3 f0), as a
+// fraction of the window's energy. Dec 3: the gate used f0 alone, so a
+// note whose fundamental is weak (a voice or a low note through the small
+// mic, where the 2nd harmonic carries most of the energy) got no pitch at
+// all. A chord's spurious common period still fails: its partials sit at
+// the 4th, 5th and 6th harmonics of that period, not the first three.
+inline float LowHarmonicEnergyRatio(const float* x, size_t n,
+                                    float f0, float sr)
+{
+    float sum = 0.f;
+    for(int h = 1; h <= 3; h++)
+    {
+        const float fh = f0 * (float)h;
+        if(fh >= sr * .45f)
+            break;
+        sum += FundamentalEnergyRatio(x, n, fh, sr);
+    }
+    return sum;
+}
 inline float FundamentalEnergyRatio(const float* x, size_t n,
                                     float f0, float sr)
 {
@@ -174,6 +198,40 @@ inline float YinPeriod(const float* x, size_t n, float threshold,
             }
             if(cmnd_out != nullptr)
                 *cmnd_out = c;
+            // Refine (Dec 3): a short period (a high note) spans few
+            // samples, so the interpolated dip is off by tens of cents.
+            // The signal repeats at every multiple of the period too, so
+            // measure the dip near the largest multiple m*period that
+            // fits and divide by m: the error shrinks m-fold.
+            const int m = (int)((float)(tau_max - 1) / period);
+            if(m >= 2)
+            {
+                const float target = period * (float)m;
+                const int lo = (int)(target - .5f * period);
+                const int hi = (int)(target + .5f * period);
+                size_t best = 0;
+                float best_c = threshold;
+                for(int k = (lo < (int)tau_min ? (int)tau_min : lo);
+                    k <= hi && k < (int)tau_max; k++)
+                {
+                    if(scratch[k] < best_c)
+                    {
+                        best_c = scratch[k];
+                        best = (size_t)k;
+                    }
+                }
+                if(best > tau_min && best < tau_max)
+                {
+                    const float p = scratch[best - 1], q = scratch[best + 1];
+                    const float d2 = p - 2.f * best_c + q;
+                    float fine = (float)best;
+                    if(fabsf(d2) > 1e-9f)
+                        fine += ClampF(0.5f * (p - q) / d2, -0.5f, 0.5f);
+                    const float refined = fine / (float)m;
+                    if(fabsf(refined - period) < .25f * period / (float)m + .5f)
+                        period = refined;
+                }
+            }
             return period;
         }
     }
@@ -226,9 +284,22 @@ inline KidYinResult KidYinDetect(const int16_t* stereo, size_t frames,
     size_t starts[kYinMaxWindows];
     size_t nconf = 0;
 
-    for(size_t w = 0; w < kYinMaxWindows; w++)
+    // Spread the windows over the whole sound, at least kYinHop apart.
+    // The quiet tail is dropped by the RMS and confidence gates.
+    size_t nwin = 0, hop = kYinHop;
+    if(first + kYinWindow <= sound_end)
     {
-        const size_t ws = first + w * kYinHop;
+        const size_t span = sound_end - kYinWindow - first;
+        nwin = span / kYinHop + 1;
+        if(nwin > kYinMaxWindows)
+        {
+            nwin = kYinMaxWindows;
+            hop = span / (kYinMaxWindows - 1);
+        }
+    }
+    for(size_t w = 0; w < nwin; w++)
+    {
+        const size_t ws = first + w * hop;
         if(ws + kYinWindow > sound_end)
             break; // window must fit inside the sound
 
@@ -376,7 +447,7 @@ inline KidYinResult KidYinDetect(const int16_t* stereo, size_t frames,
         const float inv_peak = 1.f / peak;
         for(size_t i = 0; i < kYinWindow; i++)
             scratch_win[i] *= inv_peak;
-        const float fund = yin_detail::FundamentalEnergyRatio(
+        const float fund = yin_detail::LowHarmonicEnergyRatio(
             scratch_win, kYinWindow, med_freq, sr);
         if(fund < kYinFundMin)
             return res; // no partial at the detected pitch: not a note
