@@ -150,6 +150,12 @@ static constexpr float kKidAttackMaxSec = 1.0f;   // attack range 0..1 s
 static constexpr float kKidDecayMinSec  = 0.005f; // decay range 5 ms..2 s
 static constexpr float kKidDecayMaxSec  = 2.0f;
 static constexpr float kKidDecayDefSec  = 0.075f;
+// Fast release for a voice that is cut short (the same key pressed again
+// while it still sounds): a short fade instead of a hard cut to zero, so
+// there is no pop.
+static constexpr float kKidFastReleaseSec = 0.004f;
+// Mix-bus gain compensation glide time (see Process()).
+static constexpr float kKidCompGainSec = 0.003f;
 
 // ---- a bounded stereo int16 buffer in SDRAM --------------------------------
 struct KidBuffer
@@ -157,6 +163,11 @@ struct KidBuffer
     int16_t* mem = nullptr; // stereo interleaved, capacity_frames * 2 int16
     size_t   capacity_frames = 0;
     volatile size_t length_frames = 0; // valid frames; main loop writes, ISR reads
+    // Bumped on every Clear(). A voice remembers the generation it started
+    // on; if the buffer is cleared under it (a new recording into temp, a
+    // store into the slot), the voice stops reading instead of playing the
+    // new data from its old position (garbled audio).
+    volatile uint32_t gen = 0;
 
     void Init(int16_t* m, size_t cap)
     {
@@ -165,7 +176,11 @@ struct KidBuffer
         length_frames = 0;
     }
     inline bool   Empty() const { return length_frames == 0; }
-    inline void   Clear() { length_frames = 0; }
+    inline void   Clear()
+    {
+        length_frames = 0;
+        gen = gen + 1;
+    }
     inline size_t Length() const { return length_frames; }
 };
 
@@ -251,6 +266,9 @@ struct KidVoice
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
     float env = 0.f;        // amplitude envelope 0..1
     float env_target = 0.f; // 1 = sounding, 0 = releasing
+    bool  fast_release = false; // cut short: release in kKidFastReleaseSec
+    uint32_t src_gen = 0;   // src->gen when the voice started
+    float tail_frames = 0.f; // one-shot end fade length, source frames
 };
 
 struct KidKeyRequest
@@ -1398,6 +1416,16 @@ public:
     // Read one stereo frame from a stream channel at a file position.
     // Returns silence if that chunk isn't loaded yet (the main loop fills
     // it within a few ms; the voice never blocks on the SD card).
+    // True when the chunk holding file position `pos` is loaded (ISR-safe).
+    bool StreamReady(int ch, float pos) const
+    {
+        if(ch < 0 || ch >= (int)kKidMaxStreams) return false;
+        const KidStreamChannel& c = streams_[ch];
+        if(c.state != KidStreamChannel::State::ACTIVE) return false;
+        const float fp = pos < 0.f ? 0.f : pos;
+        const int chunk = (int)((size_t)fp / kKidStreamChunkFrames);
+        return c.chunk[0] == chunk || c.chunk[1] == chunk;
+    }
     void ReadStreamFrame(int ch, size_t file_pos, int16_t* l, int16_t* r) const
     {
         *l = 0;
@@ -1482,6 +1510,10 @@ private:
                 ? kKidStreamChunkFrames
                 : ch.total_frames - (size_t)chunk * kKidStreamChunkFrames;
         const uint32_t byte_off = ch.data_start + (uint32_t)chunk * kKidStreamChunkFrames * 4;
+        // The buffer is about to be overwritten: take its old chunk index
+        // off first, so the ISR never reads the new data as the old chunk
+        // while the read is in progress (a burst of wrong audio).
+        ch.chunk[buf_idx] = -1;
         if(f_lseek(&ch.file, byte_off) != FR_OK)
         {
             ch.chunk[buf_idx] = chunk;
@@ -2188,35 +2220,35 @@ public:
                 continue;
             // Per-slot envelope, read live (a playing voice's tail
             // follows knobs 2/3 on the envelope page). Attack = rise
-            // rate at voice start; decay = fall rate at voice end (or
-            // on release, for the sine). Coefficient is per block:
-            // 1 - exp(-block / (time * sr)). Attack 0 is immediate
-            // apart from a 2 ms de-click floor.
+            // rate at voice start; decay = fall rate on release (sine /
+            // stopped voices) and the length of a one-shot's end fade.
+            // The envelope is smoothed PER SAMPLE: stepping it once per
+            // 24-sample block put a small jump in the level at every block
+            // boundary (zipper clicks on attack and release). Attack 0 is
+            // immediate apart from a 2 ms de-click floor. A voice cut short
+            // by a retrigger releases in kKidFastReleaseSec.
             const KidSlotMeta* emeta = (voice.slot >= 0)
                 ? &slot_meta_[voice.slot]
                 : (voice.is_temp ? &temp_meta_ : nullptr);
             const float atk_sec = emeta ? emeta->attack : 0.f;
             const float dec_sec = emeta ? emeta->decay : kKidDecayDefSec;
-            float env_coef;
-            if(voice.env_target > voice.env)
+            const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
+            const float r = voice.fast_release ? kKidFastReleaseSec : dec_sec;
+            const float up_coef = 1.f - expf(-1.f / (a * sr_));
+            const float dn_coef = 1.f - expf(-1.f / (r * sr_));
+            // One-shot end fade, in source frames (live: follows knob 3),
+            // never longer than half the playback window.
+            if(voice.oneshot)
             {
-                const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
-                env_coef = 1.f - expf(-(float)size / (a * sr_));
+                const float window = voice.end_frame - voice.start_frame;
+                float tail = dec_sec * sr_ * fabsf(voice.speed);
+                if(tail > window * .5f)
+                    tail = window * .5f;
+                voice.tail_frames = tail > 0.f ? tail : 0.f;
             }
             else
             {
-                env_coef = 1.f - expf(-(float)size / (dec_sec * sr_));
-            }
-            daisysp::fonepole(voice.env, voice.env_target, env_coef);
-            if(voice.env < .001f && voice.env_target == 0.f)
-            {
-                if(voice.stream_ch >= 0)
-                {
-                    MarkStreamClosing(voice.stream_ch);
-                    voice.stream_ch = -1;
-                }
-                voice.active = false;
-                continue;
+                voice.tail_frames = 0.f;
             }
             // Per-slot volume, read live: a voice follows knob 6 while
             // it plays. Temp voices (slot -1) play at full volume.
@@ -2224,6 +2256,17 @@ public:
                 (voice.slot >= 0) ? slot_meta_[voice.slot].volume : 1.f;
             for(size_t i = 0; i < size; i++)
             {
+                // A streamed (loop-slot) voice waits for its audio: until
+                // the chunk under the play position is loaded from the card,
+                // it holds its position and doesn't start its attack. (It
+                // used to play silence and then jump in at full level part
+                // way through — a click and a late, chopped start.)
+                if(voice.stream_ch >= 0 && voice.env_target > 0.f
+                   && !StreamReady(voice.stream_ch, voice.pos))
+                    continue;
+                const float coef =
+                    (voice.env_target > voice.env) ? up_coef : dn_coef;
+                voice.env += coef * (voice.env_target - voice.env);
                 float s_l = 0.f, s_r = 0.f;
                 RenderVoiceSample(voice, &s_l, &s_r);
                 mix_l[i] += s_l * voice.env * slot_vol;
@@ -2421,12 +2464,42 @@ public:
             ApplyFx(mix_l, mix_r, size);
         }
 
+        // --- input (mic / line-in), DC-blocked ONCE per sample ---
+        // The recorder and the headphone monitor both use it. Each used to
+        // run the DC blockers itself, so every input sample went through
+        // the filters twice — the recording came out subtly filtered.
+        float in_l[64], in_r[64];
+        const bool input_live =
+            recording_ && record_source_ != KidRecordSource::RESAMPLE;
+        if(input_live)
+        {
+            for(size_t i = 0; i < size; i++)
+            {
+                if(record_source_ == KidRecordSource::LINE_IN)
+                {
+                    in_l[i] = dcblock_line_l_.Process(in[2][i] * kKidLineGainRec);
+                    in_r[i] = dcblock_line_r_.Process(in[3][i] * kKidLineGainRec);
+                }
+                else
+                {
+                    in_l[i] = in_r[i] =
+                        dcblock_mic_.Process(in[0][i] * kKidMicGain);
+                }
+            }
+        }
+
         // --- temp recording: the post-FX master (resample), the mic, or line-in ---
         if(recording_)
         {
-            daisysp::fonepole(rec_env_, rec_env_target_, .001f);
+            // Record fade-in, per sample, ~20 ms to full (5 ms time
+            // constant). It used to step once per block with coefficient
+            // .001 — a time constant of ~1000 blocks, i.e. half a second,
+            // so the first second or so of every recording swelled in
+            // from near-silence instead of the intended ~20 ms de-click.
+            const float rec_coef = 1.f - expf(-1.f / (.005f * sr_));
             for(size_t i = 0; i < size; i++)
             {
+                rec_env_ += rec_coef * (rec_env_target_ - rec_env_);
                 if(temp_.Length() >= temp_.capacity_frames)
                 {
                     recording_ = false;
@@ -2447,15 +2520,12 @@ public:
                 }
                 else if(record_source_ == KidRecordSource::LINE_IN)
                 {
-                    const float li = dcblock_line_l_.Process(in[2][i] * kKidLineGainRec);
-                    const float ri = dcblock_line_r_.Process(in[3][i] * kKidLineGainRec);
-                    l = f2s16(daisysp::fclamp(li * rec_env_, -1.f, 1.f));
-                    r = f2s16(daisysp::fclamp(ri * rec_env_, -1.f, 1.f));
+                    l = f2s16(daisysp::fclamp(in_l[i] * rec_env_, -1.f, 1.f));
+                    r = f2s16(daisysp::fclamp(in_r[i] * rec_env_, -1.f, 1.f));
                 }
                 else
                 {
-                    const float mic = dcblock_mic_.Process(in[0][i] * kKidMicGain);
-                    const float m = daisysp::fclamp(mic * rec_env_, -1.f, 1.f);
+                    const float m = daisysp::fclamp(in_l[i] * rec_env_, -1.f, 1.f);
                     l = f2s16(m);
                     r = f2s16(m);
                 }
@@ -2472,25 +2542,29 @@ public:
         // mashing many keys doesn't sum past full scale and make the
         // limiter clamp harshly. Smoothed, so the gain glides instead of
         // jumping when a voice starts/stops.
+        //
+        // Sources are counted by their envelope level (a voice fading out
+        // counts for less and less), not as all-or-nothing: counting a
+        // releasing voice at full weight and then dropping it made the
+        // gain jump when it finally ended. The gain glides per sample
+        // (~3 ms) — the old once-per-block step was itself a click.
+        // (Steve Dec 3: clipping when playing a second key — the glide
+        // is fast enough that the limiter only has a few ms to cover.)
+        float comp_target;
         {
-            int n = 0;
+            float n = 0.f;
             for(size_t i = 0; i < kKidMaxPoly; i++)
                 if(voices_[i].active)
-                    n++;
+                    n += voices_[i].env;
             if(IsLoopPlaying())
-                n++;
-            const float target = (n <= 1)
-                ? 1.f : 1.f / sqrtf((float)n);
-            // Smoothed, so the gain glides instead of jumping when a
-            // voice starts/stops — but fast (coef .1, ~10 samples) so
-            // a second key doesn't clip for a moment before the gain
-            // catches up. (Steve Dec 3: clipping when playing a
-            // second key — the old .01 was too slow.)
-            daisysp::fonepole(comp_gain_, target, .1f);
+                n += 1.f;
+            comp_target = (n <= 1.f) ? 1.f : 1.f / sqrtf(n);
         }
+        const float comp_coef = 1.f - expf(-1.f / (kKidCompGainSec * sr_));
         daisysp::fonepole(master_vol_, master_vol_target_, .001f);
         for(size_t i = 0; i < size; i++)
         {
+            comp_gain_ += comp_coef * (comp_target - comp_gain_);
             float l = mix_l[i] * master_vol_ * comp_gain_;
             float r = mix_r[i] * master_vol_ * comp_gain_;
             l = lim_l_.Process(l);
@@ -2504,23 +2578,14 @@ public:
         // Input monitor into the headphones only, while recording from mic
         // or line-in. (Never into the mix/loop — the input is not in the
         // output path. Resample has nothing to monitor.)
-        if(recording_ && record_source_ != KidRecordSource::RESAMPLE)
+        if(input_live && recording_)
         {
+            const float mon = (record_source_ == KidRecordSource::LINE_IN)
+                ? kKidLineMonitor : kKidMicMonitor;
             for(size_t i = 0; i < size; i++)
             {
-                if(record_source_ == KidRecordSource::LINE_IN)
-                {
-                    const float li = dcblock_line_l_.Process(in[2][i] * kKidLineGainRec);
-                    const float ri = dcblock_line_r_.Process(in[3][i] * kKidLineGainRec);
-                    out[0][i] += li * kKidLineMonitor * master_vol_;
-                    out[1][i] += ri * kKidLineMonitor * master_vol_;
-                }
-                else
-                {
-                    const float mic = dcblock_mic_.Process(in[0][i] * kKidMicGain);
-                    out[0][i] += mic * kKidMicMonitor * master_vol_;
-                    out[1][i] += mic * kKidMicMonitor * master_vol_;
-                }
+                out[0][i] += in_l[i] * mon * master_vol_;
+                out[1][i] += in_r[i] * mon * master_vol_;
             }
         }
     }
@@ -2556,6 +2621,17 @@ private:
                 *l = *r = 0.f;
                 return;
             }
+            if(src->gen != voice.src_gen)
+            {
+                // The buffer was cleared under this voice (a new recording
+                // or a store is overwriting it): stop reading it, rather
+                // than play the new data from the old position for the
+                // rest of the release (garbled audio).
+                voice.env_target = 0.f;
+                voice.env = 0.f;
+                *l = *r = 0.f;
+                return;
+            }
         }
 
         const float start = voice.start_frame;
@@ -2576,6 +2652,7 @@ private:
                 {
                     voice.pos = end;
                     voice.env_target = 0.f;
+                    voice.env = 0.f; // faded out by the tail
                     *l = *r = 0.f;
                     return;
                 }
@@ -2592,6 +2669,7 @@ private:
                 {
                     voice.pos = start;
                     voice.env_target = 0.f;
+                    voice.env = 0.f; // faded out by the tail
                     *l = *r = 0.f;
                     return;
                 }
@@ -2635,6 +2713,21 @@ private:
             *r = ((float)src->mem[p0 * 2 + 1] * (1.f - frac)
                 + (float)src->mem[p1 * 2 + 1] * frac) * (1.f / 32768.f);
         }
+        // One-shot tail: fade to zero over the last tail_frames before the
+        // trim end (the slot's decay, knob 3), so the sound ends smoothly
+        // instead of being cut mid-waveform at the trim point.
+        if(voice.oneshot && voice.tail_frames > 0.f)
+        {
+            const float remaining = (voice.speed >= 0.f)
+                ? (end - voice.pos) : (voice.pos - start);
+            if(remaining < voice.tail_frames)
+            {
+                const float g = daisysp::fclamp(
+                    remaining / voice.tail_frames, 0.f, 1.f);
+                *l *= g;
+                *r *= g;
+            }
+        }
         voice.pos += voice.speed;
         // One-shot: reached the end while advancing -> release.
         if(voice.oneshot)
@@ -2659,11 +2752,25 @@ private:
                 return;
             }
         }
-        // Same key already playing (other sources)? Retrigger it.
-        int free_idx = -1;
+        // Same key already playing (other sources)? Retrigger: the old
+        // voice is let go with a quick fade (detached from the key, so a
+        // key release or the next press never touches it), and the new
+        // note starts on a fresh voice. Reusing the old voice in place
+        // snapped it from full level to zero mid-waveform — the pop on
+        // every repeated key press.
         for(size_t i = 0; i < kKidMaxPoly; i++)
         {
             if(voices_[i].active && voices_[i].key == key)
+            {
+                voices_[i].key = -1;
+                voices_[i].env_target = 0.f;
+                voices_[i].fast_release = true;
+            }
+        }
+        int free_idx = -1;
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            if(!voices_[i].active)
             {
                 free_idx = (int)i;
                 break;
@@ -2671,23 +2778,24 @@ private:
         }
         if(free_idx < 0)
         {
+            // Steal: prefer a voice that is already fading out (the
+            // quietest of those), else the quietest voice overall.
+            free_idx = -1;
             for(size_t i = 0; i < kKidMaxPoly; i++)
             {
-                if(!voices_[i].active)
-                {
+                if(voices_[i].env_target != 0.f)
+                    continue;
+                if(free_idx < 0 || voices_[i].env < voices_[free_idx].env)
                     free_idx = (int)i;
-                    break;
-                }
             }
-        }
-        if(free_idx < 0)
-        {
-            // Steal the quietest voice.
-            free_idx = 0;
-            for(size_t i = 1; i < kKidMaxPoly; i++)
+            if(free_idx < 0)
             {
-                if(voices_[i].env < voices_[free_idx].env)
-                    free_idx = (int)i;
+                free_idx = 0;
+                for(size_t i = 1; i < kKidMaxPoly; i++)
+                {
+                    if(voices_[i].env < voices_[free_idx].env)
+                        free_idx = (int)i;
+                }
             }
         }
 
@@ -2710,6 +2818,9 @@ private:
         voice.sine = false;
         voice.oneshot = false;
         voice.looping = false;
+        voice.fast_release = false;
+        voice.src_gen = 0;
+        voice.tail_frames = 0.f;
 
         // Resolve the source: the waiting temp overrides everything (both
         // modes — it's the sound just recorded, and it must be audible);
@@ -2768,6 +2879,8 @@ private:
             (!use_temp && slot_meta_[voice.slot].source == KidSlotSource::LOOP
              && voice.stream_ch < 0);
         voice.sine = false;
+        if(src != nullptr)
+            voice.src_gen = src->gen;
         {
             // Sample pitch = knob speed x semitone ratio (varispeed).
             // Per-key mode plays at natural pitch (ratio 1); chromatic
@@ -2811,6 +2924,15 @@ private:
             }
         }
         voice.env = 0.f;
+        if(stream_failed)
+        {
+            // Nothing to play (the slot's file couldn't be opened): don't
+            // hold a silent voice forever.
+            voice.env_target = 0.f;
+            voice.active = false;
+            voice.key = -1;
+            return;
+        }
         voice.env_target = 1.f;
         voice.active = true;
     }
