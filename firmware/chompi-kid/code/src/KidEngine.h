@@ -454,20 +454,52 @@ public:
     // ---- UI-facing setters (main loop; plain float writes, ISR-safe) --------
     // Knob 1: speed. v in 0..1. < 0.08 = reverse (0 -> -1x, 0.08 -> 0);
     // >= 0.08: 2^((v-0.5)*2), so 0.5 = 1x, 1 = 2x, 0.08 ~= 0.57x.
+    // ---- speed knob curve (knob 1 and the loop's knob 5) ----
+    // Centre = 1x (the kid default), right half 1x..2x as before. The
+    // left half now reaches TAPE's low end (Dec 3, Steve: "doesn't go
+    // down to low frequencies the way it does in tape"): before, the
+    // forward travel bottomed out at ~0.56x and then jumped into
+    // reverse. Now, like TAPE's free pitch, it slows smoothly to a
+    // near-stop and turns around through zero:
+    //   1.00 .. 0.50  1x .. 2x      (log, as before)
+    //   0.50 .. 0.33  1x .. 0.5x    (log, same feel as the right half)
+    //   0.33 .. 0.15  0.5x .. 0.01x (linear, TAPE's bottom segment)
+    //   0.15 .. 0     reverse, 0.01x .. 1x
+    static constexpr float kSpeedRevEdge = .15f;
+    static constexpr float kSpeedHalfEdge = .33f;
+    static constexpr float kSpeedMin = .01f;
+    static float KnobToSpeed(float v, bool* reverse)
+    {
+        v = daisysp::fclamp(v, 0.f, 1.f);
+        if(v < kSpeedRevEdge)
+        {
+            *reverse = true;
+            return kSpeedMin + (kSpeedRevEdge - v) / kSpeedRevEdge * (1.f - kSpeedMin);
+        }
+        *reverse = false;
+        if(v < kSpeedHalfEdge)
+            return kSpeedMin + (v - kSpeedRevEdge) / (kSpeedHalfEdge - kSpeedRevEdge)
+                                   * (.5f - kSpeedMin);
+        if(v < .5f)
+            return powf(2.f, (v - .5f) / (.5f - kSpeedHalfEdge));
+        return powf(2.f, (v - .5f) * 2.f);
+    }
+    // Inverse of the forward part (for syncing the knob to a quantized
+    // ratio).
+    static float SpeedToKnob(float ratio)
+    {
+        if(ratio >= 1.f)
+            return daisysp::fclamp(.5f + log2f(ratio) * .5f, .5f, 1.f);
+        if(ratio >= .5f)
+            return .5f + log2f(ratio) * (.5f - kSpeedHalfEdge);
+        const float r = daisysp::fclamp(ratio, kSpeedMin, .5f);
+        return kSpeedRevEdge + (r - kSpeedMin) / (.5f - kSpeedMin)
+                                   * (kSpeedHalfEdge - kSpeedRevEdge);
+    }
+
     void SetSpeedKnob(float v)
     {
-        if(v < .08f)
-        {
-            reverse_ = true;
-            speed_ = (v / .08f); // 0..1 (magnitude); 0 = fastest reverse
-            speed_ = 1.f - speed_; // 1 at v=0 -> 0 at v=0.08
-            if(speed_ < .05f) speed_ = .05f;
-        }
-        else
-        {
-            reverse_ = false;
-            speed_ = powf(2.f, (v - .5f) * 2.f); // 0.57x .. 2x, 1x at centre
-        }
+        speed_ = KnobToSpeed(v, &reverse_);
     }
     inline float GetSpeedMagnitude() const { return speed_; }
     inline bool  GetReverse() const { return reverse_; }
@@ -478,7 +510,7 @@ public:
     void SetSpeedRatio(float ratio)
     {
         reverse_ = false;
-        speed_ = daisysp::fclamp(ratio, .05f, 4.f);
+        speed_ = daisysp::fclamp(ratio, kSpeedMin, 4.f);
     }
     // Knob 1 while recording a loop: tempo, 60-140 BPM.
     inline void  SetTempoBpm(float bpm)
@@ -495,17 +527,7 @@ public:
     // Knob 5: loop speed, same curve as knob 1.
     void SetLoopSpeedKnob(float v)
     {
-        if(v < .08f)
-        {
-            loop_reverse_ = true;
-            loop_speed_ = 1.f - (v / .08f);
-            if(loop_speed_ < .05f) loop_speed_ = .05f;
-        }
-        else
-        {
-            loop_reverse_ = false;
-            loop_speed_ = powf(2.f, (v - .5f) * 2.f);
-        }
+        loop_speed_ = KnobToSpeed(v, &loop_reverse_);
     }
     inline float GetLoopSpeedMagnitude() const { return loop_speed_; }
     inline bool  GetLoopReverse() const { return loop_reverse_; }
@@ -515,7 +537,7 @@ public:
     void SetLoopSpeedRatio(float ratio)
     {
         loop_reverse_ = false;
-        loop_speed_ = daisysp::fclamp(ratio, .05f, 4.f);
+        loop_speed_ = daisysp::fclamp(ratio, kSpeedMin, 4.f);
     }
     // Scrub while paused (like TAPE): accumulate knob turns; the audio
     // path converts them to a scrub speed each block, so the playhead

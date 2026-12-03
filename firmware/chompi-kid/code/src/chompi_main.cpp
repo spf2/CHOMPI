@@ -154,6 +154,9 @@ int main(void)
     System::Delay(100);
     f_mount(&fsi.GetSDFileSystem(), fsi.GetSDPath(), 1);
 
+    // Real battery reading for the boot battery bars (see BootBattCheck).
+    hw.BootBattCheck();
+
     LedSetup();
     ui.Init(&engine, &hw);
 

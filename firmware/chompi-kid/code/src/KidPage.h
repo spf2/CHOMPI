@@ -744,14 +744,12 @@ namespace chompi
         // up / x0.7492 down) or a 4th (x1.3348 up / x0.6674 down),
         // alternating, so the pitch lands on 5ths and octaves like
         // TAPE's quantized pitch: up 1x -> 1.5x -> 2x, down 1x -> 0.75x
-        // -> 0.5x. Clamped to 0.5x..2x; a step past the end is ignored
-        // (the chunk stays, so the next turn retries it). A reversed
-        // speed snaps forward on the first step. The knob position is
-        // synced to the new ratio so the continuous slide resumes from
-        // the quantized pitch on release — except the 0.5x rung, which
-        // sits below the knob curve's forward bottom (0.08 ~= 0.56x),
-        // so it parks at the bottom of the travel and the next
-        // continuous turn picks up from ~0.56x. The pitch guide reads
+        // -> 0.5x and on down. Clamped to 1/16x..2x, like TAPE's
+        // quantized pitch; a step past the end is ignored (the chunk
+        // stays, so the next turn retries it). A reversed speed snaps
+        // forward on the first step. The knob position is synced to the
+        // new ratio so the continuous slide resumes from the quantized
+        // pitch on release. The pitch guide reads
         // the live speed magnitude, so it shows the quantized pitch.
         void QuantizeStep(int knob, int16_t turns)
         {
@@ -770,15 +768,14 @@ namespace chompi
             else
                 mul = quant_chunk_[q] < 0 ? .749153538438f : 1.49830707688f;
             const float next = cur * mul;
-            if(next > 2.f || next < .5f)
+            if(next > 2.f || next < .0625f)
                 return; // past the end: ignore (chunk stays, retried next turn)
             quant_fifth_[q] = !quant_fifth_[q];
             quant_chunk_[q] = 0.f;
 
-            // Sync the knob position to the new ratio (forward curve:
-            // v = 0.5 + log2(ratio)/2), clamped to the forward travel.
-            const float pos = daisysp::fclamp(.5f + log2f(next) * .5f,
-                                              .08f, 1.f);
+            // Sync the knob position to the new ratio (the forward part
+            // of the knob curve, KidEngine::SpeedToKnob).
+            const float pos = KidEngine::SpeedToKnob(next);
             if(knob == 0)
             {
                 engine_->SetSpeedRatio(next);
@@ -1725,7 +1722,7 @@ namespace chompi
             static const float green[3] = {0.f, 1.f, .3f};
             static const float red[3] = {1.f, .25f, 0.f};
             static const float purple[3] = {.7f, 0.f, 1.f};
-            if(v < .08f)
+            if(v < KidEngine::kSpeedRevEdge)
             {
                 *r = purple[0];
                 *g = purple[1];
@@ -1733,7 +1730,8 @@ namespace chompi
             }
             else if(v < .5f)
             {
-                Lerp3((v - .08f) / .42f, blue, green, r, g, b);
+                Lerp3((v - KidEngine::kSpeedRevEdge) / (.5f - KidEngine::kSpeedRevEdge),
+                      blue, green, r, g, b);
             }
             else
             {
@@ -1950,10 +1948,12 @@ namespace chompi
 
             // ---- battery indicator (2 s, after loading, before the smile) ----
             // Shows the charge level as a bar on the white keys, no key
-            // press needed. FULL = 15 keys green, HIGH = 10 green,
-            // MEDIUM = 5 amber, LOW = 2 red. The hardware check is
-            // nudged each frame so the level is fresh (it defaults to
-            // MEDIUM at boot until the first check completes).
+            // press needed. FULL = 15 keys green (charger reports done),
+            // HIGH = 10 green (above 3.3 V), MEDIUM = 5 amber (below
+            // 3.3 V: charge it), LOW = 2 red. The charger chip has no fuel
+            // gauge, so these are the only levels it can tell apart. The
+            // level is read at boot (Hardware::BootBattCheck) before this
+            // shows; before Dec 3 it never was, so it always showed amber.
             if(!batt_shown_)
             {
                 if(hw_ != nullptr)
@@ -1982,6 +1982,15 @@ namespace chompi
                             lit = 2;
                             r = 1.f; g = 0.f; b = 0.f;
                         }
+                    }
+                    // Charging (plugged in, not yet done): the bars
+                    // breathe, so "charging" reads differently from
+                    // "running on battery" (Dec 3, Steve).
+                    if(hw_ != nullptr && hw_->IsCharging())
+                    {
+                        const float ph = (float)(now_ - batt_show_start_) / 1000.f;
+                        const float br = .55f - .45f * cosf(6.2831853f * ph);
+                        r *= br; g *= br; b *= br;
                     }
                     for(int s = 0; s < 15; s++)
                     {
@@ -2189,10 +2198,14 @@ namespace chompi
                     SetSmtLedFloat(led_map[sw], 1.f, 1.f, 1.f);
             }
 
-            // Store blink: the blinking blue moves from CHOMPI to the
-            // destination key for max(2 s, the save operation).
-            if(store_blink_key_ >= 0
-               && (now_ < store_blink_until_ || engine_->StorePending()))
+            // Store blink: the destination key blinks blue for max(2 s,
+            // the save operation). The CHOMPI LED blinks with it, in step
+            // (see the CHOMPI LED section), so the save shows in both
+            // places (Dec 3, Steve).
+            const bool storing = store_blink_key_ >= 0
+                && (now_ < store_blink_until_ || engine_->StorePending());
+            bool store_failed = false;
+            if(storing)
             {
                 if(blink)
                     SetSmtLedFloat(led_map[store_blink_key_], 0.f, .4f, 1.f);
@@ -2214,6 +2227,7 @@ namespace chompi
                    && res_slot >= 0 && res_slot < 25 && now_ < res_until)
                 {
                     SetSmtLedFloat(led_map[slot_swid_[res_slot]], 1.f, 0.f, 0.f);
+                    store_failed = true;
                 }
             }
 
@@ -2221,10 +2235,19 @@ namespace chompi
             DrawPitchGuide();
 
             // ---- CHOMPI button LED (PTH 0) ----
-            // Priority: recording (solid red) > armed (blinking blue) >
-            // temp waiting (solid blue) > loop playing (solid green/teal) > off.
+            // Priority: recording (solid red) > save failed (solid red,
+            // like the key) > saving (blinking blue, in step with the
+            // destination key) > armed (blinking blue) > temp waiting
+            // (solid blue) > loop playing (solid green/teal) > off.
             if(engine_->IsRecording())
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+            else if(store_failed)
+                SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+            else if(storing)
+            {
+                if(blink)
+                    SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
+            }
             else if(armed)
             {
                 if(blink)
