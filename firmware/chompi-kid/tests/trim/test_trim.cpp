@@ -165,6 +165,43 @@ int main(){
     eng.PollPitchBackfill();
     Check(eng.GetGuideBaseMidi(&m) && fabsf(m-57.f)<.1f, "a slot with no pitch gets one after loading");
   }
+  // 12. knob 1 snaps to notes (Steve Dec 3: "rotating knob just switches
+  // between good notes"). The same steps as KidPage::SnapSpeedTurn: a
+  // hidden continuous position, snapped to the nearest in-tune note for a
+  // sound whose pitch is 57.3 (a bit sharp of A3), swept click by click
+  // from 1x down through reverse and back up to 2x.
+  {
+    auto step=[](float v,int dir){ return fminf(1.f,fmaxf(0.f, v+dir*KidEngine::SpeedKnobStep(v,dir))); };
+    const float base=57.3f;
+    float shadow=.5f, knob=.5f; bool all_on=true, ok_dir=true, saw_rev=false, saw_2x=false;
+    float max_jump=0, prev_signed=1.f; int notes=0;
+    auto turn=[&](int dir){
+      shadow=step(shadow,dir);
+      bool rev=false; const float mag=KidEngine::KnobToSpeed(shadow,&rev);
+      const float sn=KidEngine::SnapSpeedToNote(rev?-mag:mag, base);
+      knob=KidEngine::SignedSpeedToKnob(sn);
+      bool r2=false; const float applied=KidEngine::KnobToSpeed(knob,&r2);
+      const float m=base+12.f*log2f(applied);
+      if(fabsf(m-roundf(m))>.01f || r2!=(sn<0)) all_on=false;      // on a note, 1 cent
+      const float sgn=(r2?-1.f:1.f)*applied;
+      // position along the knob path (reverse = negative), must move with the turn
+      auto path=[](float s){ return s>=0? log2f(fmaxf(s,.01f))+8.f : -(log2f(fmaxf(-s,.01f))+8.f); };
+      const float d=path(sgn)-path(prev_signed);
+      if(d*dir < -1e-4f) ok_dir=false;
+      if(fabsf(d)>1e-4f){ notes++; if(!(sgn<0)==!(prev_signed<0)) max_jump=fmaxf(max_jump,fabsf(d)*12.f); }
+      prev_signed=sgn; if(r2) saw_rev=true; if(!r2 && applied>1.9f) saw_2x=true;
+    };
+    for(int i=0;i<400;i++) turn(-1);
+    for(int i=0;i<800;i++) turn(+1);
+    printf("  snapped sweep: %d note changes, biggest step %.1f semitones\n", notes, max_jump);
+    Check(all_on, "every snapped speed lands on a note of the sound (within 1 cent), reverse included");
+    Check(ok_dir, "snapping never moves against the turn");
+    Check(saw_rev && saw_2x, "snapping still reaches reverse and 2x");
+    Check(max_jump < 2.5f, "snapped steps are a note or two, never a big leap");
+    // no detected pitch: semitone steps from the natural speed
+    const float s1=KidEngine::SnapSpeedToNote(1.02f, 0.f);
+    Check(fabsf(s1-1.f)<1e-4f, "no pitch: snaps to semitones from 1x");
+  }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;
 }

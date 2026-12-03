@@ -544,6 +544,40 @@ public:
         return kSpeedRevEdge + SlowSpeedToT(ratio) * (kSpeedHalfEdge - kSpeedRevEdge);
     }
 
+    // Knob position for a signed speed (negative = reverse): the exact
+    // inverse of KnobToSpeed over the whole knob, reverse included.
+    static float SignedSpeedToKnob(float signed_ratio)
+    {
+        if(signed_ratio >= 0.f)
+            return SpeedToKnob(signed_ratio);
+        const float r = daisysp::fclamp(-signed_ratio, kSpeedMin, 2.f);
+        float u; // 0 at the reverse edge, 1 at the far end (2x reverse)
+        if(r <= .5f)
+            u = .35f * SlowSpeedToT(r);
+        else if(r <= 1.f)
+            u = .65f + .3f * log2f(r);
+        else
+            u = .65f + .35f * log2f(r);
+        return daisysp::fclamp(kSpeedRevEdge - u * kSpeedRevEdge, 0.f, kSpeedRevEdge);
+    }
+    // Snap a signed speed so the sounded pitch lands on a semitone, given
+    // the sound's own pitch (MIDI, float; pass a whole number to snap in
+    // semitones from the natural speed). Direction is kept; the result
+    // stays inside the knob's range (0.01x .. 2x either way).
+    static float SnapSpeedToNote(float signed_speed, float base_midi)
+    {
+        const float sign = signed_speed < 0.f ? -1.f : 1.f;
+        const float mag = daisysp::fclamp(fabsf(signed_speed), kSpeedMin, 2.f);
+        const float m = base_midi + 12.f * log2f(mag);
+        float n = roundf(m);
+        float r = powf(2.f, (n - base_midi) / 12.f);
+        if(r < kSpeedMin * .9999f)
+            r = powf(2.f, (n + 1.f - base_midi) / 12.f);
+        else if(r > 2.0001f)
+            r = powf(2.f, (n - 1.f - base_midi) / 12.f);
+        return sign * r;
+    }
+
     void SetSpeedKnob(float v)
     {
         speed_ = KnobToSpeed(v, &reverse_);

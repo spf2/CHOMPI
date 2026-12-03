@@ -31,8 +31,10 @@
  *      loop's stored mode once it is playing (dim amber = pre).
  *    - Blue play key: tap to play/pause. Hold while paused -> jump to start.
  *    - Knob 1: speed/pitch normally; TEMPO while recording a loop
- *      (60-140 BPM, default 100). No push. The pitch guide lives on the
- *      piano keys (amber between notes, green on the note).
+ *      (60-140 BPM, default 100). A plain turn snaps to in-tune notes
+ *      (from the sound's detected pitch); press and rotate tunes freely.
+ *      The pitch guide lives on the piano keys (amber between notes,
+ *      green on the note).
  *    - Knobs 2/3: trim — the loop (fine, like a sample) when one is playing, the
  *      waiting temp (both modes), or the selected slot (chromatic only).
  *      Push either knob to switch the pair to the envelope page: knob 2
@@ -600,21 +602,19 @@ namespace chompi
                 }
                 else if(knob_hold_[0].held)
                 {
-                    // Hold-and-rotate: quantized pitch steps (5ths /
-                    // octaves) instead of the continuous slide.
-                    // Momentary — release returns the knob to continuous.
+                    // Press and rotate: free tuning, the continuous slide
+                    // (any pitch in between, the chipmunk glide, reverse).
                     // The turn already cancelled the ~3 s reset above.
-                    QuantizeStep(0, turns);
-                    // Turning the speed knob shows the pitch guide on the
-                    // keys (1 s hold after the last turn, then 0.4 s fade)
-                    // — it reads the live speed, so it shows the
-                    // quantized pitch.
+                    enc_values_[0] = StepSpeedKnob(enc_values_[0], turns);
+                    ApplyKnob(0);
                     pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
                 }
                 else
                 {
-                    enc_values_[0] = StepSpeedKnob(enc_values_[0], turns);
-                    ApplyKnob(0);
+                    // Plain turn: snaps to in-tune notes (Steve Dec 3:
+                    // "rotating knob just switches between good notes.
+                    // maybe press and rotate to turn off").
+                    SnapSpeedTurn(turns);
                     // Turning the speed knob shows the pitch guide on the
                     // keys (1 s hold after the last turn, then 0.4 s fade).
                     pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
@@ -785,6 +785,34 @@ namespace chompi
                 v = daisysp::fclamp(v + dir * step, 0.f, 1.f);
             }
             return v;
+        }
+        // Knob 1, plain turn: the speed snaps so the sound lands on a
+        // note. A hidden continuous position moves exactly like the free
+        // knob (same clicks, same curve, reverse included), and the speed
+        // is that position rounded to the nearest in-tune note: the
+        // sound's detected pitch decides what "in tune" means, so a flat
+        // recording is pulled onto real notes. With no detected pitch (or
+        // in per-key mode, where every key is its own sound) it snaps to
+        // semitone steps from the natural speed instead. The knob position
+        // is set to the snapped note, so the slot remembers the exact note
+        // and the guide shows green.
+        void SnapSpeedTurn(int16_t turns)
+        {
+            // Re-seed the hidden position whenever the knob was set some
+            // other way (free turn, reset, slot switch).
+            if(enc_values_[0] != snap_knob_)
+                snap_shadow_ = enc_values_[0];
+            snap_shadow_ = StepSpeedKnob(snap_shadow_, turns);
+            bool rev = false;
+            const float mag = KidEngine::KnobToSpeed(snap_shadow_, &rev);
+            float base = 0.f;
+            const bool use_pitch = !engine_->GetPerKeyMode() || engine_->TempWaiting();
+            if(!use_pitch || !engine_->GetGuideBaseMidi(&base))
+                base = 0.f;
+            const float snapped = KidEngine::SnapSpeedToNote(rev ? -mag : mag, base);
+            enc_values_[0] = KidEngine::SignedSpeedToKnob(snapped);
+            snap_knob_ = enc_values_[0];
+            ApplyKnob(0);
         }
         // One quantized pitch step on knob 1 (speed, knob 0) or knob 5
         // (loop speed, knob 1): hold-and-rotate. Accumulates turns;
@@ -3006,6 +3034,10 @@ namespace chompi
         // speed). The chunk accumulates turns (0.25 per turn); the
         // fifth flag is which interval the next step uses.
         bool  quant_fifth_[2] = {false, false};
+        // Knob 1 snap: the hidden continuous position, and the knob value
+        // the last snap set (if the knob changed since, re-seed).
+        float snap_shadow_ = .5f;
+        float snap_knob_ = -1.f;
         float quant_chunk_[2] = {0.f, 0.f};
 
         bool key_down_[40] = {false};
