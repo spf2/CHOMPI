@@ -945,6 +945,11 @@ public:
     // mid-record in the ISR, where RunAutoTrim must never run).
     void PollAutoTrim()
     {
+        if(loop_trim_pending_)
+        {
+            loop_trim_pending_ = false;
+            RunLoopAutoTrim();
+        }
         if(auto_trim_pending_)
         {
             auto_trim_pending_ = false;
@@ -984,44 +989,128 @@ public:
     }
 
     // Statistical auto-trim (runs the moment recording stops, on the waiting
-    // temp). 5 ms blocks, block peaks, noise floor = 20th percentile,
-    // threshold = 4x floor (capped at half the loudest block, floored at
-    // 0.005), 5 ms pad each side. Dead air is NOT cut — the full recording
-    // stays in the buffer; the START/END offsets are preset to the detected
-    // sound boundaries, so turning knobs 2/3 back out recovers the dead air.
-    // No sound detected -> offsets stay at the full recording.
+    // temp). Dead air is NOT cut — the full recording stays in the buffer;
+    // the START/END points are preset to the detected sound, so turning
+    // knobs 2/3 back out recovers the dead air. No sound -> full recording.
+    //
+    // Reworked Dec 3 (Steve: "review the existing code that's supposed to
+    // trim dead space"). The old version (threshold = 4x the 20th
+    // percentile, capped at HALF the loudest block, 5 ms pad) cut real
+    // sound: a recording that was mostly sound put the threshold at half
+    // the peak, so a decaying note lost its whole tail below -6 dB and a
+    // slow attack lost its start; any blip at the very end (the CHOMPI
+    // release click, a bump) counted as sound and kept all the dead air
+    // before it. Now:
+    //   - noise floor = 10th percentile of 5 ms block peaks;
+    //   - if even that is loud (> 1/4 of the peak) there is no dead air:
+    //     keep everything;
+    //   - threshold = 4x floor, at least -26 dB under the peak, at most
+    //     -12 dB under it;
+    //   - sound = runs over the threshold, merged across gaps < 150 ms;
+    //     a run < 30 ms at either edge, apart from the rest, is a click
+    //     and is ignored;
+    //   - the start walks back over the onset while it is still above
+    //     the floor (<= 100 ms), then 10 ms pad;
+    //   - the end walks forward over the decay tail while it is still
+    //     above the floor (<= 1.5 s), then 20 ms pad.
     void RunAutoTrim()
     {
         const size_t len = temp_.Length();
         if(len == 0)
             return;
-        // 5 ms blocks at 48 kHz = 240 frames.
-        static constexpr size_t kTrimBlock = 240;
-        const size_t nblocks = len / kTrimBlock;
-        if(nblocks < 2)
+        float ss = 0.f, se = 1.f;
+        const bool has = DetectSound(&temp_, 0, len, &ss, &se);
+        temp_meta_.has_sound = has;
+        temp_meta_.sound_start = has ? ss : 0.f;
+        temp_meta_.sound_end = has ? se : 1.f;
+        temp_meta_.start_trim = temp_meta_.sound_start;
+        temp_meta_.end_trim = 1.f - temp_meta_.sound_end;
+        ComputeWaveform(&temp_, temp_meta_.wave_peaks);
+    }
+
+    // Loop auto-trim (Dec 3): a new loop starts at the first key press,
+    // so it has no dead air at the start, but a late tap on yellow leaves
+    // silence at the end — the loop then waits through it every cycle.
+    // If the sound ends a full beat or more before the loop does, preset
+    // the END point to the first beat boundary after the sound (so the
+    // loop still repeats on the beat). Non-destructive, like the sample
+    // auto-trim: turning knob 3 back out recovers it. Main loop only.
+    void RunLoopAutoTrim()
+    {
+        if(loop_.Empty() || (loop_state_ != KidLoopState::PLAYING
+                             && loop_state_ != KidLoopState::PAUSED))
             return;
-        // Block peaks (max |L|,|R| per block), 0..1.
+        const size_t len = loop_.Length();
+        float ss = 0.f, se = 1.f;
+        if(!DetectSound(&loop_, 0, len, &ss, &se))
+            return;
+        const size_t bf = BeatFrames(loop_tempo_bpm_);
+        if(bf == 0) return;
+        const size_t sound_end = (size_t)(se * (float)len);
+        size_t end = ((sound_end + bf - 1) / bf) * bf; // next beat boundary
+        if(end < bf) end = bf;
+        if(end > len) end = len;
+        if(len - end < bf)
+            return; // less than a beat of dead air: leave the loop whole
+        loop_start_frame_ = 0;
+        loop_end_frame_ = end; // exact frames: stays on the beat
+        if(loop_pos_ >= (float)loop_end_frame_)
+            loop_pos_ = 0.f;
+    }
+
+    // Find the sound in buf[from, to) (frames). On success writes the
+    // sound's start/end as fractions of (to - from) and returns true.
+    // Main loop only (scans the buffer).
+    bool DetectSound(const KidBuffer* buf, size_t from, size_t to,
+                     float* start_frac, float* end_frac)
+    {
+        static constexpr size_t kTrimBlock = 240;      // 5 ms at 48 kHz
+        static constexpr size_t kMaxBlocks = 1400;     // scratch size
+        static constexpr size_t kGapBlocks = 30;       // 150 ms
+        static constexpr size_t kClickBlocks = 6;      // 30 ms
+        static constexpr size_t kOnsetBlocks = 20;     // 100 ms
+        static constexpr size_t kTailBlocks = 300;     // 1.5 s
+        static constexpr size_t kStartPad = 2;         // 10 ms
+        static constexpr size_t kEndPad = 4;           // 20 ms
+        const size_t len = (to > from) ? to - from : 0;
+        // Blocks may cover more than 5 ms for a long window (a loop):
+        // keep the count inside the scratch arrays.
+        size_t blk = kTrimBlock;
+        if(len / blk > kMaxBlocks) blk = (len + kMaxBlocks - 1) / kMaxBlocks;
+        const size_t nblocks = len / blk;
+        if(nblocks < 4)
+            return false;
+        const float ms_per_block = (float)blk * 1000.f / sr_;
+        auto blocks_for = [&](size_t five_ms_blocks) -> size_t {
+            size_t n = (size_t)((float)five_ms_blocks * 5.f / ms_per_block + .5f);
+            return n < 1 ? 1 : n;
+        };
+        const size_t gap = blocks_for(kGapBlocks);
+        const size_t click = blocks_for(kClickBlocks);
+        const size_t onset = blocks_for(kOnsetBlocks);
+        const size_t tail = blocks_for(kTailBlocks);
+        const size_t spad = blocks_for(kStartPad);
+        const size_t epad = blocks_for(kEndPad);
+
+        float max_peak = 0.f;
         for(size_t b = 0; b < nblocks; b++)
         {
             float peak = 0.f;
-            const size_t base = b * kTrimBlock;
-            for(size_t i = 0; i < kTrimBlock; i++)
+            const size_t base = from + b * blk;
+            for(size_t i = 0; i < blk; i++)
             {
-                const float l = fabsf((float)temp_.mem[(base + i) * 2] * (1.f / 32768.f));
-                const float r = fabsf((float)temp_.mem[(base + i) * 2 + 1] * (1.f / 32768.f));
+                const float l = fabsf((float)buf->mem[(base + i) * 2] * (1.f / 32768.f));
+                const float r = fabsf((float)buf->mem[(base + i) * 2 + 1] * (1.f / 32768.f));
                 if(l > peak) peak = l;
                 if(r > peak) peak = r;
             }
             trim_peaks_[b] = peak;
+            trim_sorted_[b] = peak;
+            if(peak > max_peak) max_peak = peak;
         }
-        // 20th percentile of block peaks = the noise floor. (Insertion sort
-        // into a scratch copy; nblocks is small, ~1400 max.)
-        float max_peak = 0.f;
-        for(size_t b = 0; b < nblocks; b++)
-        {
-            trim_sorted_[b] = trim_peaks_[b];
-            if(trim_peaks_[b] > max_peak) max_peak = trim_peaks_[b];
-        }
+        if(max_peak < .003f)
+            return false; // nothing but hiss
+        // 10th percentile = the noise floor (insertion sort, <= 1400).
         for(size_t i = 1; i < nblocks; i++)
         {
             const float v = trim_sorted_[i];
@@ -1033,41 +1122,86 @@ public:
             }
             trim_sorted_[j] = v;
         }
-        const float noise_floor = trim_sorted_[nblocks / 5]; // 20th percentile
-        float threshold = noise_floor * 4.f;
-        if(threshold > max_peak * .5f) threshold = max_peak * .5f;
-        if(threshold < .005f) threshold = .005f;
-        // First / last block at or above the threshold.
-        size_t first = nblocks, last = 0;
-        for(size_t b = 0; b < nblocks; b++)
+        const float noise_floor = trim_sorted_[nblocks / 10];
+        if(noise_floor > max_peak * .25f)
         {
-            if(trim_peaks_[b] >= threshold)
+            // Sound all the way through: no dead air to trim.
+            *start_frac = 0.f;
+            *end_frac = 1.f;
+            return true;
+        }
+        float threshold = noise_floor * 4.f;
+        if(threshold < max_peak * .05f) threshold = max_peak * .05f;
+        if(threshold > max_peak * .25f) threshold = max_peak * .25f;
+        if(threshold < .003f) threshold = .003f;
+        const float tail_level = (noise_floor * 2.f > max_peak * .01f)
+                                     ? noise_floor * 2.f : max_peak * .01f;
+
+        // Runs over the threshold, gaps < `gap` merged. Track the first
+        // and second run from the front and the last two from the back,
+        // so a lone click at either edge can be skipped.
+        size_t run_s[2] = {nblocks, nblocks}, run_e[2] = {0, 0};
+        size_t last_s[2] = {nblocks, nblocks}, last_e[2] = {0, 0};
+        size_t nruns = 0;
+        size_t cur_s = nblocks, cur_e = 0;
+        bool in_run = false;
+        for(size_t b = 0; b <= nblocks; b++)
+        {
+            const bool above = (b < nblocks) && trim_peaks_[b] >= threshold;
+            if(above)
             {
-                if(b < first) first = b;
-                last = b;
+                if(in_run && b - cur_e <= gap)
+                    cur_e = b;
+                else
+                {
+                    if(in_run)
+                    {
+                        if(nruns < 2) { run_s[nruns] = cur_s; run_e[nruns] = cur_e; }
+                        last_s[0] = last_s[1]; last_e[0] = last_e[1];
+                        last_s[1] = cur_s; last_e[1] = cur_e;
+                        nruns++;
+                    }
+                    in_run = true;
+                    cur_s = cur_e = b;
+                }
+            }
+            if(b == nblocks && in_run)
+            {
+                if(nruns < 2) { run_s[nruns] = cur_s; run_e[nruns] = cur_e; }
+                last_s[0] = last_s[1]; last_e[0] = last_e[1];
+                last_s[1] = cur_s; last_e[1] = cur_e;
+                nruns++;
             }
         }
-        if(first >= nblocks)
+        if(nruns == 0)
+            return false;
+        size_t first = run_s[0];
+        size_t last = last_e[1];
+        if(nruns >= 2)
         {
-            // No sound detected: offsets stay at the full recording.
-            temp_meta_.has_sound = false;
-            temp_meta_.sound_start = 0.f;
-            temp_meta_.sound_end = 1.f;
-            temp_meta_.start_trim = 0.f;
-            temp_meta_.end_trim = 0.f;
-            ComputeWaveform(&temp_, temp_meta_.wave_peaks);
-            return;
+            // A short burst at an edge, apart from the rest = a click.
+            if(run_e[0] - run_s[0] + 1 < click) first = run_s[1];
+            if(last_e[1] - last_s[1] + 1 < click) last = last_e[0];
+            if(first > last) { first = run_s[0]; last = last_e[1]; }
         }
-        // 5 ms pad each side (one block).
-        const size_t start_frame = (first > 0) ? (first - 1) * kTrimBlock : 0;
-        size_t end_frame = (last + 2) * kTrimBlock;
+        // Onset: walk back while still above the floor.
+        size_t sb = first;
+        for(size_t n = 0; n < onset && sb > 0 && trim_peaks_[sb - 1] > tail_level; n++)
+            sb--;
+        sb = (sb > spad) ? sb - spad : 0;
+        // Tail: walk forward while the decay is still above the floor.
+        size_t eb = last;
+        for(size_t n = 0; n < tail && eb + 1 < nblocks && trim_peaks_[eb + 1] > tail_level; n++)
+            eb++;
+        eb += 1 + epad; // end is exclusive
+        size_t start_frame = sb * blk;
+        size_t end_frame = eb * blk;
         if(end_frame > len) end_frame = len;
-        temp_meta_.has_sound = true;
-        temp_meta_.sound_start = (float)start_frame / (float)len;
-        temp_meta_.sound_end = (float)end_frame / (float)len;
-        temp_meta_.start_trim = temp_meta_.sound_start;
-        temp_meta_.end_trim = 1.f - temp_meta_.sound_end;
-        ComputeWaveform(&temp_, temp_meta_.wave_peaks);
+        if(end_frame <= start_frame)
+            return false;
+        *start_frac = (float)start_frame / (float)len;
+        *end_frac = (float)end_frame / (float)len;
+        return true;
     }
 
     // 15 slice peaks over a RAM buffer, normalised to the loudest slice
@@ -1183,6 +1317,7 @@ public:
         loop_start_beat_ = 0;
         loop_end_beat_ = 0;
         close_pending_ = false;
+        loop_trim_pending_ = false;
         loop_state_ = KidLoopState::ARMED;
     }
     // Yellow tap while armed (no notes yet): no loop at all.
@@ -1244,6 +1379,9 @@ public:
         loop_end_beat_ = (bf > 0) ? (int)(loop_.Length() / bf) : 0;
         if(loop_end_beat_ < 1) loop_end_beat_ = 1;
         ComputeWaveform(&loop_, loop_wave_peaks_);
+        // Trailing dead air (a late tap on yellow) is trimmed from the
+        // main loop — the scan must never run in the audio ISR.
+        loop_trim_pending_ = true;
     }
     // Snapshot the loop, then start overdubbing (recording on top of playback).
     // The first overdub also snapshots the base loop — the loop as first
@@ -3461,6 +3599,7 @@ private:
     size_t close_target_frames_ = 0;
     float loop_wave_peaks_[kKidWaveSlices] = {0.f};
     bool  loop_peaks_dirty_ = false; // overdubbed since the peaks were computed
+    volatile bool loop_trim_pending_ = false; // new loop: auto-trim its tail
 
     // Auto-trim scratch (main loop only; max temp blocks = 7 s / 5 ms = 1400)
     float trim_peaks_[1400] = {0.f};

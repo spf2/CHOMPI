@@ -165,6 +165,12 @@ namespace chompi
 
             PollToggle();
             TickHolds();
+            // A new sample recording just finished (CHOMPI released, or
+            // the temp buffer filled): start it from a clean state.
+            const bool rec = engine_->IsRecording();
+            if(prev_temp_recording_ && !rec && engine_->TempWaiting())
+                ResetForNewSample();
+            prev_temp_recording_ = rec;
             // Knobs 2/3 sync to the active page's target (trim or
             // envelope) — only one sync runs, so the pages never fight
             // over the knob positions.
@@ -1151,6 +1157,41 @@ namespace chompi
             }
         }
 
+        // ---- clean state for a new recording (Steve Dec 3) ----
+        // "for both sample and loop, when you make a new recording, we
+        // want to reset state of speed, fx (off), etc." The new sound
+        // plays back as recorded: normal speed, no effects, knobs 2/3 on
+        // the trim page showing its (auto-trimmed) start and end.
+        void ResetCommonForNewRecording()
+        {
+            ResetKnob(3); // all FX amounts 0, bypass off
+            if(trim_is_envelope_)
+                trim_is_envelope_ = false; // back to the trim page
+            last_trim_target_ = TrimTarget::NONE; // re-sync knobs 2/3
+            last_trim_slot_ = -1;
+        }
+        // New sample (the temp): knob 1 speed back to 1x (forward). Knob
+        // 1 is tempo while a loop is armed/recording, so only the speed
+        // itself is reset then (its own position), never the tempo.
+        void ResetForNewSample()
+        {
+            enc_values_[0] = .5f;
+            engine_->SetSpeedKnob(enc_values_[0]);
+            quant_fifth_[0] = false;
+            quant_chunk_[0] = 0.f;
+            ResetCommonForNewRecording();
+        }
+        // New loop: loop speed (knob 5) back to 1x and loop volume back
+        // to its default. (Knob 1 is the keys' pitch, not the loop's, so
+        // it is left alone.)
+        void ResetForNewLoop()
+        {
+            ResetKnob(4); // loop speed 1x
+            loop_vol_ = .8f;
+            engine_->SetLoopVol(loop_vol_);
+            ResetCommonForNewRecording();
+        }
+
         // ---- trim targets ----
         enum class TrimTarget { NONE, LOOP, TEMP, SLOT };
         TrimTarget GetTrimTarget(int* slot_out) const
@@ -1216,6 +1257,19 @@ namespace chompi
                 if((target == TrimTarget::TEMP || target == TrimTarget::SLOT)
                    && enc_values_[2] < enc_values_[1] + kKidMinTrimWindow)
                     enc_values_[2] = 1.f;
+            }
+            else if(target == TrimTarget::LOOP)
+            {
+                // The loop's auto-trim (main loop, right after the loop
+                // closes) can move the end without changing the target.
+                const float ls = engine_->GetLoopTrimStartFrac();
+                const float le = 1.f - engine_->GetLoopTrimEndFrac();
+                if(fabsf(ls - enc_values_[1]) > 0.005f
+                   || fabsf(le - enc_values_[2]) > 0.005f)
+                {
+                    enc_values_[1] = ls;
+                    enc_values_[2] = le;
+                }
             }
             else if(target == TrimTarget::TEMP)
             {
@@ -1489,7 +1543,10 @@ namespace chompi
             if(ls != prev_loop_state_)
             {
                 if(prev_loop_state_ == KidLoopState::RECORDING && ls == KidLoopState::PLAYING)
+                {
+                    ResetForNewLoop(); // a new loop starts from a clean state
                     ShowTimingDisplay(false); // loop closed: one cycle
+                }
                 else if(prev_loop_state_ == KidLoopState::OVERDUBBING && ls == KidLoopState::PLAYING)
                     ShowTimingDisplay(false); // overdub closed: one cycle
                 else if(prev_loop_state_ == KidLoopState::PLAYING && ls == KidLoopState::PAUSED)
@@ -2608,6 +2665,7 @@ namespace chompi
         bool sample_vol_dirty_ = false;
         uint32_t sample_vol_change_time_ = 0;
         KidLoopState prev_loop_state_ = KidLoopState::EMPTY;
+        bool prev_temp_recording_ = false; // for the new-sample reset
 
         uint32_t now_ = 0;
 

@@ -13,9 +13,10 @@ static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
+static float (*amp_fn)(size_t)=nullptr; static size_t amp_t=0;
 static void Run(size_t blocks){
   for(size_t b=0;b<blocks;b++){
-    for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; float s=in_amp*sinf(sinph); for(int c=0;c<4;c++) inb[c][i]=s; }
+    for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; float a = amp_fn ? amp_fn(amp_t++) : in_amp; float s=a*sinf(sinph); for(int c=0;c<4;c++) inb[c][i]=s; }
     const float* in[4]={inb[0],inb[1],inb[2],inb[3]}; float* out[4]={outb[0],outb[1],outb[2],outb[3]};
     eng.Prepare(); eng.Process(in,out,BS);
   }
@@ -61,6 +62,35 @@ int main(){
   float ls=eng.GetLoopTrimStartFrac(), le=1.f-eng.GetLoopTrimEndFrac();
   printf("  loop end pushed below start -> start %.4f end %.4f\n", ls, le);
   Check(le > ls && eng.GetLoopWindowFrames() >= kKidMinLoopWindowFrames, "loop end stops at the start (no crossing)");
+  // 6. sample auto-trim: 300 ms hiss, a note that decays over ~1 s, hiss,
+  //    a 10 ms click at 2.4 s (the CHOMPI release), hiss to 2.6 s.
+  { eng.ClearLoop();
+    auto f=[](size_t t)->float{ const float sec=t/48000.f; float a=0.0015f; // hiss
+      if(sec>=0.3f && sec<1.8f) a+=0.15f*expf(-(sec-0.3f)*3.f); // note + tail
+      if(sec>=2.4f && sec<2.41f) a+=0.1f; // click
+      return a; };
+    amp_fn=f; amp_t=0; eng.StartTempRecord(KidRecordSource::MIC); Run(2600*2); eng.StopTempRecord(); amp_fn=nullptr;
+    eng.PollAutoTrim(); Run(5);
+    const KidSlotMeta& m=eng.GetTempMeta(); const float L=2.6f;
+    float st=m.sound_start*L, en=m.sound_end*L;
+    printf("  sample auto-trim: sound %.3f s .. %.3f s (note 0.30 s, tail fades ~1.5 s, click 2.40 s)\n", st, en);
+    Check(m.has_sound && st>0.2f && st<0.31f, "start lands just before the note");
+    Check(en>1.0f && en<2.3f, "end keeps the decay tail but skips the release click");
+  }
+  // 7. a recording that is sound all the way through is left whole
+  { in_amp=0.1f; eng.StartTempRecord(KidRecordSource::MIC); Run(2000); eng.StopTempRecord(); in_amp=0; eng.PollAutoTrim();
+    const KidSlotMeta& m=eng.GetTempMeta();
+    printf("  steady tone: sound %.3f .. %.3f\n", m.sound_start, m.sound_end);
+    Check(m.sound_start < 0.02f && m.sound_end > 0.98f, "steady sound is not trimmed"); }
+  // 8. loop auto-trim: a short note, then ~3 s of silence before the tap
+  { eng.ClearLoop(); eng.SelectSlot(0); Run(100);
+    eng.StartLoopRecord(); eng.QueueNoteOn(5,60); Run(40); eng.QueueNoteOff(5); Run(8000); // ~4 s
+    eng.RequestLoopClose(); Run(4000); eng.PollAutoTrim(); Run(5);
+    const float len_s = eng.GetLoopWindowFrames()/48000.f;
+    const size_t bf = eng.BeatFrames(eng.GetLoopTempoBpm());
+    printf("  loop auto-trim: window %.2f s (beat %.2f s), start %.3f\n", len_s, bf/48000.f, eng.GetLoopTrimStartFrac());
+    Check(eng.GetLoopTrimEndFrac() > 0.1f, "trailing silence trimmed from the new loop");
+    Check(eng.GetLoopWindowFrames() % bf == 0, "trimmed loop is a whole number of beats"); }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;
 }
