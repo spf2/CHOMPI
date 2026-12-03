@@ -120,6 +120,7 @@ static constexpr float kKidDelayMinSec = 0.1f;
 static constexpr float kKidDelayMaxSec = 1.0f;
 static constexpr float kKidDelayDefSec = 0.375f;
 static constexpr float kKidMinTrimWindow = 0.01f; // trim window >= 1% of the recording
+static constexpr size_t kKidMinLoopWindowFrames = 2400; // loop window >= 50 ms
 static constexpr size_t kKidFileChunkFrames = 16384; // 32 KB per file-I/O chunk
 // Streaming: per-voice chunk buffers, 8192 stereo frames (~170 ms) each.
 static constexpr size_t kKidStreamChunkFrames = 8192;
@@ -674,53 +675,49 @@ public:
                                          / (kKidDecayMaxSec - kKidDecayMinSec),
                                      0.f, 1.f));
     }
-    // Loop trim: fractions of the loop length, quantised to whole beats.
-    // Refuses a window shorter than 1 beat.
-    void SetLoopTrimStart(float frac)
-    {
-        const int total = LoopTotalBeats();
-        if(total < 1) return;
-        int sb = (int)lroundf(daisysp::fclamp(frac, 0.f, 1.f) * (float)total);
-        if(sb < 0) sb = 0;
-        if(sb > loop_end_beat_ - 1) sb = loop_end_beat_ - 1;
-        loop_start_beat_ = sb;
-        SyncLoopWindow();
-    }
-    void SetLoopTrimEnd(float frac)
-    {
-        const int total = LoopTotalBeats();
-        if(total < 1) return;
-        int eb = (int)lroundf((1.f - daisysp::fclamp(frac, 0.f, 1.f)) * (float)total);
-        if(eb > total) eb = total;
-        if(eb < loop_start_beat_ + 1) eb = loop_start_beat_ + 1;
-        loop_end_beat_ = eb;
-        SyncLoopWindow();
-    }
+    // The loop window as fractions of the loop: start point, and the
+    // fraction cut from the end (same convention as the sample trims).
     inline float GetLoopTrimStartFrac() const
     {
-        const int total = LoopTotalBeats();
-        return total > 0 ? (float)loop_start_beat_ / (float)total : 0.f;
+        const size_t len = loop_.Length();
+        return len > 0 ? (float)loop_start_frame_ / (float)len : 0.f;
     }
     inline float GetLoopTrimEndFrac() const
     {
-        const int total = LoopTotalBeats();
-        return total > 0 ? 1.f - (float)loop_end_beat_ / (float)total : 0.f;
+        const size_t len = loop_.Length();
+        return len > 0 ? 1.f - (float)loop_end_frame_ / (float)len : 0.f;
     }
-    inline int GetLoopStartBeat() const { return loop_start_beat_; }
-    inline int GetLoopEndBeat() const { return loop_end_beat_; }
-    // Set the loop window directly in beats (knobs 2/3 step one beat per
-    // detent). Clamped to the loop, at least 1 beat long.
-    void SetLoopTrimBeats(int start_beat, int end_beat)
+    // Loop trim, fine (Steve Dec 3: "same fix for the tape loop" — the
+    // loop trims like a sample now, not in whole-beat jumps). start and
+    // end are POINTS in the loop (0..1). The window never collapses: it
+    // stays at least kKidMinTrimWindow of the loop and at least
+    // kKidMinLoopWindowFrames long; the moving point stops at the other
+    // (move_end says which one is moving). The playhead follows live: if
+    // the window moves off it, playback carries on from the new start.
+    void SetLoopWindow(float start, float end, bool move_end)
     {
-        const int total = LoopTotalBeats();
-        if(total < 1) return;
-        if(end_beat > total) end_beat = total;
-        if(end_beat < 1) end_beat = 1;
-        if(start_beat < 0) start_beat = 0;
-        if(start_beat > end_beat - 1) start_beat = end_beat - 1;
-        loop_start_beat_ = start_beat;
-        loop_end_beat_ = end_beat;
-        SyncLoopWindow();
+        const size_t len = loop_.Length();
+        if(len == 0) return;
+        size_t min_win = (size_t)(kKidMinTrimWindow * (float)len);
+        if(min_win < kKidMinLoopWindowFrames) min_win = kKidMinLoopWindowFrames;
+        if(min_win > len) min_win = len;
+        size_t sf = (size_t)(daisysp::fclamp(start, 0.f, 1.f) * (float)len);
+        size_t ef = (size_t)(daisysp::fclamp(end, 0.f, 1.f) * (float)len);
+        if(ef > len) ef = len;
+        if(move_end)
+        {
+            if(sf > len - min_win) sf = len - min_win;
+            if(ef < sf + min_win) ef = sf + min_win;
+        }
+        else
+        {
+            if(ef < min_win) ef = min_win;
+            if(sf + min_win > ef) sf = ef - min_win;
+        }
+        loop_start_frame_ = sf;
+        loop_end_frame_ = ef;
+        if(loop_pos_ < (float)loop_start_frame_ || loop_pos_ >= (float)loop_end_frame_)
+            loop_pos_ = (float)loop_start_frame_;
     }
     inline int LoopTotalBeats() const
     {
@@ -1239,7 +1236,7 @@ public:
         loop_scrub_ = 0.f;
         loop_scrub_turns_ = 0.f;
         loop_tempo_bpm_ = tempo_bpm_; // the loop keeps the tempo it closed at
-        // Trim window = the whole loop; trims shrink it later, in beats.
+        // Trim window = the whole loop; trims shrink it later (fine, like a sample).
         loop_start_frame_ = 0;
         loop_end_frame_ = loop_.Length();
         const size_t bf = BeatFrames(loop_tempo_bpm_);
@@ -1393,18 +1390,6 @@ public:
         // default) — both the loop's stored mode and the pending setting.
         loop_fx_pre_ = false; fx_pre_next_ = false;
     }
-    // Recompute the window frames from the beat trims (after a trim change).
-    void SyncLoopWindow()
-    {
-        const size_t bf = BeatFrames(loop_tempo_bpm_);
-        loop_start_frame_ = (size_t)loop_start_beat_ * bf;
-        loop_end_frame_ = (size_t)loop_end_beat_ * bf;
-        if(loop_end_frame_ > loop_.Length()) loop_end_frame_ = loop_.Length();
-        if(loop_start_frame_ > loop_end_frame_) loop_start_frame_ = loop_end_frame_;
-        if(loop_pos_ < (float)loop_start_frame_ || loop_pos_ >= (float)loop_end_frame_)
-            loop_pos_ = (float)loop_start_frame_;
-    }
-
     // ---- streaming (loop-sourced slots) ---------------------------------------
     // Claim a channel for a loop-sourced slot (main loop only: opens the
     // file). Returns the channel index, or -1 if none is free / open fails.

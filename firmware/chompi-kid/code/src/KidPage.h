@@ -33,7 +33,7 @@
  *    - Knob 1: speed/pitch normally; TEMPO while recording a loop
  *      (60-140 BPM, default 100). No push. The pitch guide lives on the
  *      piano keys (amber between notes, green on the note).
- *    - Knobs 2/3: trim — the loop (whole beats) when one is playing, the
+ *    - Knobs 2/3: trim — the loop (fine, like a sample) when one is playing, the
  *      waiting temp (both modes), or the selected slot (chromatic only).
  *      Push either knob to switch the pair to the envelope page: knob 2
  *      = attack (fade-in, 0..1 s), knob 3 = decay (fade-out, 5 ms..2 s),
@@ -610,25 +610,11 @@ namespace chompi
                         enc_values_[encoderID] + (float)turns * .01f, 0.f, 1.f);
                     ApplyKnob((int)encoderID);
                 }
-                else if(target == TrimTarget::LOOP)
-                {
-                    // Loop: one click = one beat (the loop window is
-                    // whole beats). Stepping a 0..1 position used to
-                    // take several clicks per beat, and past the 1-beat
-                    // minimum the position ran on with nothing changing.
-                    const int units = (int)turns / 3;
-                    const int beats = (units != 0) ? units
-                                                   : ((turns > 0) ? 1 : -1);
-                    int sb = engine_->GetLoopStartBeat();
-                    int eb = engine_->GetLoopEndBeat();
-                    if(encoderID == 1) sb += beats; else eb += beats;
-                    engine_->SetLoopTrimBeats(sb, eb);
-                    enc_values_[1] = engine_->GetLoopTrimStartFrac();
-                    enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
-                }
                 else
                 {
-                    // Temp / slot: fine steps, start < end always.
+                    // Temp / slot / loop: fine steps, start < end always.
+                    // (The loop used to move in whole beats; Steve Dec 3:
+                    // "same fix for the tape loop".)
                     const float step = (float)turns * kTrimStep;
                     if(encoderID == 1)
                         enc_values_[1] = daisysp::fclamp(
@@ -842,7 +828,7 @@ namespace chompi
                         // NONE: the knobs do nothing.
                         break;
                     }
-                    // Trim knobs: loop (whole beats) > temp > selected slot.
+                    // Trim knobs: loop > temp > selected slot.
                     // Knob positions are the start and END POINTS (0..1);
                     // the engine stores the end as the fraction cut from
                     // the end, hence 1 - end.
@@ -850,10 +836,13 @@ namespace chompi
                     const TrimTarget target = GetTrimTarget(&slot);
                     if(target == TrimTarget::LOOP)
                     {
-                        if(k == 1)
-                            engine_->SetLoopTrimStart(enc_values_[1]);
-                        else
-                            engine_->SetLoopTrimEnd(1.f - enc_values_[2]);
+                        // Fine, like a sample. The engine may hold the
+                        // window a bit longer (50 ms minimum), so read the
+                        // points back: the knob never runs past them.
+                        engine_->SetLoopWindow(enc_values_[1], enc_values_[2],
+                                               k == 2);
+                        enc_values_[1] = engine_->GetLoopTrimStartFrac();
+                        enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
                     }
                     else if(target == TrimTarget::TEMP)
                     {
@@ -972,17 +961,11 @@ namespace chompi
                             break;
                         if(target == TrimTarget::LOOP)
                         {
-                            // Start back to beat 0 / end back to the
-                            // loop's full length (the other edge stays).
-                            if(k == 1)
-                                engine_->SetLoopTrimBeats(
-                                    0, engine_->GetLoopEndBeat());
-                            else
-                                engine_->SetLoopTrimBeats(
-                                    engine_->GetLoopStartBeat(),
-                                    engine_->LoopTotalBeats());
-                            enc_values_[1] = engine_->GetLoopTrimStartFrac();
-                            enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
+                            // Start back to the loop's start / end back to
+                            // its full length (the other point stays).
+                            if(k == 1) enc_values_[1] = 0.f;
+                            else enc_values_[2] = 1.f;
+                            ApplyKnob(k);
                             RecallTimingDisplay();
                             break;
                         }

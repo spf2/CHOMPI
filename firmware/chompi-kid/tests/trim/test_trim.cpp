@@ -49,6 +49,18 @@ int main(){
   float ph2 = eng.GetDisplayPlayhead(KidEngine::DisplayTarget::TEMP,-1);
   printf("  playhead right after a second key: %.3f\n", ph2);
   Check(ph2 >= 0.f && ph2 < 0.05f, "playhead follows the newest voice");
+  // 5. loop trim is fine (not whole beats) and never crosses
+  Run(4000);
+  eng.StartLoopRecord(); eng.QueueNoteOn(3,60); Run(4000); eng.RequestLoopClose(); Run(4000);
+  eng.QueueNoteOff(3); Run(10);
+  Check(eng.IsLoopPlaying(), "loop recorded and playing");
+  eng.SetLoopWindow(0.013f, 1.f, false);
+  printf("  loop start asked 0.013 -> %.4f\n", eng.GetLoopTrimStartFrac());
+  Check(fabsf(eng.GetLoopTrimStartFrac()-0.013f) < 0.001f, "loop start moves in fine steps");
+  eng.SetLoopWindow(0.013f, 0.005f, true);
+  float ls=eng.GetLoopTrimStartFrac(), le=1.f-eng.GetLoopTrimEndFrac();
+  printf("  loop end pushed below start -> start %.4f end %.4f\n", ls, le);
+  Check(le > ls && eng.GetLoopWindowFrames() >= kKidMinLoopWindowFrames, "loop end stops at the start (no crossing)");
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;
 }
