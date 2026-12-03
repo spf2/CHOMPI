@@ -150,6 +150,23 @@ int main(){
     printf("  a note through the open filter page %.4f, with no FX %.4f\n", fpk, dpk);
     Check(fabsf(fpk-dpk)<.02f*dpk+1e-4f, "FX: the filter page at its start sounds the same as no FX");
   }
+  // Held keys loop (Dec 3, Steve: "Yes, loop when held"); a tap plays once
+  {
+    Boot(); Run(20);
+    in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
+    eng->PollAutoTrim(); Run(10);
+    auto peak_over=[&](int blocks){ float pk=0; for(int b=0;b<blocks;b++){ Run(1); for(size_t i=0;i<BS;i++) pk=fmaxf(pk,fabsf(outb[0][i])); } return pk; };
+    eng->QueueNoteOn(30,60); Run(40); eng->QueueNoteOff(30);
+    Run(3600); const float tap_after=peak_over(400);
+    eng->QueueNoteOn(31,60); float jump=0, prev=0; for(int b=0;b<5600;b++){ Run(1); for(size_t i=0;i<BS;i++){ jump=fmaxf(jump,fabsf(outb[0][i]-prev)); prev=outb[0][i]; } } const float held_late=peak_over(400);
+    eng->QueueNoteOff(31); Run(3600); const float released=peak_over(400);
+    printf("  tap, 2 s later %.5f; held 3 s (sound is 1.5 s) %.4f; let go, 2 s later %.5f\n", tap_after, held_late, released);
+    Check(tap_after<1e-3f, "held keys: a quick tap still plays the sound once and stops");
+    Check(held_late>.02f, "held keys: holding past the end keeps it looping");
+    Check(released<1e-3f, "held keys: letting go fades the loop out");
+    printf("  held loop: biggest step between samples %.5f\n", jump);
+    Check(jump<.01f, "held keys: no click where the loop goes round");
+  }
   // kid_log.txt: every boot and every save attempt is written down
   {
     MainLoopPass(); Run(4); MainLoopPass();

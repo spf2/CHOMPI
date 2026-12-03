@@ -114,6 +114,7 @@ static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
                                                    // play; the limiter still
                                                    // bounds the summed mix.
 static constexpr size_t kKidDelayFrames   = 48000; // 1 s stereo delay line
+static constexpr float  kKidLoopSeamSec   = .003f; // held-key loop seam fade
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
 static constexpr float kKidDelayMinSec = 0.1f;
@@ -273,6 +274,8 @@ struct KidVoice
     bool is_temp = false;
     bool sine = false;
     bool oneshot = false; // mic slot: play once through, then stop
+    bool held = false;    // one-shot whose key is still down: loops (Dec 3)
+    bool wrapped = false; // a held one-shot has looped at least once
     bool looping = false; // loop-sourced slot: loops; re-press stops it
     double pos = 0.0;       // read position, stereo frames. Double: at
                             // very slow speeds a float position past a
@@ -2483,7 +2486,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-3";
+    static constexpr const char* kKidFwTag = "meta-log-4";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3434,7 +3437,7 @@ private:
         {
             if(voice.pos >= end)
             {
-                if(voice.oneshot)
+                if(voice.oneshot && !voice.held)
                 {
                     voice.pos = end;
                     voice.env_target = 0.f;
@@ -3443,6 +3446,7 @@ private:
                     return;
                 }
                 voice.pos = start + (voice.pos - end);
+                voice.wrapped = true;
             }
             if(voice.pos < start)
                 voice.pos = start;
@@ -3451,7 +3455,7 @@ private:
         {
             if(voice.pos <= start)
             {
-                if(voice.oneshot)
+                if(voice.oneshot && !voice.held)
                 {
                     voice.pos = start;
                     voice.env_target = 0.f;
@@ -3460,6 +3464,7 @@ private:
                     return;
                 }
                 voice.pos = end - (start - voice.pos);
+                voice.wrapped = true;
             }
             if(voice.pos > end)
                 voice.pos = end;
@@ -3471,7 +3476,7 @@ private:
         // voices (so the loop seam interpolates across the boundary);
         // clamp for one-shots.
         size_t inext;
-        if(voice.oneshot)
+        if(voice.oneshot && !voice.held)
         {
             inext = (ipos + 1 < (size_t)end) ? ipos + 1 : ipos;
         }
@@ -3502,7 +3507,25 @@ private:
         // One-shot tail: fade to zero over the last tail_frames before the
         // trim end (the slot's decay, knob 3), so the sound ends smoothly
         // instead of being cut mid-waveform at the trim point.
-        if(voice.oneshot && voice.tail_frames > 0.f)
+        if(voice.oneshot && voice.held)
+        {
+            // Looping while held: a short (~3 ms) fade at each end of the
+            // window, so the loop seam doesn't click.
+            const float seam = kKidLoopSeamSec * sr_ * fabsf(voice.speed);
+            const float to_end = (float)((voice.speed >= 0.f)
+                ? ((double)end - voice.pos) : (voice.pos - (double)start));
+            const float from_start = (float)((voice.speed >= 0.f)
+                ? (voice.pos - (double)start) : ((double)end - voice.pos));
+            float g = 1.f;
+            if(seam > 0.f && to_end < seam)
+                g = to_end / seam;
+            if(seam > 0.f && voice.wrapped && from_start < seam)
+                g = fminf(g, from_start / seam);
+            g = daisysp::fclamp(g, 0.f, 1.f);
+            *l *= g;
+            *r *= g;
+        }
+        else if(voice.oneshot && voice.tail_frames > 0.f)
         {
             const float remaining = (float)((voice.speed >= 0.f)
                 ? ((double)end - voice.pos) : (voice.pos - (double)start));
@@ -3515,8 +3538,9 @@ private:
             }
         }
         voice.pos += voice.speed;
-        // One-shot: reached the end while advancing -> release.
-        if(voice.oneshot)
+        // One-shot: reached the end while advancing -> release (unless
+        // held: it wraps on the next frame).
+        if(voice.oneshot && !voice.held)
         {
             if((voice.speed >= 0.f && voice.pos >= end)
                || (voice.speed < 0.f && voice.pos <= start))
@@ -3549,6 +3573,7 @@ private:
             if(voices_[i].active && voices_[i].key == key)
             {
                 voices_[i].key = -1;
+                voices_[i].held = false;
                 voices_[i].env_target = 0.f;
                 voices_[i].fast_release = true;
             }
@@ -3658,6 +3683,12 @@ private:
         // cuts it, and it stops at its trim end, not by wrapping).
         if(use_temp)
             voice.oneshot = true;
+        // Held keys loop (Dec 3, Steve: "Yes, loop when held", like TAPE):
+        // a one-shot recording loops between its trims while the key is
+        // down; a quick tap still plays it through once. The empty-key
+        // tone is a decaying pluck, so it isn't looped.
+        voice.held = voice.oneshot && src != &default_tone_;
+        voice.wrapped = false;
         // The real-time sine is retired — empty slots now play the
         // pre-rendered default tone (above). A loop slot whose stream
         // failed to open stays silent (it has a recording; a tone
@@ -3738,6 +3769,20 @@ private:
             // release. (Loop toggle is in StartVoice, not here.)
             if(v.active && v.key == key && !v.oneshot && !v.looping)
                 v.env_target = 0.f;
+            // A held one-shot: let go before its end, it plays through as
+            // before; let go after it has looped, it fades out with the
+            // sound's decay (knob 3), like TAPE.
+            if(v.active && v.key == key && v.oneshot && v.held)
+            {
+                v.held = false;
+                // Let go inside the first pass's end fade: the tail gain
+                // would jump in; fade from here with the decay instead.
+                const float remaining = (float)((v.speed >= 0.f)
+                    ? ((double)v.end_frame - v.pos)
+                    : (v.pos - (double)v.start_frame));
+                if(v.wrapped || remaining < v.tail_frames)
+                    v.env_target = 0.f;
+            }
         }
     }
 
