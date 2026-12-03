@@ -613,8 +613,7 @@ namespace chompi
                 }
                 else
                 {
-                    enc_values_[0] = daisysp::fclamp(
-                        enc_values_[0] + (float)turns * .01f, 0.f, 1.f);
+                    enc_values_[0] = StepSpeedKnob(enc_values_[0], turns);
                     ApplyKnob(0);
                     // Turning the speed knob shows the pitch guide on the
                     // keys (1 s hold after the last turn, then 0.4 s fade).
@@ -761,13 +760,32 @@ namespace chompi
                 ApplyKnob(5);
                 return true;
             }
-            enc_values_[encoderID] = daisysp::fclamp(
-                enc_values_[encoderID] + (float)turns * .01f, 0.f, 1.f);
+            if(encoderID == 4)
+                enc_values_[4] = StepSpeedKnob(enc_values_[4], turns);
+            else
+                enc_values_[encoderID] = daisysp::fclamp(
+                    enc_values_[encoderID] + (float)turns * .01f, 0.f, 1.f);
             ApplyKnob((int)encoderID);
             return true;
         }
 
     private:
+        // Speed knobs (1 and 5): .01 per click, but a third of that in the
+        // slow zone (0.01x .. 0.5x, either direction), so the slowest
+        // speeds get many small steps instead of a few big jumps (Steve
+        // Dec 3: "the knob gets quantized" at very low speeds). With the
+        // log curve that's under 2 semitones a click, and the engine
+        // glides between them.
+        static float StepSpeedKnob(float v, int16_t turns)
+        {
+            const int dir = turns > 0 ? 1 : -1;
+            for(int i = 0; i < (turns > 0 ? turns : -turns); i++)
+            {
+                const float step = KidEngine::SpeedKnobStep(v, dir);
+                v = daisysp::fclamp(v + dir * step, 0.f, 1.f);
+            }
+            return v;
+        }
         // One quantized pitch step on knob 1 (speed, knob 0) or knob 5
         // (loop speed, knob 1): hold-and-rotate. Accumulates turns;
         // every 4 turns multiplies the current ratio by a 5th (x1.4983

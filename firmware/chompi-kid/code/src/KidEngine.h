@@ -274,7 +274,10 @@ struct KidVoice
     bool sine = false;
     bool oneshot = false; // mic slot: play once through, then stop
     bool looping = false; // loop-sourced slot: loops; re-press stops it
-    float pos = 0.f;        // read position, stereo frames (float for varispeed)
+    double pos = 0.0;       // read position, stereo frames. Double: at
+                            // very slow speeds a float position past a
+                            // few seconds rounds the step (0.01 frame)
+                            // away and the sound stalls or stair-steps.
     float speed = 1.f;      // signed playback speed; negative = reverse
     float ratio = 1.f;      // key transposition; speed = knob speed x ratio
     float start_frame = 0.f, end_frame = 0.f;
@@ -366,12 +369,12 @@ public:
         lim_r_.Init();
 
         // defaults (knobs at boot)
-        speed_ = 1.f; reverse_ = false;
+        speed_ = 1.f; reverse_ = false; speed_glide_ = 1.f;
         fx_page_ = 0;
         fx_amount_[0] = fx_amount_[1] = fx_amount_[2] = fx_amount_[3] = 0.f;
         fx_amount_cur_ = 0.f;
         fx_bypassed_ = false;
-        loop_speed_ = 1.f; loop_reverse_ = false;
+        loop_speed_ = 1.f; loop_reverse_ = false; loop_speed_glide_ = 1.f;
         master_vol_ = .7f; master_vol_target_ = .7f;
         loop_vol_ = .8f; loop_vol_target_ = .8f;
         loop_decay_ = 0.f; loop_decay_gain_ = 1.f;
@@ -481,6 +484,35 @@ public:
     static constexpr float kSpeedRevEdge = .22f;
     static constexpr float kSpeedHalfEdge = .35f;
     static constexpr float kSpeedMin = .01f;
+    // The slow end (0.01x .. 0.5x), t = 0 at the slowest. Logarithmic,
+    // so every knob click is the same pitch step (Steve Dec 3: "the knob
+    // gets quantized" at very low speeds — the old linear map jumped
+    // 0.01x -> 0.05x -> 0.09x, over two octaves on the first click).
+    static float SlowSpeed(float t)
+    {
+        return kSpeedMin * powf(.5f / kSpeedMin, daisysp::fclamp(t, 0.f, 1.f));
+    }
+    static float SlowSpeedToT(float ratio)
+    {
+        const float r = daisysp::fclamp(ratio, kSpeedMin, .5f);
+        return logf(r / kSpeedMin) / logf(.5f / kSpeedMin);
+    }
+    // Knob step per click for the speed knobs: .01, but finer in the slow
+    // zone (0.01x .. 0.5x, either direction) so a click there is under
+    // 2 semitones. The zone is judged both where the knob is and where a
+    // coarse step would land, so the click into the zone is fine too.
+    static bool InSlowZone(float v)
+    {
+        return v < kSpeedHalfEdge && v > kSpeedRevEdge * (1.f - .35f);
+    }
+    static float SpeedKnobStep(float v, int dir)
+    {
+        const float probe = v + (float)dir * .01f;
+        if(!InSlowZone(v) && !InSlowZone(probe))
+            return .01f;
+        // Reverse's slow zone is narrower on the knob, so finer steps.
+        return (v < kSpeedRevEdge || probe < kSpeedRevEdge) ? .002f : .0033f;
+    }
     static float KnobToSpeed(float v, bool* reverse)
     {
         v = daisysp::fclamp(v, 0.f, 1.f);
@@ -489,15 +521,14 @@ public:
             *reverse = true;
             const float u = (kSpeedRevEdge - v) / kSpeedRevEdge; // 0 at edge, 1 at end
             if(u < .35f)
-                return kSpeedMin + u / .35f * (.5f - kSpeedMin);
+                return SlowSpeed(u / .35f);
             if(u < .65f)
                 return powf(2.f, (u - .65f) / .3f);       // .5x .. 1x
             return powf(2.f, (u - .65f) / .35f);          // 1x .. 2x
         }
         *reverse = false;
         if(v < kSpeedHalfEdge)
-            return kSpeedMin + (v - kSpeedRevEdge) / (kSpeedHalfEdge - kSpeedRevEdge)
-                                   * (.5f - kSpeedMin);
+            return SlowSpeed((v - kSpeedRevEdge) / (kSpeedHalfEdge - kSpeedRevEdge));
         if(v < .5f)
             return powf(2.f, (v - .5f) / (.5f - kSpeedHalfEdge));
         return powf(2.f, (v - .5f) * 2.f);
@@ -510,9 +541,7 @@ public:
             return daisysp::fclamp(.5f + log2f(ratio) * .5f, .5f, 1.f);
         if(ratio >= .5f)
             return .5f + log2f(ratio) * (.5f - kSpeedHalfEdge);
-        const float r = daisysp::fclamp(ratio, kSpeedMin, .5f);
-        return kSpeedRevEdge + (r - kSpeedMin) / (.5f - kSpeedMin)
-                                   * (kSpeedHalfEdge - kSpeedRevEdge);
+        return kSpeedRevEdge + SlowSpeedToT(ratio) * (kSpeedHalfEdge - kSpeedRevEdge);
     }
 
     void SetSpeedKnob(float v)
@@ -950,7 +979,15 @@ public:
         // so turning the knob — forward or reverse — only changed the
         // next note). Crossing into reverse turns a sounding note around.
         {
-            const float knob_speed = reverse_ ? -speed_ : speed_;
+            // Glide (~40 ms) toward the knob, so each click is a smooth
+            // slide instead of a step (Steve Dec 3: the knob sounded
+            // quantized at the slow end). Same for the loop speed.
+            const float coef = GlideCoef();
+            const float knob_target = reverse_ ? -speed_ : speed_;
+            speed_glide_ += coef * (knob_target - speed_glide_);
+            const float loop_target = loop_reverse_ ? -loop_speed_ : loop_speed_;
+            loop_speed_glide_ += coef * (loop_target - loop_speed_glide_);
+            const float knob_speed = speed_glide_;
             for(size_t i = 0; i < kKidMaxPoly; i++)
             {
                 KidVoice& v = voices_[i];
@@ -1367,8 +1404,8 @@ public:
     inline float GetLoopPosition() const
     {
         if(loop_end_frame_ <= loop_start_frame_) return 0.f;
-        float p = (loop_pos_ - (float)loop_start_frame_)
-                / (float)(loop_end_frame_ - loop_start_frame_);
+        float p = (float)((loop_pos_ - (double)loop_start_frame_)
+                / (double)(loop_end_frame_ - loop_start_frame_));
         return daisysp::fclamp(p, 0.f, 1.f);
     }
 
@@ -2582,6 +2619,7 @@ public:
         // Working mix buffers (block size is 24; 64 is a safe margin).
         float mix_l[64], mix_r[64];
         float loop_l[64], loop_r[64];
+        last_block_ = size;
         if(size > 64) size = 64;
 
         for(size_t i = 0; i < size; i++)
@@ -2722,7 +2760,7 @@ public:
                 loop_pause_pending_ = false;
                 loop_state_ = KidLoopState::PAUSED;
             }
-            const float spd = (loop_reverse_ ? -loop_speed_ : loop_speed_) * loop_speed_eff_;
+            const float spd = loop_speed_glide_ * loop_speed_eff_;
             const bool overdub = (loop_state_ == KidLoopState::OVERDUBBING);
             for(size_t i = 0; i < size; i++)
             {
@@ -2733,7 +2771,7 @@ public:
                     // Write back at the position just read (loop_pos_ was
                     // already advanced by ReadLoopSample, so step back one).
                     const size_t len = loop_.Length();
-                    float wpos = loop_pos_ - spd;
+                    double wpos = loop_pos_ - spd;
                     while(wpos >= (float)loop_end_frame_) wpos -= (float)(loop_end_frame_ - loop_start_frame_);
                     while(wpos < (float)loop_start_frame_) wpos += (float)(loop_end_frame_ - loop_start_frame_);
                     const size_t p = (size_t)wpos;
@@ -3044,7 +3082,7 @@ private:
                 voice.pos = end;
         }
 
-        const float fpos = daisysp::fclamp(voice.pos, 0.f, 1e9f);
+        const double fpos = voice.pos < 0.0 ? 0.0 : voice.pos;
         const size_t ipos = (size_t)fpos;
         // Interpolation partner: wrap to the window start for looping
         // voices (so the loop seam interpolates across the boundary);
@@ -3058,7 +3096,7 @@ private:
         {
             inext = (ipos + 1 < (size_t)end) ? ipos + 1 : (size_t)start;
         }
-        const float frac = fpos - (float)ipos;
+        const float frac = (float)(fpos - (double)ipos);
         if(streamed)
         {
             int16_t al = 0, ar = 0, bl = 0, br = 0;
@@ -3083,8 +3121,8 @@ private:
         // instead of being cut mid-waveform at the trim point.
         if(voice.oneshot && voice.tail_frames > 0.f)
         {
-            const float remaining = (voice.speed >= 0.f)
-                ? (end - voice.pos) : (voice.pos - start);
+            const float remaining = (float)((voice.speed >= 0.f)
+                ? ((double)end - voice.pos) : (voice.pos - (double)start));
             if(remaining < voice.tail_frames)
             {
                 const float g = daisysp::fclamp(
@@ -3174,7 +3212,7 @@ private:
             MarkStreamClosing(voice.stream_ch);
 
         const float ratio = powf(2.f, (float)(midi_note - 60) / 12.f);
-        const float knob_speed = reverse_ ? -speed_ : speed_; // signed knob speed
+        const float knob_speed = speed_glide_; // signed knob speed (glided)
 
         voice.key = key;
         voice.seq = ++voice_seq_;
@@ -3352,10 +3390,11 @@ private:
             }
             if(loop_pos_ >= end) loop_pos_ = end - 1.f;
         }
-        const float fpos = daisysp::fclamp(loop_pos_, 0.f, (float)(len - 1));
+        const double fpos = loop_pos_ < 0.0 ? 0.0
+                          : (loop_pos_ > (double)(len - 1) ? (double)(len - 1) : loop_pos_);
         const size_t ipos = (size_t)fpos;
         const size_t inext = (ipos + 1 < len) ? ipos + 1 : (size_t)start;
-        const float frac = fpos - (float)ipos;
+        const float frac = (float)(fpos - (double)ipos);
         *l = ((float)loop_.mem[ipos * 2] * (1.f - frac)
             + (float)loop_.mem[inext * 2] * frac) * (1.f / 32768.f);
         *r = ((float)loop_.mem[ipos * 2 + 1] * (1.f - frac)
@@ -3703,6 +3742,15 @@ private:
 
     // Knob / param state (main loop writes, ISR reads)
     float speed_ = 1.f; bool reverse_ = false;
+    // Signed speeds the voices / loop actually use: glide toward the
+    // knob (see Prepare). last_block_ = the audio block size, for the
+    // glide time.
+    float speed_glide_ = 1.f, loop_speed_glide_ = 1.f;
+    size_t last_block_ = 24;
+    float GlideCoef() const
+    {
+        return 1.f - expf(-(float)last_block_ / (.04f * sr_));
+    }
     float tempo_bpm_ = kKidTempoDefBpm;
     float loop_tempo_bpm_ = kKidTempoDefBpm;
     int   fx_page_ = 0;
@@ -3767,7 +3815,7 @@ private:
 
     // Looper (ISR reads/writes loop_ + loop_pos_; main loop sets state)
     KidLoopState loop_state_ = KidLoopState::EMPTY;
-    float loop_pos_ = 0.f;
+    double loop_pos_ = 0.0; // double: see KidVoice::pos
     size_t loop_start_frame_ = 0, loop_end_frame_ = 0;
     int loop_start_beat_ = 0, loop_end_beat_ = 0;
     size_t snap_win_start_ = 0, snap_win_end_ = 0;

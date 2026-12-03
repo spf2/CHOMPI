@@ -13,12 +13,14 @@ static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
+static std::vector<float> cap;
 static float (*amp_fn)(size_t)=nullptr; static size_t amp_t=0;
 static void Run(size_t blocks){
   for(size_t b=0;b<blocks;b++){
     for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; float a = amp_fn ? amp_fn(amp_t++) : in_amp; float s=a*sinf(sinph); for(int c=0;c<4;c++) inb[c][i]=s; }
     const float* in[4]={inb[0],inb[1],inb[2],inb[3]}; float* out[4]={outb[0],outb[1],outb[2],outb[3]};
     eng.Prepare(); eng.Process(in,out,BS);
+    for(size_t i=0;i<BS;i++) cap.push_back(outb[0][i]);
   }
 }
 static int fails=0;
@@ -117,6 +119,31 @@ int main(){
     eng.SelectSlot(7); Run(10);
     eng.BeginStore(5); while(!eng.PollStore()){} Run(10);
     Check(!eng.SlotHasRecording(5), "with an empty slot selected, the hold still clears");
+  }
+  // 10. the slow end of the speed knob (Dec 3: "the knob gets quantized")
+  {
+    // (a) knob clicks as the page makes them: no big pitch jumps per click
+    float v=.5f, worst=0; bool r0=false; float sp0=KidEngine::KnobToSpeed(v,&r0);
+    while(v>0.f){
+      v=fmaxf(0.f, v-KidEngine::SpeedKnobStep(v,-1));
+      bool r=false; const float sp=KidEngine::KnobToSpeed(v,&r);
+      if(r==r0 && sp0<.5f+1e-4f && sp<.5f+1e-4f) worst=fmaxf(worst, fabsf(12.f*log2f(sp/sp0)));
+      sp0=sp; r0=r;
+    }
+    printf("  slow zone: largest jump per click %.2f semitones\n", worst);
+    Check(worst < 2.5f, "slow speeds move in small steps (under 2.5 semitones a click)");
+    // (b) at 0.01x, deep into a long recording, playback still moves
+    eng.ClearLoop(); Run(100);
+    in_amp=0.3f; eng.StartTempRecord(KidRecordSource::MIC); Run(13800); eng.StopTempRecord(); in_amp=0; // ~6.9 s
+    eng.PollAutoTrim(); Run(10);
+    eng.SetTempTrim(0.9f, 0.f);
+    eng.SetSpeedKnob(KidEngine::kSpeedRevEdge + 1e-4f); Run(400); // glide settles
+    eng.QueueNoteOn(1,60); Run(200);
+    cap.clear(); Run(2000); // 1 s
+    float lo=1, hi=-1; for(float x: cap){ lo=fminf(lo,x); hi=fmaxf(hi,x); }
+    printf("  0.01x at 6.2 s into the recording: output range %.4f .. %.4f\n", lo, hi);
+    Check(hi-lo > .02f, "very slow playback keeps moving deep into a long sample");
+    eng.QueueNoteOff(1); Run(2000); eng.SetSpeedKnob(.5f); Run(400);
   }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;
