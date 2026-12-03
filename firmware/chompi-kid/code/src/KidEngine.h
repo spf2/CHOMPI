@@ -115,6 +115,11 @@ static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
                                                    // bounds the summed mix.
 static constexpr size_t kKidDelayFrames   = 48000; // 1 s stereo delay line
 static constexpr float  kKidLoopSeamSec   = .003f; // held-key loop seam fade
+// Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held key
+// plays the attack once, then loops a slice of the ringing tail.
+static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
+static constexpr float  kKidSusLoopSec    = .10f;  // pitched loop ~100 ms
+static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
 static constexpr float kKidDelayMinSec = 0.1f;
@@ -276,6 +281,10 @@ struct KidVoice
     bool oneshot = false; // mic slot: play once through, then stop
     bool held = false;    // one-shot whose key is still down: loops (Dec 3)
     bool wrapped = false; // a held one-shot has looped at least once
+    bool sus = false;     // held: loop the tail slice below (smart sustain)
+    float sus_ls = 0.f, sus_le = 0.f, sus_xf = 0.f, sus_lnk = 0.f;
+    float sus_gain = 1.f; // the held tail's slow fade
+    bool sus_keep = false; // let go mid-loop: keep looping while it fades
     bool looping = false; // loop-sourced slot: loops; re-press stops it
     double pos = 0.0;       // read position, stereo frames. Double: at
                             // very slow speeds a float position past a
@@ -293,6 +302,21 @@ struct KidVoice
     float tail_frames = 0.f; // one-shot end fade length, source frames
     uint32_t seq = 0;       // start order (newest voice = highest), for
                             // the timing display's playhead
+};
+
+// A held key's sustain loop for one sound (a slot or the temp), worked
+// out in the main loop for the sound's current trims and pitch. The key
+// fields say which version of the sound it was computed for.
+struct KidSustain
+{
+    uint32_t gen = 0, len = 0;
+    int32_t  s = -1, e = -1;  // trim window, frames
+    float    f0 = 0.f;        // detected pitch it used (0 = none)
+    bool     ok = false;      // false: plain loop of the window
+    bool     pitched = false;
+    float    ls = 0.f, le = 0.f; // loop start / end, source frames
+    float    xf = 0.f;           // crossfade before le, source frames
+    float    lnk = 0.f;          // ln(gain) per source frame while held (<= 0)
 };
 
 struct KidKeyRequest
@@ -1262,6 +1286,225 @@ public:
             RequestSaveSlotMeta("pitch");
         }
     }
+
+    // ---- smart sustain (Dec 3, Steve: "can we be smarter?") ---------------
+    // A held recording plays its attack once, then loops a slice of its
+    // ringing tail: whole pitch periods when the tuner found a pitch, cut
+    // where the waveform matches and crossfaded, so there's no seam. It
+    // fades at the recording's own rate, so a guitar rings out instead of
+    // droning. Without a pitch it loops from the end of the attack to
+    // where the tail has faded, with a 50 ms crossfade. Worked out here,
+    // in the main loop, one sound per pass, whenever a sound, its trims
+    // or its pitch change; the audio ISR only reads the result.
+    void PollSustain()
+    {
+        if(IsLoadingSlots() || store_active_)
+            return;
+        for(size_t n = 0; n <= kKidNumSlots; n++)
+        {
+            const int idx = sus_next_;
+            sus_next_ = (sus_next_ + 1) % (int)(kKidNumSlots + 1);
+            const KidBuffer* b = nullptr;
+            const KidSlotMeta* m = nullptr;
+            if(idx == (int)kKidNumSlots)
+            {
+                if(!temp_waiting_ || recording_ || temp_.Empty())
+                    continue;
+                b = &temp_;
+                m = &temp_meta_;
+            }
+            else
+            {
+                if(slot_meta_[idx].source != KidSlotSource::MIC
+                   || slots_[idx].Empty())
+                    continue;
+                b = &slots_[idx];
+                m = &slot_meta_[idx];
+            }
+            KidSustain key;
+            SustainKey(*b, *m, &key);
+            const KidSustain& cur = sus_cache_[idx][sus_active_[idx]];
+            if(cur.gen == key.gen && cur.len == key.len && cur.s == key.s
+               && cur.e == key.e && cur.f0 == key.f0)
+                continue;
+            const int nxt = 1 - sus_active_[idx];
+            ComputeSustain(*b, key, &sus_cache_[idx][nxt]);
+            sus_active_[idx] = (uint8_t)nxt; // the ISR sees it from now on
+            return; // one sound per main-loop pass
+        }
+    }
+    // Tests: the sustain worked out for a slot (kKidNumSlots = the temp).
+    inline const KidSustain& GetSustain(int idx) const
+    {
+        return sus_cache_[idx][sus_active_[idx]];
+    }
+
+    static void SustainKey(const KidBuffer& b, const KidSlotMeta& m,
+                           KidSustain* k)
+    {
+        k->gen = b.gen;
+        k->len = (uint32_t)b.Length();
+        const float total = (float)k->len;
+        float st = m.start_trim * total;
+        float en = total - m.end_trim * total;
+        if(en <= st)
+        {
+            st = 0.f;
+            en = total;
+        }
+        k->s = (int32_t)st;
+        k->e = (int32_t)en;
+        k->f0 = m.has_pitch ? m.pitch_freq : 0.f;
+    }
+
+    void ComputeSustain(const KidBuffer& b, const KidSustain& key,
+                        KidSustain* out)
+    {
+        *out = key;
+        out->ok = false;
+        out->pitched = false;
+        const int16_t* mem = b.mem;
+        auto x = [mem](int32_t i) -> float {
+            return ((float)mem[i * 2] + (float)mem[i * 2 + 1]) * .5f;
+        };
+        const int32_t s = key.s, e = key.e;
+        const int32_t B = (int32_t)kKidSusBlock;
+        const int32_t nb = (e - s) / B;
+        if(nb < 8 || nb > (int32_t)kKidSusMaxBlocks)
+            return;
+        // Level per block (peak), and the loudest block.
+        int32_t pk = 0;
+        for(int32_t k = 0; k < nb; k++)
+        {
+            float lv = 0.f;
+            const int32_t a = s + k * B;
+            for(int32_t i = a; i < a + B; i++)
+            {
+                const float v = fabsf(x(i));
+                if(v > lv)
+                    lv = v;
+            }
+            sus_lvl_[k] = lv;
+            if(lv > sus_lvl_[pk])
+                pk = k;
+        }
+        const float peak = sus_lvl_[pk];
+        if(peak < 100.f) // silence
+            return;
+        // The attack ends where the level has settled to 70% of the peak:
+        // at least 20 ms after the peak, at most 150 ms.
+        const int32_t bmin = pk + (int32_t)(.02f * sr_ / B + .5f);
+        const int32_t bmax = pk + (int32_t)(.15f * sr_ / B + .5f);
+        int32_t t0b = bmin;
+        while(t0b < bmax && t0b < nb && sus_lvl_[t0b] > .7f * peak)
+            t0b++;
+        if(t0b >= nb - 2)
+            return; // no tail to loop
+        // The usable tail runs until the level falls under 30% of the peak.
+        int32_t t1b = t0b;
+        while(t1b < nb && sus_lvl_[t1b] >= .3f * peak)
+            t1b++;
+        const float T0 = (float)(s + t0b * B);
+        const float T1 = (float)(s + t1b * B);
+        // The recording's own fade over that tail, per source frame.
+        float lnk = 0.f;
+        {
+            const int32_t a0 = t0b, a1 = (t1b - 1 > t0b) ? t1b - 1 : t0b;
+            if(a1 - a0 >= 4)
+            {
+                const float la = .5f * (sus_lvl_[a0] + sus_lvl_[a0 + 1]);
+                const float lz = .5f * (sus_lvl_[a1] + sus_lvl_[a1 - 1]);
+                if(la > 0.f && lz > 0.f)
+                    lnk = logf(lz / la) / (float)((a1 - a0) * B);
+            }
+            const float lnk_min = -kKidSusMaxFadeDbS * 0.11512925f / sr_;
+            if(lnk > 0.f)
+                lnk = 0.f;
+            if(lnk < lnk_min)
+                lnk = lnk_min;
+        }
+        out->lnk = lnk;
+        const float avail = T1 - T0;
+        // Pitched: whole periods, cut where the waveform matches.
+        if(key.f0 >= 40.f && key.f0 <= 4000.f)
+        {
+            const float P = sr_ / key.f0;
+            float want = kKidSusLoopSec * sr_;
+            if(want > avail * .8f)
+                want = avail * .8f;
+            int N = (int)(want / P + .5f);
+            if(N < 1 && P <= avail * .9f)
+                N = 1;
+            if(N >= 1)
+            {
+                // Start on a rising zero crossing just after the attack.
+                int32_t ls = (int32_t)T0;
+                for(int32_t i = (int32_t)T0 + 1; i < (int32_t)(T0 + P) && i < e; i++)
+                    if(x(i - 1) < 0.f && x(i) >= 0.f)
+                    {
+                        ls = i;
+                        break;
+                    }
+                const int32_t W = 32;
+                const int32_t half = (int32_t)(P * .5f) + 1;
+                const int32_t c0 = ls + (int32_t)(N * P + .5f);
+                int32_t best = -1;
+                float best_err = 0.f;
+                for(int32_t c = c0 - half; c <= c0 + half; c++)
+                {
+                    if(c - W < ls + 1 || c + W >= e)
+                        continue;
+                    float err = 0.f;
+                    for(int32_t w = -W; w < W; w++)
+                    {
+                        const float d = x(ls + w) - x(c + w);
+                        err += d * d;
+                    }
+                    if(best < 0 || err < best_err)
+                    {
+                        best = c;
+                        best_err = err;
+                    }
+                }
+                if(best > ls && ls - W > s)
+                {
+                    const float L = (float)(best - ls);
+                    float xf = .01f * sr_;
+                    if(xf < P)
+                        xf = P;
+                    if(xf > L * .5f)
+                        xf = L * .5f;
+                    if(xf > (float)(ls - s))
+                        xf = (float)(ls - s);
+                    out->ls = (float)ls;
+                    out->le = (float)best;
+                    out->xf = xf;
+                    out->pitched = true;
+                    out->ok = true;
+                    return;
+                }
+            }
+        }
+        // No pitch (or no room for one period): loop the tail as it is,
+        // from the end of the attack to where it has faded.
+        float ls = T0, le = T1;
+        if(le - ls < .03f * sr_)
+            le = (float)e;
+        if(le - ls < .03f * sr_)
+            return;
+        float xf = .05f * sr_;
+        if(xf > (le - ls) * .5f)
+            xf = (le - ls) * .5f;
+        if(xf > ls - (float)s)
+            xf = ls - (float)s;
+        if(xf < 1.f)
+            return;
+        out->ls = ls;
+        out->le = le;
+        out->xf = xf;
+        out->ok = true;
+    }
+
     // Check a slot's pitch again (tests).
     void QueuePitchCheck(int slot)
     {
@@ -2486,7 +2729,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-5";
+    static constexpr const char* kKidFwTag = "meta-log-6";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3054,6 +3297,45 @@ public:
             {
                 voice.tail_frames = 0.f;
             }
+            // Smart sustain: while the key is held, take the tail loop
+            // worked out for this sound's current trims (if it's ready
+            // and the voice plays forward); after release keep the last
+            // one, so letting go never jumps.
+            if(voice.held && voice.oneshot && voice.src != nullptr
+               && voice.src != &default_tone_)
+            {
+                voice.sus = false;
+                const int idx = voice.is_temp ? (int)kKidNumSlots : voice.slot;
+                if(idx >= 0 && idx <= (int)kKidNumSlots && voice.speed >= 0.f)
+                {
+                    const KidSustain& c = sus_cache_[idx][sus_active_[idx]];
+                    if(c.ok && c.gen == voice.src->gen
+                       && c.len == (uint32_t)voice.src->Length()
+                       && c.s == (int32_t)voice.start_frame
+                       && c.e == (int32_t)voice.end_frame
+                       && c.le <= voice.end_frame
+                       && c.ls - c.xf >= voice.start_frame)
+                    {
+                        voice.sus = true;
+                        voice.sus_ls = c.ls;
+                        voice.sus_le = c.le;
+                        voice.sus_xf = c.xf;
+                        voice.sus_lnk = c.lnk;
+                    }
+                }
+            }
+            // The held tail fades at the recording's own rate; when it
+            // has faded away, the voice ends even with the key down.
+            if(voice.sus && voice.wrapped && voice.held)
+            {
+                voice.sus_gain *= expf(voice.sus_lnk * fabsf(voice.speed) * (float)size);
+                if(voice.sus_gain < .03f)
+                {
+                    voice.held = false;
+                    voice.sus_keep = true;
+                    voice.env_target = 0.f;
+                }
+            }
             // Per-slot volume, read live: a voice follows knob 6 while
             // it plays. Temp voices (slot -1) play at full volume.
             const float slot_vol =
@@ -3385,6 +3667,24 @@ private:
     // detuned slightly sharp (x1.01), like TAPE's default sample — the
     // two sides beat gently against each other instead of a flat mono
     // tone, which sounds much nicer.
+    // One interpolated stereo frame from a RAM buffer (smart sustain).
+    static inline void ReadSrcFrame(const KidBuffer* src, double pos,
+                                    float* l, float* r)
+    {
+        const size_t len = src->Length();
+        if(pos < 0.0)
+            pos = 0.0;
+        size_t i0 = (size_t)pos;
+        if(i0 >= len)
+            i0 = len - 1;
+        const size_t i1 = (i0 + 1 < len) ? i0 + 1 : i0;
+        const float f = (float)(pos - (double)i0);
+        *l = ((float)src->mem[i0 * 2] * (1.f - f)
+              + (float)src->mem[i1 * 2] * f) * (1.f / 32768.f);
+        *r = ((float)src->mem[i0 * 2 + 1] * (1.f - f)
+              + (float)src->mem[i1 * 2 + 1] * f) * (1.f / 32768.f);
+    }
+
     void RenderVoiceSample(KidVoice& voice, float* l, float* r)
     {
         if(voice.sine)
@@ -3431,6 +3731,33 @@ private:
             return;
         }
 
+        // Smart sustain: a held key loops the tail slice [ls, le), with
+        // a crossfade over the last xf frames into the frames just
+        // before ls (the same waveform, one loop earlier).
+        if(voice.sus && (voice.held || voice.sus_keep) && voice.speed >= 0.f && !streamed)
+        {
+            const double L = (double)(voice.sus_le - voice.sus_ls);
+            if(voice.pos >= voice.sus_le)
+            {
+                voice.pos -= L;
+                voice.wrapped = true;
+            }
+            float al, ar;
+            ReadSrcFrame(voice.src, voice.pos, &al, &ar);
+            const double xs = (double)(voice.sus_le - voice.sus_xf);
+            if(voice.pos > xs && voice.sus_xf > 0.f)
+            {
+                float bl, br;
+                ReadSrcFrame(voice.src, voice.pos - L, &bl, &br);
+                const float t = (float)((voice.pos - xs) / (double)voice.sus_xf);
+                al += (bl - al) * t;
+                ar += (br - ar) * t;
+            }
+            *l = al * voice.sus_gain;
+            *r = ar * voice.sus_gain;
+            voice.pos += voice.speed;
+            return;
+        }
         // Advance within [start, end]: looping voices wrap; one-shot voices
         // stop at the end (env_target -> 0, the envelope fades them out).
         if(voice.speed >= 0.f)
@@ -3536,6 +3863,11 @@ private:
                 *l *= g;
                 *r *= g;
             }
+        }
+        if(voice.sus_gain < 1.f)
+        {
+            *l *= voice.sus_gain;
+            *r *= voice.sus_gain;
         }
         voice.pos += voice.speed;
         // One-shot: reached the end while advancing -> release (unless
@@ -3689,6 +4021,9 @@ private:
         // tone is a decaying pluck, so it isn't looped.
         voice.held = voice.oneshot && src != &default_tone_;
         voice.wrapped = false;
+        voice.sus = false;
+        voice.sus_keep = false;
+        voice.sus_gain = 1.f;
         // The real-time sine is retired — empty slots now play the
         // pre-rendered default tone (above). A loop slot whose stream
         // failed to open stays silent (it has a recording; a tone
@@ -3780,7 +4115,15 @@ private:
                 const float remaining = (float)((v.speed >= 0.f)
                     ? ((double)v.end_frame - v.pos)
                     : (v.pos - (double)v.start_frame));
-                if(v.wrapped || remaining < v.tail_frames)
+                // On the smart sustain loop (or inside its crossfade):
+                // keep looping while the decay fades it out.
+                if(v.sus && v.speed >= 0.f
+                   && (v.wrapped || v.pos > (double)(v.sus_le - v.sus_xf)))
+                {
+                    v.sus_keep = true;
+                    v.env_target = 0.f;
+                }
+                else if(v.wrapped || remaining < v.tail_frames)
                     v.env_target = 0.f;
             }
         }
@@ -4168,6 +4511,13 @@ private:
     KidStreamChannel streams_[kKidMaxStreams];
     KidSlotMeta slot_meta_[kKidNumSlots];
     KidSlotMeta temp_meta_;
+    // Smart sustain: worked out in the main loop, read by the ISR. Two
+    // copies per sound; the main loop fills the idle one, then flips.
+    static constexpr size_t kKidSusMaxBlocks = kKidSlotFrames / kKidSusBlock + 1;
+    KidSustain sus_cache_[kKidNumSlots + 1][2];
+    volatile uint8_t sus_active_[kKidNumSlots + 1] = {};
+    float sus_lvl_[kKidSusMaxBlocks];
+    int sus_next_ = 0;
 
     KidVoice voices_[kKidMaxPoly];
     uint32_t voice_seq_ = 0; // KidVoice::seq counter

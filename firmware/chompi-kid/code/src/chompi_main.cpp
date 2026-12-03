@@ -113,6 +113,7 @@ void MainLoop(void* data)
     engine.PollStore();
     engine.PollAutoTrim();
     engine.PollPitchBackfill(); // pitch for loaded slots that have none
+    engine.PollSustain();       // held keys: the tail loop for each sound
     engine.PollStreams();
     // Deferred metadata save (requested from Draw via RequestSaveSlotMeta).
     // Runs here, in the main loop only — never do FatFS I/O in the audio

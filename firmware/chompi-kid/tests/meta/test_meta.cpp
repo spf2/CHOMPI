@@ -19,7 +19,7 @@ static void Run(size_t blocks){
     eng->Prepare(); eng->Process(in,out,BS);
   }
 }
-static void MainLoopPass(){ eng->PollBeginStore(); eng->PollStore(); eng->PollAutoTrim(); eng->PollPitchBackfill(); eng->PollSaveMeta(); }
+static void MainLoopPass(){ eng->PollBeginStore(); eng->PollStore(); eng->PollAutoTrim(); eng->PollPitchBackfill(); eng->PollSustain(); eng->PollSaveMeta(); }
 static void Boot(){
   delete eng; eng=new KidEngine();
   std::fill(slots.begin(),slots.end(),0); std::fill(tmp.begin(),tmp.end(),0);
@@ -166,6 +166,44 @@ int main(){
     Check(released<1e-3f, "held keys: letting go fades the loop out");
     printf("  held loop: biggest step between samples %.5f\n", jump);
     Check(jump<.01f, "held keys: no click where the loop goes round");
+  }
+  // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held
+  // pluck plays its attack once, then rings on, fading at its own rate
+  {
+    Boot(); Run(20);
+    eng->StartTempRecord(KidRecordSource::MIC);
+    for(int b=0;b<3000;b++){ in_amp=.5f*expf(-(float)(b*BS)/48000.f/2.f); Run(1); } // pluck, 2 s decay
+    eng->StopTempRecord(); in_amp=0;
+    eng->PollAutoTrim(); Run(10);
+    for(int i=0;i<60;i++){ MainLoopPass(); Run(1); }
+    const KidSustain& su=eng->GetSustain((int)kKidNumSlots);
+    const float P=48000.f/220.f, cycles=(su.le-su.ls)/P;
+    printf("  pluck: loop %.0f..%.0f (%.2f cycles of 220 Hz, %.0f ms), crossfade %.1f ms, fade %.1f dB/s, window %d..%d\n",
+           su.ls, su.le, cycles, (su.le-su.ls)/48.f, su.xf/48.f, su.lnk*48000.f*8.6858896f, su.s, su.e);
+    Check(su.ok && su.pitched && fabsf(cycles-roundf(cycles))<.05f, "sustain: a pitched pluck loops whole cycles of its tail");
+    Check(su.ls>su.s+.02f*48000.f && su.lnk<0.f, "sustain: the loop starts after the attack and fades at the sound's own rate");
+    eng->QueueNoteOn(40,60);
+    std::vector<float> bp; float jump=0, prev=0;
+    for(int b=0;b<8000;b++){ Run(1); float m=0; for(size_t i=0;i<BS;i++){ m=fmaxf(m,fabsf(outb[0][i])); jump=fmaxf(jump,fabsf(outb[0][i]-prev)); prev=outb[0][i]; } bp.push_back(m); }
+    auto lvl=[&](int a,int z){ float m=0; for(int i=a;i<z;i++) m=fmaxf(m,bp[i]); return m; };
+    // The sound is 1.5 s long: a plain loop would pluck again there, back
+    // at the first 100 ms's level.
+    const float at_start=lvl(0,200), at1s=lvl(1960,2040), later=lvl(3200,8000), at4s=lvl(7800,8000);
+    printf("  held pluck: first 100 ms %.4f, at 1 s %.4f, loudest after 1.6 s %.4f, at 4 s %.4f, biggest step %.5f\n", at_start, at1s, later, at4s, jump);
+    Check(later<=at1s, "sustain: holding a pluck past its end never plucks it again");
+    Check(at4s>.005f && at4s<at1s, "sustain: it keeps ringing for 4 s, slowly fading");
+    Check(jump<.01f, "sustain: no click where the tail loops");
+    eng->QueueNoteOff(40); Run(3000);
+    float rel=0; for(int b=0;b<400;b++){ Run(1); for(size_t i=0;i<BS;i++) rel=fmaxf(rel,fabsf(outb[0][i])); }
+    Check(rel<1e-3f, "sustain: letting go fades it out");
+    // No pitch (a drum, a shaker): it loops the tail with a long crossfade
+    std::vector<int16_t> nm(48000*2); uint32_t rs=12345;
+    for(int i=0;i<48000;i++){ rs=rs*1664525u+1013904223u; const float n=((rs>>9)/8388608.f-1.f); const float g=8000.f*expf(-(float)i/48000.f/.4f); nm[i*2]=nm[i*2+1]=(int16_t)(n*g); }
+    KidBuffer nb; nb.Init(nm.data(),48000); nb.length_frames=48000;
+    KidSustain nk; nk.gen=nb.gen; nk.len=48000; nk.s=0; nk.e=48000; nk.f0=0.f; KidSustain no;
+    eng->ComputeSustain(nb,nk,&no);
+    printf("  noise: loop %.0f..%.0f, crossfade %.1f ms, fade %.1f dB/s\n", no.ls, no.le, no.xf/48.f, no.lnk*48000.f*8.6858896f);
+    Check(no.ok && !no.pitched && no.xf>=.04f*48000.f && no.ls>=.02f*48000.f, "sustain: a sound with no pitch loops its tail with a long crossfade");
   }
   // kid_log.txt: every boot and every save attempt is written down
   {
