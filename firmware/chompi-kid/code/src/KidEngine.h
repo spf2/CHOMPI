@@ -2376,9 +2376,17 @@ public:
             SaveSlotMeta();
         }
     }
+    // The file object and the write buffer are members, not locals
+    // (Dec 3, Steve: "i don't think the metadata is saving"). The Daisy's
+    // stack is in DTCM, and the SD card's DMA cannot reach DTCM: a local
+    // FIL (whose sector buffer the card reads and writes) and a 3 KB
+    // local struct written whole made every save fail on the device, and
+    // the load at boot then found no valid file, so every slot came back
+    // with default trims, volume, envelope, speed, FX and no pitch. The
+    // engine lives in AXI SRAM, which the DMA can reach.
     void SaveSlotMeta()
     {
-        KidMetaFile mf;
+        KidMetaFile& mf = meta_buf_;
         memcpy(mf.magic, "KIDM", 4);
         mf.version = 5;
         mf.reserved[0] = mf.reserved[1] = mf.reserved[2] = 0;
@@ -2408,7 +2416,7 @@ public:
             for(int i = 0; i < 4; i++)
                 d.fx_amount[i] = m.settings.fx_amount[i];
         }
-        FIL f;
+        FIL& f = meta_file_;
         if(f_open(&f, "kid_meta.bin", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
             return;
         UINT bw = 0;
@@ -2420,7 +2428,7 @@ public:
     {
         for(size_t s = 0; s < kKidNumSlots; s++)
             slot_meta_[s] = KidSlotMeta();
-        FIL f;
+        FIL& f = meta_file_; // not a local: see SaveSlotMeta
         if(f_open(&f, "kid_meta.bin", FA_READ) != FR_OK)
             return false;
         // Header first (magic + version), so a v1 file (shorter slots)
@@ -3935,6 +3943,11 @@ private:
     size_t load_frames_read_ = 0;
     uint32_t load_data_bytes_ = 0;
     FIL    load_file_;
+    // kid_meta.bin's file object and write buffer: members so they sit in
+    // DMA-reachable RAM (see SaveSlotMeta). 32-byte aligned for the SD
+    // driver's cache maintenance.
+    FIL         meta_file_ __attribute__((aligned(32)));
+    KidMetaFile meta_buf_ __attribute__((aligned(32)));
     // Bitmask of which kid_XX.wav files exist on the card (bit i = slot
     // i), built by one directory scan in BeginSlotLoad. PollSlotLoad
     // skips the f_open entirely for missing files — no SD I/O at all for
