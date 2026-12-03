@@ -803,17 +803,30 @@ namespace chompi
         // speed. The knob position is set to the note, so the slot
         // remembers the exact note and the guide turns green.
         //
-        // A slow turn can land between clicks; the next click then starts
-        // from where the knob really was (the unsnapped position) when
-        // that is further along the turn, so landing never pulls a slow
-        // turn back onto the same note.
+        // A turn moves along KidEngine's tuning path: half a semitone a
+        // click from 0.25x to 2x, a semitone below, so every note can be
+        // reached. A slow turn can land between clicks; the next click
+        // then starts from where the knob really was when that is further
+        // along the turn, so landing never pulls it back onto the same
+        // note.
         void SnapSpeedTurn(int16_t turns)
         {
-            float start = enc_values_[0];
-            if(start == snap_landed_)
-                start = turns > 0 ? fmaxf(start, snap_shadow_)
-                                  : fminf(start, snap_shadow_);
-            enc_values_[0] = StepSpeedKnob(start, turns);
+            // Where the turn starts on the tuning path: exactly where the
+            // last turn left it; after a landing, from the note or from
+            // where the knob really was, whichever is further along this
+            // turn; otherwise (set some other way) from the knob.
+            bool rev = false;
+            const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
+            float p = KidEngine::TunePathFromSpeed(rev ? -mag : mag);
+            if(enc_values_[0] == snap_knob_)
+                p = tune_p_;
+            else if(enc_values_[0] == snap_landed_)
+                p = turns > 0 ? fmaxf(p, tune_p_) : fminf(p, tune_p_);
+            const int dir = turns > 0 ? 1 : -1;
+            for(int i = 0; i < (turns > 0 ? turns : -turns); i++)
+                p = KidEngine::TuneStep(p, dir);
+            tune_p_ = p;
+            enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
             ApplyKnob(0);
             snap_pending_ = true;
             snap_turn_ms_ = daisy::System::GetNow();
@@ -840,7 +853,6 @@ namespace chompi
             if(!use_pitch || !engine_->GetGuideBaseMidi(&base))
                 base = 0.f;
             const float snapped = KidEngine::SnapSpeedToNote(rev ? -mag : mag, base);
-            snap_shadow_ = enc_values_[0];
             enc_values_[0] = KidEngine::SignedSpeedToKnob(snapped);
             snap_landed_ = enc_values_[0];
             ApplyKnob(0);
@@ -2540,6 +2552,10 @@ namespace chompi
             // like the key) > saving (blinking blue, in step with the
             // destination key) > armed (blinking blue) > temp waiting
             // (solid blue) > loop playing (solid green/teal) > off.
+            // A failed settings save (kid_meta.bin) also shows solid red
+            // for 3 s: otherwise it would be invisible until the next boot.
+            if(engine_->MetaSaveFailedRecently(now_))
+                store_failed = true;
             if(engine_->IsRecording())
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
             else if(store_failed)
@@ -3075,9 +3091,10 @@ namespace chompi
         bool     snap_pending_ = false;
         uint32_t snap_turn_ms_ = 0;
         float    snap_knob_ = -1.f;
-        // Where the last landing put the knob, and where it was before.
+        // Where the last landing put the knob, and the tuning-path
+        // position (semitones, unsnapped) the last plain turn reached.
         float    snap_landed_ = -1.f;
-        float    snap_shadow_ = .5f;
+        float    tune_p_ = 0.f;
         // How long the knob rests before the pitch lands on the note:
         // long enough that steady turning slides, short enough that the
         // landing feels like part of letting go.

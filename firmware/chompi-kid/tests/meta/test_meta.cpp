@@ -64,6 +64,31 @@ int main(){
   Check(Near(a.settings.speed_knob,.62f) && a.settings.fx_page==2 && a.settings.fx_bypass==1
         && Near(a.settings.fx_amount[0],.1f) && Near(a.settings.fx_amount[2],.7f), "speed and FX survive");
   Check(a.has_pitch && Near(a.pitch_freq,before.pitch_freq), "detected pitch survives");
+  // a failed save: the card refuses writes. The good file stays, the
+  // failure shows, a line goes to kid_log.txt, and a retry saves it.
+  {
+    const std::vector<uint8_t> good = memfs()["kid_meta.bin"];
+    KidSoundSettings st2 = eng->GetSlotSettings(5); st2.speed_knob=.3f; eng->SetSlotSettings(5, st2);
+    fail_writes()=true; daisy::System::Now()=10000;
+    eng->RequestSaveSlotMeta(); eng->PollSaveMeta();
+    Check(memfs()["kid_meta.bin"]==good, "a failed save leaves the old kid_meta.bin as it was");
+    Check(eng->MetaSaveFailedRecently(daisy::System::Now()), "a failed save shows (CHOMPI red)");
+    fail_writes()=false;
+    const std::string log(memfs()["kid_log.txt"].begin(), memfs()["kid_log.txt"].end());
+    printf("  kid_log.txt while writes are refused: %zu bytes\n", log.size());
+    // the log write itself failed while writes were refused; the next failure logs
+    daisy::System::Now()=12100; eng->PollSaveMeta();
+    Check(!eng->MetaSaveFailedRecently(daisy::System::Now()), "the retry 2 s later saves it");
+    Boot();
+    Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "the retried save survives a power cycle");
+  }
+  // a cut between removing the old file and renaming the new: the checked
+  // tmp file is used
+  {
+    memfs()["kid_meta.tmp"]=memfs()["kid_meta.bin"]; memfs().erase("kid_meta.bin");
+    Boot();
+    Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "an interrupted publish still loads (from kid_meta.tmp)");
+  }
   printf("  SD transfers through stack memory: %d\n", dma_unsafe());
   Check(dma_unsafe()==0, "no SD file or transfer buffer on the stack (the card's DMA can't reach it on the Daisy)");
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);

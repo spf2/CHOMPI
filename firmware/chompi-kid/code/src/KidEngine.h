@@ -560,6 +560,35 @@ public:
             u = .65f + .35f * log2f(r);
         return daisysp::fclamp(kSpeedRevEdge - u * kSpeedRevEdge, 0.f, kSpeedRevEdge);
     }
+    // Knob 1's tuning path (plain turns): a position in semitones, so
+    // every click moves the pitch the same musical amount wherever the
+    // knob is (Dec 3, Steve: "tuning is too coarse. can't find some
+    // notes" — on the knob curve a click was up to 1.8 semitones below
+    // 1x and in reverse). 0 = the slowest forward speed (0.01x), up =
+    // faster; below 0 is reverse, getting faster further down. A click
+    // is half a semitone from 0.25x to 2x (two clicks per note), and a
+    // whole semitone below 0.25x, so every note is reachable and none
+    // is ever skipped.
+    static constexpr float kTuneTop = 91.7262f; // 12*log2(2 / 0.01)
+    static constexpr float kTuneRevGap = .01f;  // keeps 0.01x reverse below 0
+    static float TunePathFromSpeed(float signed_speed)
+    {
+        const float a = 12.f * log2f(daisysp::fclamp(fabsf(signed_speed), kSpeedMin, 2.f) / kSpeedMin);
+        return signed_speed < 0.f ? -a - kTuneRevGap : a;
+    }
+    static float SpeedFromTunePath(float p)
+    {
+        const bool rev = p < 0.f;
+        const float a = daisysp::fclamp(rev ? -p - kTuneRevGap : p, 0.f, kTuneTop);
+        const float sp = kSpeedMin * powf(2.f, a / 12.f);
+        return rev ? -sp : sp;
+    }
+    static float TuneStep(float p, int dir)
+    {
+        const float mag = fabsf(SpeedFromTunePath(p));
+        const float step = mag >= .2499f ? .5f : 1.f;
+        return daisysp::fclamp(p + (float)dir * step, -kTuneTop - kTuneRevGap, kTuneTop);
+    }
     // Snap a signed speed so the sounded pitch lands on a semitone, given
     // the sound's own pitch (MIDI, float; pass a whole number to snap in
     // semitones from the natural speed). Direction is kept; the result
@@ -2113,11 +2142,11 @@ public:
             f_unlink(name);
             if(selected_slot_ == slot)
                 temp_waiting_ = false;
-            SaveSlotMeta();
+            const bool saved = SaveSlotMetaOrRetry();
             store_kind_ = StoreKind::NONE;
             store_active_ = false;
-            SetStoreResult(StoreResult::OK, slot,
-                           daisy::System::GetNow() + kStoreOkMs);
+            SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
+                           daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
             return true;
         }
 
@@ -2129,11 +2158,11 @@ public:
                 // Save in place: the audio is already on the card; the
                 // edits live in the metadata. Write it now.
                 slot_meta_[slot].settings = cur_settings_;
-                SaveSlotMeta();
+                const bool saved = SaveSlotMetaOrRetry();
                 store_kind_ = StoreKind::NONE;
                 store_active_ = false;
-                SetStoreResult(StoreResult::OK, slot,
-                               daisy::System::GetNow() + kStoreOkMs);
+                SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
+                               daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
                 return true;
             }
             if(slot_meta_[src_slot].source != KidSlotSource::MIC
@@ -2317,9 +2346,12 @@ public:
             f_rename(tmp, store_final_name_);
             store_active_ = false;
             store_kind_ = StoreKind::NONE;
-            SaveSlotMeta(); // the slot's source/boundaries are now on disk
-            SetStoreResult(StoreResult::OK, store_slot_,
-                           daisy::System::GetNow() + kStoreOkMs);
+            // The slot's source/boundaries are now on disk. If the
+            // metadata can't be written, the save failed as far as a
+            // power cycle is concerned: show it.
+            const bool saved = SaveSlotMetaOrRetry();
+            SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, store_slot_,
+                           daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
             return true;
         }
         return false;
@@ -2368,14 +2400,42 @@ public:
     void RequestSaveSlotMeta() { save_meta_pending_ = true; }
     // Main loop only: perform a pending metadata save. Never call this
     // from Draw() / the audio ISR — it does synchronous FatFS I/O.
+    // A failed save is retried (2 s apart, up to 3 more tries) so a
+    // passing SD hiccup doesn't lose the settings.
     void PollSaveMeta()
     {
+        const uint32_t now = daisy::System::GetNow();
         if(save_meta_pending_)
         {
             save_meta_pending_ = false;
-            SaveSlotMeta();
+            meta_retries_ = 0;
+            if(!SaveSlotMeta())
+                meta_retry_at_ = now + 2000, meta_retries_ = 1;
+        }
+        else if(meta_retries_ > 0 && (int32_t)(now - meta_retry_at_) >= 0)
+        {
+            if(SaveSlotMeta() || meta_retries_ >= 3)
+                meta_retries_ = 0;
+            else
+                meta_retry_at_ = now + 2000, meta_retries_++;
         }
     }
+    // Save now; on failure, retry from PollSaveMeta.
+    bool SaveSlotMetaOrRetry()
+    {
+        if(SaveSlotMeta())
+            return true;
+        meta_retry_at_ = daisy::System::GetNow() + 2000;
+        meta_retries_ = 1;
+        return false;
+    }
+    // The last metadata save failed recently: the page shows the CHOMPI
+    // LED red for 3 s, so a lost save is visible.
+    inline bool MetaSaveFailedRecently(uint32_t now) const
+    {
+        return meta_fail_until_ != 0 && (int32_t)(meta_fail_until_ - now) > 0;
+    }
+    inline uint32_t GetMetaSaveFailCount() const { return meta_fail_count_; }
     // The file object and the write buffer are members, not locals
     // (Dec 3, Steve: "i don't think the metadata is saving"). The Daisy's
     // stack is in DTCM, and the SD card's DMA cannot reach DTCM: a local
@@ -2384,7 +2444,16 @@ public:
     // the load at boot then found no valid file, so every slot came back
     // with default trims, volume, envelope, speed, FX and no pitch. The
     // engine lives in AXI SRAM, which the DMA can reach.
-    void SaveSlotMeta()
+    // Saved the way the slot WAVs are (Dec 3, Steve: kid_meta.bin was
+    // 0 bytes on his card): written to kid_meta.tmp in small pieces, so
+    // every byte goes through FatFS's own sector buffer (the path the
+    // WAV header takes) rather than straight from this struct; synced,
+    // closed, read back and compared; only then renamed over
+    // kid_meta.bin. A failed save leaves the old file as it was, is
+    // retried, shows red on CHOMPI, and adds a line to kid_log.txt
+    // saying which step failed and FatFS's code. Returns true when the
+    // file on the card matches.
+    bool SaveSlotMeta()
     {
         KidMetaFile& mf = meta_buf_;
         memcpy(mf.magic, "KIDM", 4);
@@ -2416,20 +2485,100 @@ public:
             for(int i = 0; i < 4; i++)
                 d.fx_amount[i] = m.settings.fx_amount[i];
         }
+        const uint8_t* bytes = (const uint8_t*)&mf;
+        const UINT total = (UINT)sizeof(mf);
+        const UINT piece = 128; // well under a sector: always buffered
         FIL& f = meta_file_;
-        if(f_open(&f, "kid_meta.bin", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+        FRESULT fr = f_open(&f, "kid_meta.tmp", FA_CREATE_ALWAYS | FA_WRITE);
+        if(fr != FR_OK)
+            return MetaSaveFailed("open", fr);
+        for(UINT off = 0; off < total; off += piece)
+        {
+            const UINT n = (total - off) < piece ? (total - off) : piece;
+            UINT bw = 0;
+            fr = f_write(&f, bytes + off, n, &bw);
+            if(fr != FR_OK || bw != n)
+            {
+                f_close(&f);
+                return MetaSaveFailed("write", fr);
+            }
+        }
+        fr = f_sync(&f);
+        if(fr != FR_OK)
+        {
+            f_close(&f);
+            return MetaSaveFailed("sync", fr);
+        }
+        fr = f_close(&f);
+        if(fr != FR_OK)
+            return MetaSaveFailed("close", fr);
+        // Read it back: the card must hold exactly what was written.
+        fr = f_open(&f, "kid_meta.tmp", FA_READ);
+        if(fr != FR_OK)
+            return MetaSaveFailed("reopen", fr);
+        for(UINT off = 0; off < total; off += piece)
+        {
+            const UINT n = (total - off) < piece ? (total - off) : piece;
+            UINT br = 0;
+            fr = f_read(&f, meta_check_, n, &br);
+            if(fr != FR_OK || br != n || memcmp(meta_check_, bytes + off, n) != 0)
+            {
+                f_close(&f);
+                return MetaSaveFailed(fr != FR_OK ? "readback" : "verify", fr);
+            }
+        }
+        f_close(&f);
+        // Publish: the checked file replaces the old one.
+        f_unlink("kid_meta.bin");
+        fr = f_rename("kid_meta.tmp", "kid_meta.bin");
+        if(fr != FR_OK)
+            return MetaSaveFailed("rename", fr);
+        meta_fail_until_ = 0;
+        return true;
+    }
+    bool MetaSaveFailed(const char* step, FRESULT fr)
+    {
+        meta_fail_count_++;
+        meta_fail_until_ = daisy::System::GetNow() + 3000;
+        if(meta_fail_until_ == 0) meta_fail_until_ = 1;
+        char line[64];
+        snprintf(line, sizeof(line), "meta save failed: %s, code %d (#%lu)\r\n",
+                 step, (int)fr, (unsigned long)meta_fail_count_);
+        AppendLog(line);
+        return false;
+    }
+    // A short text log on the card (kid_log.txt), for problems that are
+    // otherwise invisible. Capped at 8 KB. Main loop only.
+    void AppendLog(const char* line)
+    {
+        FIL& f = log_file_;
+        if(f_open(&f, "kid_log.txt", FA_OPEN_ALWAYS | FA_WRITE) != FR_OK)
             return;
-        UINT bw = 0;
-        f_write(&f, &mf, sizeof(mf), &bw);
-        f_sync(&f);
+        if(f_size(&f) < 8192)
+        {
+            f_lseek(&f, f_size(&f));
+            const UINT n = (UINT)strlen(line);
+            UINT bw = 0;
+            memcpy(log_buf_, line, n < sizeof(log_buf_) ? n : sizeof(log_buf_));
+            f_write(&f, log_buf_, n < sizeof(log_buf_) ? n : sizeof(log_buf_), &bw);
+        }
         f_close(&f);
     }
+    // kid_meta.bin, or kid_meta.tmp if a save was cut off between
+    // removing the old file and renaming the new one (the tmp was
+    // already checked by then).
     bool LoadSlotMeta()
+    {
+        if(LoadSlotMetaFrom("kid_meta.bin"))
+            return true;
+        return LoadSlotMetaFrom("kid_meta.tmp");
+    }
+    bool LoadSlotMetaFrom(const char* name)
     {
         for(size_t s = 0; s < kKidNumSlots; s++)
             slot_meta_[s] = KidSlotMeta();
         FIL& f = meta_file_; // not a local: see SaveSlotMeta
-        if(f_open(&f, "kid_meta.bin", FA_READ) != FR_OK)
+        if(f_open(&f, name, FA_READ) != FR_OK)
             return false;
         // Header first (magic + version), so a v1 file (shorter slots)
         // is read with the v1 layout instead of failing the size check.
@@ -3948,6 +4097,13 @@ private:
     // driver's cache maintenance.
     FIL         meta_file_ __attribute__((aligned(32)));
     KidMetaFile meta_buf_ __attribute__((aligned(32)));
+    uint8_t     meta_check_[128] __attribute__((aligned(32)));
+    FIL         log_file_ __attribute__((aligned(32)));
+    char        log_buf_[64] __attribute__((aligned(32)));
+    uint32_t    meta_fail_until_ = 0;
+    uint32_t    meta_fail_count_ = 0;
+    uint32_t    meta_retry_at_ = 0;
+    int         meta_retries_ = 0;
     // Bitmask of which kid_XX.wav files exist on the card (bit i = slot
     // i), built by one directory scan in BeginSlotLoad. PollSlotLoad
     // skips the f_open entirely for missing files — no SD I/O at all for
