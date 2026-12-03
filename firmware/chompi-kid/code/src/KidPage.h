@@ -2027,33 +2027,30 @@ namespace chompi
                 if(playhead >= 0.f)
                     playhead = 1.f - playhead;
             }
-            // Continuous key index of the playhead. The playhead is 0..1
-            // INSIDE the trim window, so map it through the window to an
-            // absolute fraction first — otherwise it sweeps end-to-end
-            // across all 15 keys even when the trim gates the display to
-            // a sub-range. Key s is centred at s + 0.5 in slice
-            // coordinates, so k = abs * 15 - 0.5, clamped to [0, 14] (at
-            // the very start/end the playhead sits fully on the
-            // first/last key).
-            float head_k = -1.f;
-            if(playhead >= 0.f)
-            {
-                const float abs_frac = start_frac
-                    + playhead * (end_frac - start_frac);
-                head_k = abs_frac * 15.f - 0.5f;
-                if(head_k < 0.f)
-                    head_k = 0.f;
-                if(head_k > 14.f)
-                    head_k = 14.f;
-            }
-            const int head0 = (head_k >= 0.f) ? (int)head_k : -1;
-            // Keys holding the window's start and end points.
+            // Keys holding the window's start and end points (the
+            // yellow / orange brackets).
             int start_key = (int)(start_frac * 15.f);
             int end_key = (int)ceilf(end_frac * 15.f) - 1;
             if(start_key < 0) start_key = 0;
             if(start_key > 14) start_key = 14;
             if(end_key < start_key) end_key = start_key;
             if(end_key > 14) end_key = 14;
+            // Continuous key index of the playhead. The playhead is 0..1
+            // inside the trim window, and it runs only on the keys
+            // BETWEEN the brackets (Steve Dec 3: "the tape head shouldn't
+            // hit the brackets") — the brackets always stay yellow and
+            // orange. Key s is lit fully at head_k == s and shares with
+            // s + 1 in between, so the head glides from the first inner
+            // key to the last. With no key between the brackets there is
+            // nowhere to draw it, so it hides.
+            float head_k = -1.f;
+            const int inner_lo = start_key + 1, inner_hi = end_key - 1;
+            if(playhead >= 0.f && inner_hi >= inner_lo)
+            {
+                const float ph = playhead < 0.f ? 0.f : (playhead > 1.f ? 1.f : playhead);
+                head_k = (float)inner_lo + ph * (float)(inner_hi - inner_lo);
+            }
+            const int head0 = (head_k >= 0.f) ? (int)head_k : -1;
             const float head_frac = (head_k >= 0.f) ? (head_k - (float)head0) : 0.f;
             // Playhead colour: green for loops, blue for samples.
             const bool blue = (timing_target_ != KidEngine::DisplayTarget::LOOP);
@@ -2066,7 +2063,9 @@ namespace chompi
                 // the playhead brightness by distance, overriding the
                 // waveform on those keys.
                 float head_w = 0.f;
-                if(s == head0)
+                if(s == start_key || s == end_key)
+                    head_w = 0.f; // never over a bracket
+                else if(s == head0)
                     head_w = 1.f - head_frac;
                 else if(s == head0 + 1)
                     head_w = head_frac;
