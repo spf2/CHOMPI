@@ -2867,10 +2867,14 @@ namespace chompi
         static const uint32_t kPitchGuideFadeMs = 400;  // guide fade-out
         static const uint32_t kDecayShowMs = 1000;      // ring shows decay after knob 5
         static const uint32_t kDisplayFadeMs = 400;     // timing-display fade-out
-        static const uint32_t kBootAnimMs = 2000;       // chaotic flashing at power-on
+        // Rainbow dropped (Steve Dec 3: "we can also drop the rainbow. just
+        // go to smile when it is ready"): both rainbow phases are 0 ms, so
+        // once the slots are loaded (and the battery bars shown) the boot
+        // goes straight to the smile. The rainbow code is left in place.
+        static const uint32_t kBootAnimMs = 0;          // was 2000: chaotic flashing
         static const uint32_t kBootFlashMinMs = 100;    // per-key toggle interval, min
         static const uint32_t kBootFlashMaxMs = 400;    // per-key toggle interval, max
-        static const uint32_t kBootFadeOutMs = 800;     // rainbow fade-out to dark before the smile
+        static const uint32_t kBootFadeOutMs = 0;       // was 800: rainbow fade-out
         static const uint32_t kBootSmileMs = 10000;     // smile hold: 10 s (Steve Dec 1)
         // Smile eyes: panel LEDs PTH 2 (knob 2) and PTH 4 (knob 4),
         // flanking knob 3 at the centre of the knob row (Steve Dec 1).

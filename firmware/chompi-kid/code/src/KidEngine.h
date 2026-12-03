@@ -905,13 +905,19 @@ public:
     bool GetGuideBaseMidi(float* midi) const
     {
         const KidSlotMeta* meta = nullptr;
-        if(temp_waiting_ && !temp_.Empty())
+        const bool temp = temp_waiting_ && !temp_.Empty();
+        if(temp)
             meta = &temp_meta_;
         else
             meta = &slot_meta_[selected_slot_];
         if(meta == nullptr || midi == nullptr)
             return false;
-        if(meta->source == KidSlotSource::EMPTY)
+        // The temp's meta never gets a source (that is set when it is
+        // stored), so the EMPTY check must not apply to it — before Dec 3
+        // it did, and the guide stayed dark for a fresh recording, the
+        // very moment you'd want to tune it (Steve: the tuner "just never
+        // seemed to work").
+        if(!temp && meta->source == KidSlotSource::EMPTY)
         {
             // No sample: the sine is always exactly on-note (synthesized
             // at the key's pitch), so there is nothing to tune. Don't show
@@ -1076,23 +1082,70 @@ public:
     // (loops are polyphonic — YIN is not run on them). No confident pitch
     // -> has_pitch false, guide neutral. The pitch feeds the guide
     // only — no auto-tuning.
-    void RunPitchDetect()
+    void RunPitchDetect() { DetectPitch(temp_, &temp_meta_); }
+    void DetectPitch(const KidBuffer& buf, KidSlotMeta* meta)
     {
-        const size_t len = temp_.Length();
+        const size_t len = buf.Length();
+        meta->has_pitch = false;
+        meta->pitch_freq = 0.f;
+        meta->pitch_cents = 0.f;
         if(len == 0)
-        {
-            temp_meta_.has_pitch = false;
-            temp_meta_.pitch_freq = 0.f;
-            temp_meta_.pitch_cents = 0.f;
             return;
-        }
-        const KidYinResult r = KidYinDetect(temp_.mem, len, sr_,
-                                            temp_meta_.sound_start,
-                                            temp_meta_.sound_end,
+        const KidYinResult r = KidYinDetect(buf.mem, len, sr_,
+                                            meta->sound_start,
+                                            meta->sound_end,
                                             yin_win_, yin_cmnd_);
-        temp_meta_.has_pitch = r.has_pitch;
-        temp_meta_.pitch_freq = r.freq_hz;
-        temp_meta_.pitch_cents = r.cents;
+        meta->has_pitch = r.has_pitch;
+        meta->pitch_freq = r.freq_hz;
+        meta->pitch_cents = r.cents;
+    }
+
+    // Pitch for sounds already on the card (Dec 3, Steve: the tuner "just
+    // never seemed to work"). YIN only ever ran when a recording stopped,
+    // so a slot recorded before pitch detection existed, or one the old,
+    // stricter detector gave up on, never had a pitch — and the guide
+    // stays dark for a sound with no pitch. After the slots load, every
+    // recorded (mic) slot without a pitch is checked again, one slot per
+    // main-loop pass so the UI stays alive; any new pitch is saved to
+    // kid_meta.bin. Main loop only.
+    void PollPitchBackfill()
+    {
+        if(IsLoadingSlots() || store_active_)
+            return;
+        if(!pitch_backfill_started_)
+        {
+            pitch_backfill_started_ = true;
+            for(size_t i = 0; i < kKidNumSlots; i++)
+                if(slot_meta_[i].source == KidSlotSource::MIC
+                   && !slots_[i].Empty() && !slot_meta_[i].has_pitch)
+                    pitch_backfill_mask_ |= (1u << i);
+        }
+        if(pitch_backfill_mask_ == 0)
+            return;
+        size_t i = 0;
+        while(!(pitch_backfill_mask_ & (1u << i)))
+            i++;
+        pitch_backfill_mask_ &= ~(1u << i);
+        if(slot_meta_[i].source == KidSlotSource::MIC && !slots_[i].Empty()
+           && !slot_meta_[i].has_pitch)
+        {
+            DetectPitch(slots_[i], &slot_meta_[i]);
+            if(slot_meta_[i].has_pitch)
+                pitch_backfill_found_ = true;
+        }
+        if(pitch_backfill_mask_ == 0 && pitch_backfill_found_)
+        {
+            pitch_backfill_found_ = false;
+            RequestSaveSlotMeta();
+        }
+    }
+    // Check a slot's pitch again (tests).
+    void QueuePitchCheck(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots) return;
+        slot_meta_[slot].has_pitch = false;
+        pitch_backfill_started_ = true;
+        pitch_backfill_mask_ |= (1u << slot);
     }
 
     // Statistical auto-trim (runs the moment recording stops, on the waiting
@@ -3812,6 +3865,9 @@ private:
     KidRecordSource record_source_ = KidRecordSource::MIC;
     float rec_env_ = 1.f, rec_env_target_ = 1.f;
     bool auto_trim_pending_ = false;
+    // Pitch backfill for loaded slots (PollPitchBackfill).
+    bool pitch_backfill_started_ = false, pitch_backfill_found_ = false;
+    uint32_t pitch_backfill_mask_ = 0;
 
     // Looper (ISR reads/writes loop_ + loop_pos_; main loop sets state)
     KidLoopState loop_state_ = KidLoopState::EMPTY;

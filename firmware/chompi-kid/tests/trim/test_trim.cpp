@@ -17,7 +17,7 @@ static std::vector<float> cap;
 static float (*amp_fn)(size_t)=nullptr; static size_t amp_t=0;
 static void Run(size_t blocks){
   for(size_t b=0;b<blocks;b++){
-    for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; float a = amp_fn ? amp_fn(amp_t++) : in_amp; float s=a*sinf(sinph); for(int c=0;c<4;c++) inb[c][i]=s; }
+    for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; if(sinph>2*M_PI) sinph-=2*M_PI; float a = amp_fn ? amp_fn(amp_t++) : in_amp; float s=a*sinf(sinph); for(int c=0;c<4;c++) inb[c][i]=s; }
     const float* in[4]={inb[0],inb[1],inb[2],inb[3]}; float* out[4]={outb[0],outb[1],outb[2],outb[3]};
     eng.Prepare(); eng.Process(in,out,BS);
     for(size_t i=0;i<BS;i++) cap.push_back(outb[0][i]);
@@ -144,6 +144,26 @@ int main(){
     printf("  0.01x at 6.2 s into the recording: output range %.4f .. %.4f\n", lo, hi);
     Check(hi-lo > .02f, "very slow playback keeps moving deep into a long sample");
     eng.QueueNoteOff(1); Run(2000); eng.SetSpeedKnob(.5f); Run(400);
+  }
+  // 11. the tuner end to end (Dec 3: "it just never seemed to work"):
+  // a note recorded through the mic path gets a pitch the guide can read,
+  // and a slot that has none (recorded before pitch detection, or given
+  // up on) gets one from the check after the slots load.
+  {
+    eng.BeginSlotLoad(); while(!eng.PollSlotLoad()){} // as at boot (card stub: empty)
+    eng.ClearLoop(); Run(100);
+    in_amp=0.3f; eng.StartTempRecord(KidRecordSource::MIC); Run(2000); eng.StopTempRecord(); in_amp=0;
+    eng.PollAutoTrim(); Run(10);
+    float m=0; const bool temp_ok = eng.GetGuideBaseMidi(&m);
+    printf("  recorded 220 Hz: guide reads MIDI %.2f (A3 = 57)\n", m);
+    Check(temp_ok && fabsf(m-57.f)<.1f, "a recorded note gets a pitch the guide reads");
+    eng.BeginStore(12); while(!eng.PollStore()){} Run(10);
+    eng.SelectSlot(12); Run(10);
+    Check(eng.GetGuideBaseMidi(&m) && fabsf(m-57.f)<.1f, "the stored slot keeps the pitch");
+    eng.QueuePitchCheck(12);
+    Check(!eng.GetGuideBaseMidi(&m), "(a slot with no pitch: the guide has nothing)");
+    eng.PollPitchBackfill();
+    Check(eng.GetGuideBaseMidi(&m) && fabsf(m-57.f)<.1f, "a slot with no pitch gets one after loading");
   }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;
