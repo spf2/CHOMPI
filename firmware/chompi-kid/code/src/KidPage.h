@@ -101,8 +101,8 @@ namespace chompi
 
             // Knob defaults (endless encoders — these are software positions).
             enc_values_[0] = .5f; // speed: centre = 1x
-            enc_values_[1] = 0.f; // start trim: none
-            enc_values_[2] = 0.f; // end trim: none
+            enc_values_[1] = 0.f; // trim page: start point (0 = very start)
+            enc_values_[2] = 1.f; // trim page: end point (1 = very end)
             enc_values_[3] = 0.f; // FX amount: dry at boot
             enc_values_[4] = .5f; // loop speed: centre = 1x
             enc_values_[5] = .7f; // volume
@@ -261,9 +261,26 @@ namespace chompi
                 {
                     key_down_[buttonID] = true;
                     // Pressing a key hides the timing display (it lights
-                    // the very keys you're playing on).
+                    // the very keys you're playing on) — unless the key
+                    // plays the very sound the display is showing (the
+                    // temp, or the selected slot in chromatic mode).
+                    // Then the display stays for that one playthrough so
+                    // the tape head is seen sweeping the trimmed window,
+                    // and fades when it ends (Dec 3: before, every key
+                    // press hid it, so the playhead of a sample was
+                    // never actually seen).
                     if(timing_on_)
-                        StartTimingFade();
+                    {
+                        if(!timing_fading_ && KeyPlaysTimingTarget(midi))
+                        {
+                            timing_persistent_ = false;
+                            timing_saw_playhead_ = false;
+                            timing_last_playhead_ = 0.f;
+                            timing_on_time_ = now;
+                        }
+                        else
+                            StartTimingFade();
+                    }
                     // A key press while select is armed starts a store-hold
                     // timer (release < 1 s = select, hold >= 1 s = store).
                     // The note still sounds while he holds it. Any key
@@ -566,21 +583,63 @@ namespace chompi
             {
                 // Trim knobs: only if there is a trim target. Turning one
                 // recalls the timing display (exactly when you'd trim).
+                //
+                // Trim page (Steve Dec 3: "the left should control the
+                // start offset, and the right should control the end
+                // offset"): knob 2 IS the start point and knob 3 IS the
+                // end point, both as positions in the recording (0 = the
+                // very start, 1 = the very end), and clockwise moves
+                // either point RIGHT. Each knob moves only its own point;
+                // it stops where it would meet the other one (they can
+                // never cross), and because the knob position stops
+                // there too, turning back responds on the first click
+                // (no dead zone).
+                //
+                // Sync first: the target can change between Draws (a
+                // fresh recording, a slot select), and a turn must never
+                // apply the previous target's positions to the new one.
+                if(trim_is_envelope_) SyncEnvKnobs(); else SyncTrimKnobs();
                 int slot = -1;
-                if(GetTrimTarget(&slot) == TrimTarget::NONE)
+                const TrimTarget target = GetTrimTarget(&slot);
+                if(target == TrimTarget::NONE)
                     return true;
-                // Knob 3 (end trim) is reversed on the trim page: its value
-                // is the fraction CUT from the end, so turning it clockwise
-                // (which raises the value) moves the end point LEFT, which
-                // feels backwards. Invert the turn on the trim page so
-                // clockwise moves the end point RIGHT (longer sample). The
-                // envelope page (decay) keeps the normal direction:
-                // clockwise = longer decay.
-                const int16_t dir =
-                    (encoderID == 2 && !trim_is_envelope_) ? -turns : turns;
-                enc_values_[encoderID] = daisysp::fclamp(
-                    enc_values_[encoderID] + (float)dir * .01f, 0.f, 1.f);
-                ApplyKnob((int)encoderID);
+                if(trim_is_envelope_)
+                {
+                    // Envelope page: attack / decay, clockwise = longer.
+                    enc_values_[encoderID] = daisysp::fclamp(
+                        enc_values_[encoderID] + (float)turns * .01f, 0.f, 1.f);
+                    ApplyKnob((int)encoderID);
+                }
+                else if(target == TrimTarget::LOOP)
+                {
+                    // Loop: one click = one beat (the loop window is
+                    // whole beats). Stepping a 0..1 position used to
+                    // take several clicks per beat, and past the 1-beat
+                    // minimum the position ran on with nothing changing.
+                    const int units = (int)turns / 3;
+                    const int beats = (units != 0) ? units
+                                                   : ((turns > 0) ? 1 : -1);
+                    int sb = engine_->GetLoopStartBeat();
+                    int eb = engine_->GetLoopEndBeat();
+                    if(encoderID == 1) sb += beats; else eb += beats;
+                    engine_->SetLoopTrimBeats(sb, eb);
+                    enc_values_[1] = engine_->GetLoopTrimStartFrac();
+                    enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
+                }
+                else
+                {
+                    // Temp / slot: fine steps, start < end always.
+                    const float step = (float)turns * kTrimStep;
+                    if(encoderID == 1)
+                        enc_values_[1] = daisysp::fclamp(
+                            enc_values_[1] + step, 0.f,
+                            enc_values_[2] - kKidMinTrimWindow);
+                    else
+                        enc_values_[2] = daisysp::fclamp(
+                            enc_values_[2] + step,
+                            enc_values_[1] + kKidMinTrimWindow, 1.f);
+                    ApplyKnob((int)encoderID);
+                }
                 RecallTimingDisplay();
                 return true;
             }
@@ -784,6 +843,9 @@ namespace chompi
                         break;
                     }
                     // Trim knobs: loop (whole beats) > temp > selected slot.
+                    // Knob positions are the start and END POINTS (0..1);
+                    // the engine stores the end as the fraction cut from
+                    // the end, hence 1 - end.
                     int slot = -1;
                     const TrimTarget target = GetTrimTarget(&slot);
                     if(target == TrimTarget::LOOP)
@@ -791,15 +853,15 @@ namespace chompi
                         if(k == 1)
                             engine_->SetLoopTrimStart(enc_values_[1]);
                         else
-                            engine_->SetLoopTrimEnd(enc_values_[2]);
+                            engine_->SetLoopTrimEnd(1.f - enc_values_[2]);
                     }
                     else if(target == TrimTarget::TEMP)
                     {
-                        engine_->SetTempTrim(enc_values_[1], enc_values_[2]);
+                        engine_->SetTempTrim(enc_values_[1], 1.f - enc_values_[2]);
                     }
                     else if(target == TrimTarget::SLOT)
                     {
-                        engine_->SetSlotTrim(slot, enc_values_[1], enc_values_[2]);
+                        engine_->SetSlotTrim(slot, enc_values_[1], 1.f - enc_values_[2]);
                         // A slot's trim persists (debounced, like the
                         // envelope and the sample volume).
                         trim_dirty_ = true;
@@ -910,22 +972,35 @@ namespace chompi
                             break;
                         if(target == TrimTarget::LOOP)
                         {
-                            if(k == 1) enc_values_[1] = 0.f;
-                            else enc_values_[2] = 0.f;
+                            // Start back to beat 0 / end back to the
+                            // loop's full length (the other edge stays).
+                            if(k == 1)
+                                engine_->SetLoopTrimBeats(
+                                    0, engine_->GetLoopEndBeat());
+                            else
+                                engine_->SetLoopTrimBeats(
+                                    engine_->GetLoopStartBeat(),
+                                    engine_->LoopTotalBeats());
+                            enc_values_[1] = engine_->GetLoopTrimStartFrac();
+                            enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
+                            RecallTimingDisplay();
+                            break;
                         }
-                        else if(target == TrimTarget::TEMP)
-                        {
-                            const KidSlotMeta& m = engine_->GetTempMeta();
-                            if(k == 1) enc_values_[1] = m.sound_start;
-                            else enc_values_[2] = 1.f - m.sound_end;
-                        }
-                        else // SLOT
-                        {
-                            const KidSlotMeta& m = engine_->GetSlotMeta(slot);
-                            if(k == 1) enc_values_[1] = m.sound_start;
-                            else enc_values_[2] = 1.f - m.sound_end;
-                        }
+                        const KidSlotMeta& m = (target == TrimTarget::TEMP)
+                            ? engine_->GetTempMeta()
+                            : engine_->GetSlotMeta(slot);
+                        // Back to the detected sound boundary, but never
+                        // past the other point (they never cross).
+                        if(k == 1)
+                            enc_values_[1] = daisysp::fclamp(
+                                m.sound_start, 0.f,
+                                enc_values_[2] - kKidMinTrimWindow);
+                        else
+                            enc_values_[2] = daisysp::fclamp(
+                                m.sound_end,
+                                enc_values_[1] + kKidMinTrimWindow, 1.f);
                         ApplyKnob(k);
+                        RecallTimingDisplay();
                     }
                     break;
                 }
@@ -1136,27 +1211,35 @@ namespace chompi
                 last_trim_slot_ = slot;
                 switch(target)
                 {
+                    // Knob 3 holds the END POINT (1 = the very end); the
+                    // engine stores the fraction cut from the end.
                     case TrimTarget::LOOP:
                         enc_values_[1] = engine_->GetLoopTrimStartFrac();
-                        enc_values_[2] = engine_->GetLoopTrimEndFrac();
+                        enc_values_[2] = 1.f - engine_->GetLoopTrimEndFrac();
                         break;
                     case TrimTarget::TEMP:
                         enc_values_[1] = engine_->GetTempTrimStart();
-                        enc_values_[2] = engine_->GetTempTrimEnd();
+                        enc_values_[2] = 1.f - engine_->GetTempTrimEnd();
                         break;
                     case TrimTarget::SLOT:
                         enc_values_[1] = engine_->GetSlotTrimStart(slot);
-                        enc_values_[2] = engine_->GetSlotTrimEnd(slot);
+                        enc_values_[2] = 1.f - engine_->GetSlotTrimEnd(slot);
                         break;
                     case TrimTarget::NONE: break; // leave the positions
                 }
+                // A crossed pair (saved by an older build) played the
+                // whole recording from the start point: show that, with
+                // the end at the very end, so the next turn starts clean.
+                if((target == TrimTarget::TEMP || target == TrimTarget::SLOT)
+                   && enc_values_[2] < enc_values_[1] + kKidMinTrimWindow)
+                    enc_values_[2] = 1.f;
             }
             else if(target == TrimTarget::TEMP)
             {
                 // A fresh temp recording (or its auto-trim) can move the
                 // trims without changing the target.
                 const float ts = engine_->GetTempTrimStart();
-                const float te = engine_->GetTempTrimEnd();
+                const float te = 1.f - engine_->GetTempTrimEnd();
                 if(fabsf(ts - enc_values_[1]) > 0.005f
                    || fabsf(te - enc_values_[2]) > 0.005f)
                 {
@@ -1387,6 +1470,18 @@ namespace chompi
                     ? KidEngine::DisplayTarget::TEMP
                     : KidEngine::DisplayTarget::SLOT;
             return engine_->GetDisplayPlayhead(dt, slot) >= 0.f;
+        }
+
+        // Will this key play the sound the timing display shows?
+        bool KeyPlaysTimingTarget(uint8_t midi) const
+        {
+            if(timing_target_ == KidEngine::DisplayTarget::TEMP)
+                return engine_->TempWaiting(); // the temp plays on any key
+            if(timing_target_ == KidEngine::DisplayTarget::SLOT)
+                return !engine_->TempWaiting()
+                       && !engine_->GetPerKeyMode()
+                       && engine_->GetSlotForKey((int)midi) == timing_slot_;
+            return false; // the loop: keys play over it, so hide
         }
 
         void StartTimingFade()
@@ -1680,6 +1775,13 @@ namespace chompi
                     head_k = 14.f;
             }
             const int head0 = (head_k >= 0.f) ? (int)head_k : -1;
+            // Keys holding the window's start and end points.
+            int start_key = (int)(start_frac * 15.f);
+            int end_key = (int)ceilf(end_frac * 15.f) - 1;
+            if(start_key < 0) start_key = 0;
+            if(start_key > 14) start_key = 14;
+            if(end_key < start_key) end_key = start_key;
+            if(end_key > 14) end_key = 14;
             const float head_frac = (head_k >= 0.f) ? (head_k - (float)head0) : 0.f;
             // Playhead colour: green for loops, blue for samples.
             const bool blue = (timing_target_ != KidEngine::DisplayTarget::LOOP);
@@ -1705,11 +1807,39 @@ namespace chompi
                         SetSmtLedFloat(led_map[sw], 0.f, hb, 0.3f * hb);
                     continue;
                 }
-                // Slice centre outside the trim window -> dark.
-                const float centre = (float)(s + 0.5f) / 15.f;
+                // Window edges (Dec 3): the key holding the start point
+                // glows yellow and the key holding the end point orange
+                // — the colours of knob 2's and knob 3's rings — so the
+                // trim window is visible even where the recording is
+                // quiet (a silent edge used to draw nothing at all, so
+                // turning a trim knob showed no change on the keys).
+                if(s == start_key && s == end_key)
+                {
+                    SetSmtLedFloat(led_map[sw], timing_brightness_,
+                                   .5f * timing_brightness_, 0.f);
+                    continue;
+                }
+                if(s == start_key)
+                {
+                    SetSmtLedFloat(led_map[sw], timing_brightness_,
+                                   .7f * timing_brightness_, 0.f);
+                    continue;
+                }
+                if(s == end_key)
+                {
+                    SetSmtLedFloat(led_map[sw], timing_brightness_,
+                                   .3f * timing_brightness_, 0.f);
+                    continue;
+                }
+                // Inside the window: the waveform (louder = brighter),
+                // with a faint floor so the window's extent shows over
+                // silence too. Outside the window: dark.
                 float b = 0.f;
-                if(centre >= start_frac && centre <= end_frac)
-                    b = timing_peaks_[s] * timing_brightness_;
+                if(s > start_key && s < end_key)
+                {
+                    const float pk = timing_peaks_[s];
+                    b = ((pk > kWaveFloor) ? pk : kWaveFloor) * timing_brightness_;
+                }
                 SetSmtLedFloat(led_map[sw], b, b, b);
             }
         }
@@ -2209,8 +2339,9 @@ namespace chompi
                 }
                 const bool start_past = has_sound
                                         && (enc_values_[1] > sound_start + 0.001f);
+                // Knob 3 is the end point: past = left of the sound's end.
                 const bool end_past = has_sound
-                                      && (enc_values_[2] > (1.f - sound_end) + 0.001f);
+                                      && (enc_values_[2] < sound_end - 0.001f);
                 if(target == TrimTarget::NONE)
                 {
                     SetPthLedFloat(2, .15f, .15f, .15f);
@@ -2226,8 +2357,12 @@ namespace chompi
                     if(end_past)
                         SetPthLedFloat(3, .96f, .25f, .18f); // red (#f43f2e)
                     else
-                        SetPthLedFloat(3, .15f + .85f * enc_values_[2],
-                                       .1f + .4f * enc_values_[2], 0.f);
+                    {
+                        // Brightness = how much is cut from the end.
+                        const float cut = 1.f - enc_values_[2];
+                        SetPthLedFloat(3, .15f + .85f * cut,
+                                       .1f + .4f * cut, 0.f);
+                    }
                 }
             }
 
@@ -2409,6 +2544,13 @@ namespace chompi
         static const uint32_t kFxLongPressMs = 1000;  // hold knob 4 -> FX bypass
         static const uint32_t kKnobResetMs = 3000;    // hold any knob -> reset it
         static const uint32_t kKnobTapMs = 1000;      // a tap is a press < 1 s
+        // Sample trim step per turn unit (ui.h sends 3 units per detent,
+        // so ~1.2% of the recording per click — a 7 s recording moves
+        // ~85 ms a click). Was .01 (3% a click, ~210 ms): too coarse to
+        // place a start point. TAPE uses .003 (.9% a click).
+        static constexpr float kTrimStep = .004f;
+        // Faint floor for the waveform inside the trim window (keys).
+        static constexpr float kWaveFloor = .06f;
         static const uint32_t kStoreBlinkMs = 2000;   // store blink, min 2 s
         static const uint32_t kPitchGuideHoldMs = 1000; // guide hold after knob 1
         static const uint32_t kPitchGuideFadeMs = 400;  // guide fade-out

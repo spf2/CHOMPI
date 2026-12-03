@@ -119,6 +119,7 @@ static constexpr size_t kKidDelayFrames   = 48000; // 1 s stereo delay line
 static constexpr float kKidDelayMinSec = 0.1f;
 static constexpr float kKidDelayMaxSec = 1.0f;
 static constexpr float kKidDelayDefSec = 0.375f;
+static constexpr float kKidMinTrimWindow = 0.01f; // trim window >= 1% of the recording
 static constexpr size_t kKidFileChunkFrames = 16384; // 32 KB per file-I/O chunk
 // Streaming: per-voice chunk buffers, 8192 stereo frames (~170 ms) each.
 static constexpr size_t kKidStreamChunkFrames = 8192;
@@ -269,6 +270,8 @@ struct KidVoice
     bool  fast_release = false; // cut short: release in kKidFastReleaseSec
     uint32_t src_gen = 0;   // src->gen when the voice started
     float tail_frames = 0.f; // one-shot end fade length, source frames
+    uint32_t seq = 0;       // start order (newest voice = highest), for
+                            // the timing display's playhead
 };
 
 struct KidKeyRequest
@@ -524,17 +527,59 @@ public:
         loop_scrub_turns_ += turns;
     }
     // ---- trim setters (per target; KidPage picks the target) ---------------
-    // Fractions of the full recording length (0..0.9).
+    // Fractions of the full recording length: start = cut from the start,
+    // end = cut from the end. The two never cross: the window that is
+    // left is always at least kKidMinTrimWindow of the recording (Dec 3:
+    // they used to clamp at 0.9 each, so start + end could pass 1 and
+    // the voice fell back to playing the WHOLE recording from the start
+    // point — turning a trim knob far enough made the sound long again).
+    // A voice already playing the target follows the new window live.
+    static void ClampTrimPair(float* start, float* end)
+    {
+        *start = daisysp::fclamp(*start, 0.f, 1.f - kKidMinTrimWindow);
+        *end = daisysp::fclamp(*end, 0.f, 1.f - kKidMinTrimWindow - *start);
+    }
     inline void SetTempTrim(float start, float end)
     {
-        temp_meta_.start_trim = daisysp::fclamp(start, 0.f, .9f);
-        temp_meta_.end_trim = daisysp::fclamp(end, 0.f, .9f);
+        ClampTrimPair(&start, &end);
+        temp_meta_.start_trim = start;
+        temp_meta_.end_trim = end;
+        ApplyTrimToVoices(true, -1);
     }
     inline void SetSlotTrim(int slot, float start, float end)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
-        slot_meta_[slot].start_trim = daisysp::fclamp(start, 0.f, .9f);
-        slot_meta_[slot].end_trim = daisysp::fclamp(end, 0.f, .9f);
+        ClampTrimPair(&start, &end);
+        slot_meta_[slot].start_trim = start;
+        slot_meta_[slot].end_trim = end;
+        ApplyTrimToVoices(false, slot);
+    }
+    // Move the window of every voice playing the temp (is_temp) or a
+    // slot, so turning a trim knob is heard (and the playhead on the
+    // keys stays inside the window) without retriggering. The render
+    // clamps the read position into the new window.
+    void ApplyTrimToVoices(bool is_temp, int slot)
+    {
+        const KidSlotMeta* meta = is_temp ? &temp_meta_ : &slot_meta_[slot];
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            KidVoice& v = voices_[i];
+            if(!v.active || v.sine) continue;
+            if(is_temp ? !v.is_temp : (v.is_temp || v.slot != slot))
+                continue;
+            if(v.src == &default_tone_) continue; // empty slot's tone
+            float total = 0.f;
+            if(v.stream_ch >= 0)
+                total = (float)streams_[v.stream_ch].total_frames;
+            else if(v.src != nullptr)
+                total = (float)v.src->Length();
+            if(total <= 0.f) continue;
+            const float s = meta->start_trim * total;
+            const float e = total - meta->end_trim * total;
+            if(e <= s) continue;
+            v.start_frame = s;
+            v.end_frame = e;
+        }
     }
     inline float GetTempTrimStart() const { return temp_meta_.start_trim; }
     inline float GetTempTrimEnd() const { return temp_meta_.end_trim; }
@@ -660,6 +705,22 @@ public:
     {
         const int total = LoopTotalBeats();
         return total > 0 ? 1.f - (float)loop_end_beat_ / (float)total : 0.f;
+    }
+    inline int GetLoopStartBeat() const { return loop_start_beat_; }
+    inline int GetLoopEndBeat() const { return loop_end_beat_; }
+    // Set the loop window directly in beats (knobs 2/3 step one beat per
+    // detent). Clamped to the loop, at least 1 beat long.
+    void SetLoopTrimBeats(int start_beat, int end_beat)
+    {
+        const int total = LoopTotalBeats();
+        if(total < 1) return;
+        if(end_beat > total) end_beat = total;
+        if(end_beat < 1) end_beat = 1;
+        if(start_beat < 0) start_beat = 0;
+        if(start_beat > end_beat - 1) start_beat = end_beat - 1;
+        loop_start_beat_ = start_beat;
+        loop_end_beat_ = end_beat;
+        SyncLoopWindow();
     }
     inline int LoopTotalBeats() const
     {
@@ -1211,6 +1272,7 @@ public:
         snap_start_beat_ = loop_start_beat_;
         snap_end_beat_ = loop_end_beat_;
         loop_state_ = KidLoopState::OVERDUBBING;
+        loop_peaks_dirty_ = true; // the overdub changes the waveform
     }
     void StopOverdub()
     {
@@ -2109,7 +2171,17 @@ public:
         if(target == DisplayTarget::LOOP)
         {
             if(loop_.Empty()) return false;
-            ComputeWaveform(&loop_, peaks);
+            // The cached peaks (computed when the loop closes / an
+            // overdub ends). Recomputing here scanned the whole loop in
+            // SDRAM on every trim-knob detent, stalling the UI loop.
+            // After an overdub the cache is refreshed once, here.
+            if(loop_peaks_dirty_ && loop_state_ != KidLoopState::OVERDUBBING)
+            {
+                loop_peaks_dirty_ = false;
+                ComputeWaveform(&loop_, loop_wave_peaks_);
+            }
+            for(size_t s = 0; s < kKidWaveSlices; s++)
+                peaks[s] = loop_wave_peaks_[s];
             return true;
         }
         if(target == DisplayTarget::TEMP)
@@ -2166,20 +2238,27 @@ public:
             if(!IsLoopPlaying()) return -1.f;
             return GetLoopPosition();
         }
-        // Temp / slot: the position of a voice playing that source.
+        // Temp / slot: the position of the NEWEST sounding voice playing
+        // that source (an older one may still be ringing out; following
+        // it made the playhead jump backwards on a re-press).
+        const KidVoice* best = nullptr;
         for(size_t i = 0; i < kKidMaxPoly; i++)
         {
             const KidVoice& v = voices_[i];
-            if(!v.active || v.sine) continue;
+            if(!v.active || v.sine || v.env_target <= 0.f) continue;
+            if(v.src == &default_tone_) continue;
             const bool match =
                 (target == DisplayTarget::TEMP && v.is_temp)
                 || (target == DisplayTarget::SLOT && !v.is_temp && v.slot == slot);
             if(!match) continue;
-            if(v.end_frame <= v.start_frame) return -1.f;
-            float p = (v.pos - v.start_frame) / (v.end_frame - v.start_frame);
-            return daisysp::fclamp(p, 0.f, 1.f);
+            if(best == nullptr || v.seq > best->seq)
+                best = &v;
         }
-        return -1.f;
+        if(best == nullptr || best->end_frame <= best->start_frame)
+            return -1.f;
+        const float p = (best->pos - best->start_frame)
+                        / (best->end_frame - best->start_frame);
+        return daisysp::fclamp(p, 0.f, 1.f);
     }
 
     // ---- the audio callback ---------------------------------------------------
@@ -2812,6 +2891,7 @@ private:
         const float knob_speed = reverse_ ? -speed_ : speed_; // signed knob speed
 
         voice.key = key;
+        voice.seq = ++voice_seq_;
         voice.stream_ch = -1;
         voice.slot = -1;
         voice.is_temp = false;
@@ -3299,6 +3379,7 @@ private:
     KidSlotMeta temp_meta_;
 
     KidVoice voices_[kKidMaxPoly];
+    uint32_t voice_seq_ = 0; // KidVoice::seq counter
     daisy::FIFO<KidKeyRequest, 32> request_fifo;
 
     daisysp::Reverb* reverb_ = nullptr;
@@ -3394,6 +3475,7 @@ private:
     bool close_pending_ = false;
     size_t close_target_frames_ = 0;
     float loop_wave_peaks_[kKidWaveSlices] = {0.f};
+    bool  loop_peaks_dirty_ = false; // overdubbed since the peaks were computed
 
     // Auto-trim scratch (main loop only; max temp blocks = 7 s / 5 ms = 1400)
     float trim_peaks_[1400] = {0.f};
