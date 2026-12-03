@@ -165,42 +165,51 @@ int main(){
     eng.PollPitchBackfill();
     Check(eng.GetGuideBaseMidi(&m) && fabsf(m-57.f)<.1f, "a slot with no pitch gets one after loading");
   }
-  // 12. knob 1 snaps to notes (Steve Dec 3: "rotating knob just switches
-  // between good notes"). The same steps as KidPage::SnapSpeedTurn: a
-  // hidden continuous position, snapped to the nearest in-tune note for a
-  // sound whose pitch is 57.3 (a bit sharp of A3), swept click by click
-  // from 1x down through reverse and back up to 2x.
+  // 12. knob 1 slides while turning and lands on the closest note when it
+  // stops (Steve Dec 3: "rotating knob just switches between good notes";
+  // "while tuning, it should slide between notes but land on closest
+  // one"). The same steps as KidPage::SnapSpeedTurn / MaybeSettleSnap,
+  // for a sound whose pitch is 57.3 (a bit sharp of A3).
   {
     auto step=[](float v,int dir){ return fminf(1.f,fmaxf(0.f, v+dir*KidEngine::SpeedKnobStep(v,dir))); };
     const float base=57.3f;
-    float shadow=.5f, knob=.5f; bool all_on=true, ok_dir=true, saw_rev=false, saw_2x=false;
-    float max_jump=0, prev_signed=1.f; int notes=0;
+    float knob=.5f, landed=-1.f, shadow=.5f;
     auto turn=[&](int dir){
-      shadow=step(shadow,dir);
-      bool rev=false; const float mag=KidEngine::KnobToSpeed(shadow,&rev);
-      const float sn=KidEngine::SnapSpeedToNote(rev?-mag:mag, base);
-      knob=KidEngine::SignedSpeedToKnob(sn);
-      bool r2=false; const float applied=KidEngine::KnobToSpeed(knob,&r2);
-      const float m=base+12.f*log2f(applied);
-      if(fabsf(m-roundf(m))>.01f || r2!=(sn<0)) all_on=false;      // on a note, 1 cent
-      const float sgn=(r2?-1.f:1.f)*applied;
-      // position along the knob path (reverse = negative), must move with the turn
-      auto path=[](float s){ return s>=0? log2f(fmaxf(s,.01f))+8.f : -(log2f(fmaxf(-s,.01f))+8.f); };
-      const float d=path(sgn)-path(prev_signed);
-      if(d*dir < -1e-4f) ok_dir=false;
-      if(fabsf(d)>1e-4f){ notes++; if(!(sgn<0)==!(prev_signed<0)) max_jump=fmaxf(max_jump,fabsf(d)*12.f); }
-      prev_signed=sgn; if(r2) saw_rev=true; if(!r2 && applied>1.9f) saw_2x=true;
+      float start=knob;
+      if(start==landed) start = dir>0 ? fmaxf(start,shadow) : fminf(start,shadow);
+      knob=step(start,dir);
     };
-    for(int i=0;i<400;i++) turn(-1);
-    for(int i=0;i<800;i++) turn(+1);
-    printf("  snapped sweep: %d note changes, biggest step %.1f semitones\n", notes, max_jump);
-    Check(all_on, "every snapped speed lands on a note of the sound (within 1 cent), reverse included");
-    Check(ok_dir, "snapping never moves against the turn");
-    Check(saw_rev && saw_2x, "snapping still reaches reverse and 2x");
-    Check(max_jump < 2.5f, "snapped steps are a note or two, never a big leap");
-    // no detected pitch: semitone steps from the natural speed
-    const float s1=KidEngine::SnapSpeedToNote(1.02f, 0.f);
-    Check(fabsf(s1-1.f)<1e-4f, "no pitch: snaps to semitones from 1x");
+    auto land=[&](){
+      bool rev=false; const float mag=KidEngine::KnobToSpeed(knob,&rev);
+      const float sn=KidEngine::SnapSpeedToNote(rev?-mag:mag, base);
+      shadow=knob; knob=KidEngine::SignedSpeedToKnob(sn); landed=knob;
+    };
+    auto signed_speed=[&](){ bool r=false; float m=KidEngine::KnobToSpeed(knob,&r); return r?-m:m; };
+    auto on_note=[&](){ bool r=false; float m=KidEngine::KnobToSpeed(knob,&r); float x=base+12.f*log2f(m); return fabsf(x-roundf(x))<.01f; };
+    // a quick turn slides through the in-between pitches
+    knob=.5f; int off_note=0; for(int i=0;i<12;i++){ turn(+1); if(!on_note()) off_note++; }
+    Check(off_note>=8, "while turning, the pitch slides through in-between pitches");
+    land(); Check(on_note(), "when the knob stops, it lands on a note of the sound");
+    // the slowest turner: it lands after every click; it must still walk
+    // the whole knob, down through reverse and back up to 2x, always in
+    // the direction of the turn, landing on a note each time
+    knob=.5f; landed=-1.f; bool all_on=true, ok_dir=true, saw_rev=false, saw_top=false;
+    float prev=signed_speed();
+    auto path=[](float sp){ return sp>=0? log2f(fmaxf(sp,.01f))+8.f : -(log2f(fmaxf(-sp,.01f))+8.f); };
+    for(int pass=0;pass<2;pass++){
+      const int dir = pass==0 ? -1 : +1;
+      for(int i=0;i<(pass==0?400:800);i++){
+        turn(dir); land();
+        if(!on_note()) all_on=false;
+        const float sp=signed_speed();
+        if((path(sp)-path(prev))*dir < -1e-4f) ok_dir=false;
+        prev=sp; if(sp<0) saw_rev=true; if(sp>1.9f) saw_top=true;
+      }
+    }
+    Check(all_on, "every landing is on a note (within 1 cent), reverse included");
+    Check(ok_dir, "a slow turn, landing after every click, never goes backwards");
+    Check(saw_rev && saw_top, "a slow turn still reaches reverse and 2x");
+    Check(fabsf(KidEngine::SnapSpeedToNote(1.02f, 0.f)-1.f)<1e-4f, "no pitch: lands on semitones from 1x");
   }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;

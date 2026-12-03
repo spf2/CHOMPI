@@ -31,8 +31,9 @@
  *      loop's stored mode once it is playing (dim amber = pre).
  *    - Blue play key: tap to play/pause. Hold while paused -> jump to start.
  *    - Knob 1: speed/pitch normally; TEMPO while recording a loop
- *      (60-140 BPM, default 100). A plain turn snaps to in-tune notes
- *      (from the sound's detected pitch); press and rotate tunes freely.
+ *      (60-140 BPM, default 100). A plain turn slides, then lands on
+ *      the closest in-tune note (from the sound's detected pitch) when
+ *      the knob stops; press and rotate tunes freely, no landing.
  *      The pitch guide lives on the piano keys (amber between notes,
  *      green on the note).
  *    - Knobs 2/3: trim — the loop (fine, like a sample) when one is playing, the
@@ -178,6 +179,7 @@ namespace chompi
             // over the knob positions.
             if(trim_is_envelope_) SyncEnvKnobs(); else SyncTrimKnobs();
             SyncVolumeKnob();
+            MaybeSettleSnap();
             TrackSoundSettings();
             MaybeSaveTrim();
             MaybeSaveSampleVol();
@@ -611,9 +613,12 @@ namespace chompi
                 }
                 else
                 {
-                    // Plain turn: snaps to in-tune notes (Steve Dec 3:
+                    // Plain turn: slides, then lands on the closest
+                    // in-tune note when the knob stops (Steve Dec 3:
                     // "rotating knob just switches between good notes.
-                    // maybe press and rotate to turn off").
+                    // maybe press and rotate to turn off"; "while tuning,
+                    // it should slide between notes but land on closest
+                    // one").
                     SnapSpeedTurn(turns);
                     // Turning the speed knob shows the pitch guide on the
                     // keys (1 s hold after the last turn, then 0.4 s fade).
@@ -786,33 +791,63 @@ namespace chompi
             }
             return v;
         }
-        // Knob 1, plain turn: the speed snaps so the sound lands on a
-        // note. A hidden continuous position moves exactly like the free
-        // knob (same clicks, same curve, reverse included), and the speed
-        // is that position rounded to the nearest in-tune note: the
-        // sound's detected pitch decides what "in tune" means, so a flat
-        // recording is pulled onto real notes. With no detected pitch (or
-        // in per-key mode, where every key is its own sound) it snaps to
-        // semitone steps from the natural speed instead. The knob position
-        // is set to the snapped note, so the slot remembers the exact note
-        // and the guide shows green.
+        // Knob 1, plain turn: the pitch slides freely while the knob
+        // turns, then lands on the closest in-tune note once it stops
+        // (Steve Dec 3: "while tuning, it should slide between notes but
+        // land on closest one"). The landing waits kSnapSettleMs (200 ms)
+        // after the last click, and the engine's 40 ms glide carries the pitch
+        // onto the note. The sound's detected pitch decides what "in
+        // tune" means, so a flat recording is pulled onto real notes.
+        // With no detected pitch (or in per-key mode, where every key is
+        // its own sound) it lands on semitone steps from the natural
+        // speed. The knob position is set to the note, so the slot
+        // remembers the exact note and the guide turns green.
+        //
+        // A slow turn can land between clicks; the next click then starts
+        // from where the knob really was (the unsnapped position) when
+        // that is further along the turn, so landing never pulls a slow
+        // turn back onto the same note.
         void SnapSpeedTurn(int16_t turns)
         {
-            // Re-seed the hidden position whenever the knob was set some
-            // other way (free turn, reset, slot switch).
-            if(enc_values_[0] != snap_knob_)
-                snap_shadow_ = enc_values_[0];
-            snap_shadow_ = StepSpeedKnob(snap_shadow_, turns);
+            float start = enc_values_[0];
+            if(start == snap_landed_)
+                start = turns > 0 ? fmaxf(start, snap_shadow_)
+                                  : fminf(start, snap_shadow_);
+            enc_values_[0] = StepSpeedKnob(start, turns);
+            ApplyKnob(0);
+            snap_pending_ = true;
+            snap_turn_ms_ = daisy::System::GetNow();
+            snap_knob_ = enc_values_[0];
+        }
+        // Main loop: land a plain knob-1 turn on its note once the knob
+        // has rested. Skipped if the knob was set some other way since
+        // (a press-and-rotate, a reset, a slot switch) or knob 1 is the
+        // tempo now.
+        void MaybeSettleSnap()
+        {
+            if(!snap_pending_)
+                return;
+            if(daisy::System::GetNow() - snap_turn_ms_ < kSnapSettleMs)
+                return;
+            snap_pending_ = false;
+            if(enc_values_[0] != snap_knob_ || engine_->IsLoopRecording()
+               || engine_->IsLoopArmed())
+                return;
             bool rev = false;
-            const float mag = KidEngine::KnobToSpeed(snap_shadow_, &rev);
+            const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
             float base = 0.f;
             const bool use_pitch = !engine_->GetPerKeyMode() || engine_->TempWaiting();
             if(!use_pitch || !engine_->GetGuideBaseMidi(&base))
                 base = 0.f;
             const float snapped = KidEngine::SnapSpeedToNote(rev ? -mag : mag, base);
+            snap_shadow_ = enc_values_[0];
             enc_values_[0] = KidEngine::SignedSpeedToKnob(snapped);
-            snap_knob_ = enc_values_[0];
+            snap_landed_ = enc_values_[0];
             ApplyKnob(0);
+            // Keep the guide up a moment so the landing shows green.
+            const uint32_t until = daisy::System::GetNow() + kPitchGuideHoldMs;
+            if(pitch_guide_until_ < until)
+                pitch_guide_until_ = until;
         }
         // One quantized pitch step on knob 1 (speed, knob 0) or knob 5
         // (loop speed, knob 1): hold-and-rotate. Accumulates turns;
@@ -3034,10 +3069,19 @@ namespace chompi
         // speed). The chunk accumulates turns (0.25 per turn); the
         // fifth flag is which interval the next step uses.
         bool  quant_fifth_[2] = {false, false};
-        // Knob 1 snap: the hidden continuous position, and the knob value
-        // the last snap set (if the knob changed since, re-seed).
-        float snap_shadow_ = .5f;
-        float snap_knob_ = -1.f;
+        // Knob 1 snap: a plain turn waiting to land on its note, when it
+        // last turned, and the knob value it left (if the knob changed
+        // some other way since, the landing is skipped).
+        bool     snap_pending_ = false;
+        uint32_t snap_turn_ms_ = 0;
+        float    snap_knob_ = -1.f;
+        // Where the last landing put the knob, and where it was before.
+        float    snap_landed_ = -1.f;
+        float    snap_shadow_ = .5f;
+        // How long the knob rests before the pitch lands on the note:
+        // long enough that steady turning slides, short enough that the
+        // landing feels like part of letting go.
+        static const uint32_t kSnapSettleMs = 200;
         float quant_chunk_[2] = {0.f, 0.f};
 
         bool key_down_[40] = {false};
