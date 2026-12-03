@@ -1714,9 +1714,23 @@ namespace chompi
             }
         }
 
+        // Compose the frame, then ALWAYS send it. The boot phases (slot-load
+        // bar, battery bar, rainbow, smile) return early out of
+        // ComposeLeds. Before Dec 3 that early return also skipped
+        // fill_led_data(), so no boot frame ever reached the LEDs and the
+        // keys stayed dark through the whole boot (Steve Dec 3: the
+        // rainbow and smile never show). Stock TAPE/WAVE pages likewise
+        // call fill_led_data() at the end of every Draw.
         void DrawLeds()
         {
-            // Clear everything, then set what is lit. (fill_led_data sends it.)
+            ComposeLeds();
+            DrawBattWarning();
+            fill_led_data();
+        }
+
+        void ComposeLeds()
+        {
+            // Clear everything, then set what is lit. (DrawLeds sends it.)
             for(int i = 0; i < 25; i++)
                 SetSmtLedFloat(i, 0.f, 0.f, 0.f);
             for(int i = 0; i < 10; i++)
@@ -2357,9 +2371,14 @@ namespace chompi
                     }
                 }
             }
+        }
 
+        void DrawBattWarning()
+        {
             // ---- low-battery warning (non-blocking) ----
-            // When the battery is low and the device is unplugged,
+            // Drawn over every frame, boot phases included (DrawLeds
+            // calls it after ComposeLeds, so the boot's early returns
+            // can't skip it). When the battery is low and the device is unplugged,
             // LowBatteryLockoutCheck() records the warning start instead
             // of blocking MainLoop for 15 s (that freeze was the ~10 s
             // stall at boot). While the warning is active, flash all PTH
@@ -2376,8 +2395,6 @@ namespace chompi
                         SetPthLedFloat(i, 0.f, 0.f, 0.f);
                 }
             }
-
-            fill_led_data();
         }
 
         // ---- hold timings (all ms) ----
