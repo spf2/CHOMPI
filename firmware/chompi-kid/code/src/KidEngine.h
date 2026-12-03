@@ -1199,7 +1199,7 @@ public:
         if(pitch_backfill_mask_ == 0 && pitch_backfill_found_)
         {
             pitch_backfill_found_ = false;
-            RequestSaveSlotMeta();
+            RequestSaveSlotMeta("pitch");
         }
     }
     // Check a slot's pitch again (tests).
@@ -2142,6 +2142,7 @@ public:
             f_unlink(name);
             if(selected_slot_ == slot)
                 temp_waiting_ = false;
+            save_reason_ = "clear";
             const bool saved = SaveSlotMetaOrRetry();
             store_kind_ = StoreKind::NONE;
             store_active_ = false;
@@ -2158,6 +2159,7 @@ public:
                 // Save in place: the audio is already on the card; the
                 // edits live in the metadata. Write it now.
                 slot_meta_[slot].settings = cur_settings_;
+                save_reason_ = "save in place";
                 const bool saved = SaveSlotMetaOrRetry();
                 store_kind_ = StoreKind::NONE;
                 store_active_ = false;
@@ -2349,6 +2351,7 @@ public:
             // The slot's source/boundaries are now on disk. If the
             // metadata can't be written, the save failed as far as a
             // power cycle is concerned: show it.
+            save_reason_ = "store";
             const bool saved = SaveSlotMetaOrRetry();
             SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, store_slot_,
                            daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
@@ -2397,13 +2400,56 @@ public:
     // a save (sets a flag — safe from any context); the actual file I/O
     // happens in PollSaveMeta(), called from MainLoop only.
     // Request a deferred metadata save (safe from ISR or main loop).
-    void RequestSaveSlotMeta() { save_meta_pending_ = true; }
+    void RequestSaveSlotMeta(const char* why = "ui")
+    {
+        save_reason_ = why;
+        save_meta_pending_ = true;
+    }
+    // ---- kid_log.txt (debug, Dec 3) ----------------------------------------
+    // Settings weren't surviving a power cycle on Steve's device and the
+    // card gave no clue why, so this build writes a short log: a line at
+    // every boot (build tag, what the meta load found), one when the
+    // slots finish loading, one for every settings save (why, and ok or
+    // the failing step), and one when a settings change had no slot to
+    // be kept on. QueueLog is safe from any context (the UI's Draw runs
+    // in the audio ISR); the lines are written from the main loop.
+    static constexpr const char* kKidFwTag = "meta-log-1";
+    void QueueLog(const char* line)
+    {
+        const int i = log_q_head_;
+        const int next = (i + 1) % kLogQueue;
+        if(next == log_q_tail_)
+            return; // full: drop
+        strncpy(log_q_[i], line, sizeof(log_q_[i]) - 1);
+        log_q_[i][sizeof(log_q_[i]) - 1] = 0;
+        log_q_head_ = next;
+    }
+    void PollLog()
+    {
+        while(log_q_tail_ != log_q_head_)
+        {
+            AppendLog(log_q_[log_q_tail_]);
+            log_q_tail_ = (log_q_tail_ + 1) % kLogQueue;
+        }
+        if(!load_logged_ && !IsLoadingSlots())
+        {
+            load_logged_ = true;
+            int n = 0;
+            for(size_t s = 0; s < kKidNumSlots; s++)
+                if(SlotHasRecording((int)s)) n++;
+            char line[80];
+            snprintf(line, sizeof(line), "slots loaded: %d with a recording, selected slot %d\r\n",
+                     n, selected_slot_ + 1);
+            AppendLog(line);
+        }
+    }
     // Main loop only: perform a pending metadata save. Never call this
     // from Draw() / the audio ISR — it does synchronous FatFS I/O.
     // A failed save is retried (2 s apart, up to 3 more tries) so a
     // passing SD hiccup doesn't lose the settings.
     void PollSaveMeta()
     {
+        PollLog();
         const uint32_t now = daisy::System::GetNow();
         if(save_meta_pending_)
         {
@@ -2534,6 +2580,12 @@ public:
         if(fr != FR_OK)
             return MetaSaveFailed("rename", fr);
         meta_fail_until_ = 0;
+        {
+            char line[80];
+            snprintf(line, sizeof(line), "save (%s): ok, %u bytes\r\n",
+                     save_reason_ ? save_reason_ : "?", (unsigned)total);
+            AppendLog(line);
+        }
         return true;
     }
     bool MetaSaveFailed(const char* step, FRESULT fr)
@@ -2541,20 +2593,21 @@ public:
         meta_fail_count_++;
         meta_fail_until_ = daisy::System::GetNow() + 3000;
         if(meta_fail_until_ == 0) meta_fail_until_ = 1;
-        char line[64];
-        snprintf(line, sizeof(line), "meta save failed: %s, code %d (#%lu)\r\n",
-                 step, (int)fr, (unsigned long)meta_fail_count_);
+        char line[96];
+        snprintf(line, sizeof(line), "save (%s): FAILED at %s, code %d (#%lu)\r\n",
+                 save_reason_ ? save_reason_ : "?", step, (int)fr,
+                 (unsigned long)meta_fail_count_);
         AppendLog(line);
         return false;
     }
     // A short text log on the card (kid_log.txt), for problems that are
-    // otherwise invisible. Capped at 8 KB. Main loop only.
+    // otherwise invisible. Capped at 16 KB. Main loop only.
     void AppendLog(const char* line)
     {
         FIL& f = log_file_;
         if(f_open(&f, "kid_log.txt", FA_OPEN_ALWAYS | FA_WRITE) != FR_OK)
             return;
-        if(f_size(&f) < 8192)
+        if(f_size(&f) < 16384)
         {
             f_lseek(&f, f_size(&f));
             const UINT n = (UINT)strlen(line);
@@ -2569,17 +2622,33 @@ public:
     // already checked by then).
     bool LoadSlotMeta()
     {
+        char line[96];
+        snprintf(line, sizeof(line), "--- boot, firmware %s ---\r\n", kKidFwTag);
+        AppendLog(line);
         if(LoadSlotMetaFrom("kid_meta.bin"))
             return true;
         return LoadSlotMetaFrom("kid_meta.tmp");
+    }
+    // One line per load attempt: what the file held and what was used.
+    bool MetaLoadResult(const char* name, const char* what, long a, long b, bool ok)
+    {
+        char line[96];
+        snprintf(line, sizeof(line), "load %s: %s (%ld, %ld)\r\n", name, what, a, b);
+        AppendLog(line);
+        if(!ok)
+            for(size_t s = 0; s < kKidNumSlots; s++)
+                slot_meta_[s] = KidSlotMeta();
+        return ok;
     }
     bool LoadSlotMetaFrom(const char* name)
     {
         for(size_t s = 0; s < kKidNumSlots; s++)
             slot_meta_[s] = KidSlotMeta();
         FIL& f = meta_file_; // not a local: see SaveSlotMeta
-        if(f_open(&f, name, FA_READ) != FR_OK)
-            return false;
+        const FRESULT ofr = f_open(&f, name, FA_READ);
+        if(ofr != FR_OK)
+            return MetaLoadResult(name, "can't open, code/size", (long)ofr, 0, false);
+        const long fsize = (long)f_size(&f);
         // Header first (magic + version), so a v1 file (shorter slots)
         // is read with the v1 layout instead of failing the size check.
         uint8_t hdr[8];
@@ -2588,13 +2657,13 @@ public:
            || memcmp(hdr, "KIDM", 4) != 0)
         {
             f_close(&f);
-            return false;
+            return MetaLoadResult(name, "no valid header; size, bytes read", fsize, (long)br, false);
         }
         const uint8_t version = hdr[4];
         if(version < 1 || version > 5)
         {
             f_close(&f);
-            return false;
+            return MetaLoadResult(name, "unknown version; size, version", fsize, (long)version, false);
         }
         for(size_t s = 0; s < kKidNumSlots; s++)
         {
@@ -2605,7 +2674,7 @@ public:
                 if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
                 {
                     f_close(&f);
-                    return false;
+                    return MetaLoadResult(name, "cut short; size, at slot", fsize, (long)s + 1, false);
                 }
                 m.source = (KidSlotSource)d.source;
                 if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
@@ -2631,7 +2700,7 @@ public:
                 if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
                 {
                     f_close(&f);
-                    return false;
+                    return MetaLoadResult(name, "cut short; size, at slot", fsize, (long)s + 1, false);
                 }
                 m.source = (KidSlotSource)d.source;
                 if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
@@ -2657,7 +2726,7 @@ public:
                 if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
                 {
                     f_close(&f);
-                    return false;
+                    return MetaLoadResult(name, "cut short; size, at slot", fsize, (long)s + 1, false);
                 }
                 m.source = (KidSlotSource)d.source;
                 if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
@@ -2683,7 +2752,7 @@ public:
                 if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
                 {
                     f_close(&f);
-                    return false;
+                    return MetaLoadResult(name, "cut short; size, at slot", fsize, (long)s + 1, false);
                 }
                 m.source = (KidSlotSource)d.source;
                 if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
@@ -2711,7 +2780,7 @@ public:
                 if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
                 {
                     f_close(&f);
-                    return false;
+                    return MetaLoadResult(name, "cut short; size, at slot", fsize, (long)s + 1, false);
                 }
                 m.source = (KidSlotSource)d.source;
                 if(m.source != KidSlotSource::MIC && m.source != KidSlotSource::LOOP)
@@ -2739,7 +2808,7 @@ public:
             }
         }
         f_close(&f);
-        return true;
+        return MetaLoadResult(name, "ok; size, version", fsize, (long)version, true);
     }
 
     // ---- timing display helpers (main loop) -----------------------------------
@@ -4099,7 +4168,13 @@ private:
     KidMetaFile meta_buf_ __attribute__((aligned(32)));
     uint8_t     meta_check_[128] __attribute__((aligned(32)));
     FIL         log_file_ __attribute__((aligned(32)));
-    char        log_buf_[64] __attribute__((aligned(32)));
+    char        log_buf_[128] __attribute__((aligned(32)));
+    static constexpr int kLogQueue = 8;
+    char        log_q_[kLogQueue][96];
+    volatile int log_q_head_ = 0;
+    volatile int log_q_tail_ = 0;
+    bool        load_logged_ = false;
+    const char* volatile save_reason_ = "?";
     uint32_t    meta_fail_until_ = 0;
     uint32_t    meta_fail_count_ = 0;
     uint32_t    meta_retry_at_ = 0;

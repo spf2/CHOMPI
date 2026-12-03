@@ -89,6 +89,16 @@ int main(){
     Boot();
     Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "an interrupted publish still loads (from kid_meta.tmp)");
   }
+  // kid_log.txt: every boot and every save attempt is written down
+  {
+    MainLoopPass(); Run(4); MainLoopPass();
+    eng->RequestSaveSlotMeta("test"); MainLoopPass();
+    const std::string log(memfs()["kid_log.txt"].begin(), memfs()["kid_log.txt"].end());
+    printf("---- kid_log.txt ----\n%s---------------------\n", log.c_str());
+    Check(log.find("--- boot, firmware ")!=std::string::npos, "kid_log.txt says the firmware at every boot");
+    Check(log.find("load kid_meta")!=std::string::npos, "kid_log.txt says how kid_meta loaded");
+    Check(log.find("save (test): ok")!=std::string::npos, "kid_log.txt says when a save works");
+  }
   printf("  SD transfers through stack memory: %d\n", dma_unsafe());
   Check(dma_unsafe()==0, "no SD file or transfer buffer on the stack (the card's DMA can't reach it on the Daisy)");
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);

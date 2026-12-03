@@ -1374,7 +1374,7 @@ namespace chompi
             if(slot < 0)
                 return;
             engine_->SetSlotSettings(slot, CurrentSoundSettings());
-            engine_->RequestSaveSlotMeta();
+            engine_->RequestSaveSlotMeta("switch");
             settings_dirty_ = false;
         }
         void TrackSoundSettings()
@@ -1400,11 +1400,27 @@ namespace chompi
                     settings_dirty_ = true;             // SD, debounced
                     settings_change_time_ = now_;
                 }
+                else if(settings_booted_
+                        && now_ - settings_skip_log_ms_ >= 3000)
+                {
+                    // TEMP (meta-log build): say why a change isn't kept.
+                    settings_skip_log_ms_ = now_;
+                    const int sel = engine_->GetSelectedSlot();
+                    char line[96];
+                    snprintf(line, sizeof(line),
+                             "settings change not kept: perkey %d temp %d"
+                             " rec %d sel %d has %d\r\n",
+                             engine_->GetPerKeyMode() ? 1 : 0,
+                             engine_->TempWaiting() ? 1 : 0,
+                             engine_->IsRecording() ? 1 : 0, sel,
+                             engine_->SlotHasRecording(sel) ? 1 : 0);
+                    engine_->QueueLog(line);
+                }
             }
             if(settings_dirty_ && now_ - settings_change_time_ >= 1000)
             {
                 settings_dirty_ = false;
-                engine_->RequestSaveSlotMeta();
+                engine_->RequestSaveSlotMeta("settings");
             }
         }
         // New sample (the temp): knob 1 speed back to 1x (forward). Knob
@@ -1649,7 +1665,7 @@ namespace chompi
                 // Deferred: the actual SD write happens in MainLoop
                 // (PollSaveMeta) — never do FatFS I/O from Draw(), which
                 // runs in the audio ISR. See KidEngine::RequestSaveSlotMeta.
-                engine_->RequestSaveSlotMeta();
+                engine_->RequestSaveSlotMeta("trim");
             }
         }
 
@@ -1664,7 +1680,7 @@ namespace chompi
             {
                 env_dirty_ = false;
                 // Deferred (see MaybeSaveTrim): SD write in MainLoop only.
-                engine_->RequestSaveSlotMeta();
+                engine_->RequestSaveSlotMeta("env");
             }
         }
 
@@ -1728,7 +1744,7 @@ namespace chompi
             {
                 sample_vol_dirty_ = false;
                 // Deferred (see MaybeSaveTrim): SD write in MainLoop only.
-                engine_->RequestSaveSlotMeta();
+                engine_->RequestSaveSlotMeta("volume");
             }
         }
 
@@ -2458,8 +2474,9 @@ namespace chompi
                         fade = 1.f - (float)(boot_el - smile_start - kBootSmileMs)
                                    / (float)kDisplayFadeMs;
                     // Eyes (panel LEDs).
-                    SetPthLedFloat(kBootEyePthL, fade, fade, fade);
-                    SetPthLedFloat(kBootEyePthR, fade, fade, fade);
+                    // TEMP (meta-log build): green eyes say this build runs.
+                    SetPthLedFloat(kBootEyePthL, 0.f, fade, 0.f);
+                    SetPthLedFloat(kBootEyePthR, 0.f, fade, 0.f);
                     // Mouth ends (black keys).
                     SetSmtLedFloat(led_map[kBootMouthBlackL],
                                    fade, fade, fade); // D#3
@@ -3010,6 +3027,7 @@ namespace chompi
         KidSoundSettings last_settings_;
         bool settings_dirty_ = false;
         uint32_t settings_change_time_ = 0;
+        uint32_t settings_skip_log_ms_ = 0;
         bool settings_booted_ = false;
         uint32_t trim_change_time_ = 0;
         // Per-slot envelope persistence: the meta file is written 1 s
