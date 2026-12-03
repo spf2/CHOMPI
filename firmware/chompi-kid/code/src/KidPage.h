@@ -266,6 +266,25 @@ namespace chompi
                 if(pressed)
                 {
                     key_down_[buttonID] = true;
+                    // A key press while select is armed (CHOMPI tapped
+                    // first) is a slot operation, not a note: a tap
+                    // selects (recalls) the slot, a hold >= 1 s stores
+                    // into it (TickHolds). It starts the store-hold
+                    // timer and plays nothing (Dec 3: Steve — the live
+                    // sound shouldn't play during a save or restore).
+                    // The release still queues a note-off, which is a
+                    // no-op with no voice on this key.
+                    if(now < select_armed_until_)
+                    {
+                        store_pending_ = true;
+                        store_key_ = (int)buttonID;
+                        store_slot_ = (int)midi - 48;
+                        store_key_time_ = now;
+                        select_armed_until_ = 0; // consumed
+                        if(timing_on_)
+                            StartTimingFade();
+                        return true;
+                    }
                     // Pressing a key hides the timing display (it lights
                     // the very keys you're playing on) — unless the key
                     // plays the very sound the display is showing (the
@@ -286,18 +305,6 @@ namespace chompi
                         }
                         else
                             StartTimingFade();
-                    }
-                    // A key press while select is armed starts a store-hold
-                    // timer (release < 1 s = select, hold >= 1 s = store).
-                    // The note still sounds while he holds it. Any key
-                    // (white or black) is a slot now.
-                    if(now < select_armed_until_)
-                    {
-                        store_pending_ = true;
-                        store_key_ = (int)buttonID;
-                        store_slot_ = (int)midi - 48;
-                        store_key_time_ = now;
-                        select_armed_until_ = 0; // consumed
                     }
                     // Claim a stream channel for a loop-sourced slot (main
                     // loop file I/O — the ISR must never open a file).
