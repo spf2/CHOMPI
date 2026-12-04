@@ -1685,6 +1685,14 @@ namespace chompi
                     SetKeysSpeedKnob(.5f); // the synth: normal pitch to start
                 ResetCommonPageState();
             }
+            // The picked key blinks blue a few times (controls-23, Dec 4,
+            // Steve: "when slecting a sample in chromatic mode it should
+            // blink the selected sample briefly").
+            if(engine_->SlotHasRecording(slot))
+            {
+                pick_blink_key_ = key;
+                pick_blink_start_ = now_;
+            }
         }
         // CHOMPI, then yellow: the knobs edit the loop (trim, volume).
         void PickLoop()
@@ -3118,6 +3126,20 @@ namespace chompi
             else
                 DrawPadTuner();
 
+            // Picked a sample (one-sound mode): its key blinks blue, on top.
+            if(pick_blink_key_ >= 0)
+            {
+                const uint32_t t = now_ - pick_blink_start_;
+                const int ks = (int)key_map[pick_blink_key_] - 48;
+                if(per_key || t >= kPickBlinkMs || ks < 0 || ks >= 25
+                   || !engine_->SlotHasRecording(ks))
+                    pick_blink_key_ = -1;
+                else if((t / kPickBlinkHalfMs) % 2 == 0)
+                    SetSmtLedFloat(led_map[pick_blink_key_], kSampleR, kSampleG, kSampleB);
+                else
+                    SetSmtLedFloat(led_map[pick_blink_key_], 0.f, 0.f, 0.f);
+            }
+
             // ---- CHOMPI button LED (PTH 0) ----
             // Priority: recording (solid red) > save failed (solid red,
             // like the key) > saving (blinking blue, in step with the
@@ -3529,6 +3551,8 @@ namespace chompi
         static const uint32_t kStoreBlinkMs = 2000;   // clear blink, min 2 s
         static const uint32_t kKeepBlinkMinMs = 1000; // keep: blink until written, at least 2 blinks
         static const uint32_t kKeepSolidMs = 1500;    // keep: then solid blue this long
+        static const uint32_t kPickBlinkMs = 750;     // pick: three blue blinks
+        static const uint32_t kPickBlinkHalfMs = 125;
         static const uint32_t kPitchGuideHoldMs = 1000; // guide hold after knob 1
         static const uint32_t kPitchGuideFadeMs = 400;  // guide fade-out
         static const uint32_t kDecayShowMs = 1000;      // ring shows decay after knob 5
@@ -3676,6 +3700,8 @@ namespace chompi
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;
         int store_blink_key_ = -1; // SwId blinking blue while storing
+        int pick_blink_key_ = -1;  // SwId blinking blue after a pick (one-sound mode)
+        uint32_t pick_blink_start_ = 0;
         uint32_t seen_undo_count_ = 0; // engine undos the knobs have followed
         uint32_t store_blink_until_ = 0;
         uint32_t store_blink_start_ = 0; // blink phase starts on (blue)

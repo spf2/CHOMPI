@@ -665,6 +665,29 @@ extern bool g_fail_writes;
 static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
 static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
 static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
+static void PickBlink(){
+  printf("--- one-sound mode: a picked sample's key blinks blue briefly ---\n");
+  PowerOn(false);
+  Record(1200); KeepOn(3); Wait(3000);
+  Record(1200); KeepOn(7); Wait(3000);
+  const float* k = led_smt[KidPage::led_map[Key(3)]];
+  Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3));
+  int on = 0, off = 0, flips = 0; bool was = Blue(k);
+  for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 10)){ const bool b = Blue(k); if(b) on++; else if(Dark(k)) off++; if(b != was) flips++; was = b; } }
+  printf("  first 600 ms: blue %d, dark %d, changes %d\n", on, off, flips);
+  Check(eng->GetSelectedSlot() == 3 && on > 0 && off > 0 && flips >= 3, "the picked key blinks blue");
+  Wait(400);
+  flips = 0; was = Dark(k);
+  for(int i = 0; i < 1000; i++){ Wait(1); if(!(i % 10)){ if(Dark(k) != was) flips++; was = Dark(k); } }
+  Check(flips == 0 && eng->SlotHasRecording(3), "then it stops blinking");
+  PowerOn(true);
+  Record(1200); Wait(4000);
+  Tap(CHOMPI); Press(Key(0)); Wait(60); Release(Key(0));
+  const float* p0 = led_smt[KidPage::led_map[Key(0)]];
+  off = 0; for(int i = 0; i < 700; i++){ Wait(1); if(!(i % 10) && Dark(p0)) off++; }
+  Check(off == 0, "per-key: a picked pad doesn't blink");
+}
+
 static void KeepLights(){
   printf("--- keeping a sound: the key blinks blue with CHOMPI, then goes solid ---\n");
   PowerOn(false);
@@ -1527,7 +1550,7 @@ static void PerKeyEdit(){
   Check(eng->SlotHasRecording(0), "and undo brings the cleared pad back");
 }
 int main(){
-  if(getenv("ONLY")){ PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1546,6 +1569,7 @@ int main(){
   ActiveKeyBlue();
   LoopOrSound();
   KeepLights();
+  PickBlink();
   KnobTaps();
   HandsFree();
   Synth();
