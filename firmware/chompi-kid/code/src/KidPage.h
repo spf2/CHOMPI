@@ -280,34 +280,42 @@ namespace chompi
                     }
                     else if(now - chompi_press_time_ < kChompiHoldMs)
                     {
-                        // A tap. A second tap within the double-tap
-                        // window arms HANDS-FREE recording instead of
-                        // slot-select (Dec 4, Steve): CHOMPI blinks red
-                        // and the recording starts at the first loud
-                        // sound. The first tap's arming is cancelled,
-                        // so the slot indicators never visibly flicker.
-                        if(now - last_chompi_tap_time_ <= kDoubleTapMs
-                           && now < select_armed_until_
-                           && !engine_->IsLoopRecording()
-                           && !engine_->IsLoopArmed())
-                        {
-                            select_armed_until_ = 0;
-                            last_chompi_tap_time_ = 0;
-                            engine_->CancelPreroll();
-                            engine_->ArmHandsFree(PickRecordSource());
-                            loop_picked_ = false;
-                            return true;
-                        }
+                        // A tap (Dec 4, option B): one tap = pick a key
+                        // next, two = throw the waiting sound away, three
+                        // = arm hands-free. Taps count when each comes
+                        // within kDoubleTapMs of the last; TickHolds
+                        // settles two taps once the window has passed, so
+                        // a third can still make it hands-free. One tap
+                        // arms the key pick at once (a quick tap, then a
+                        // key, works), but its lights wait for the window.
+                        if(chompi_taps_ > 0 && now - last_chompi_tap_time_ <= kDoubleTapMs)
+                            chompi_taps_++;
                         else
+                            chompi_taps_ = 1;
+                        last_chompi_tap_time_ = now;
+                        if(chompi_taps_ == 1)
                         {
-                            // A tap arms slot-select for the next key.
                             select_armed_until_ = now + kSelectWindowMs;
-                            last_chompi_tap_time_ = now;
+                            select_shown_at_ = now + kDoubleTapMs;
                             // The wave on the white keys goes away, so the
                             // keys show only lit = full, dark = empty
                             // (Dec 4, Steve: "why black only??"). A trim
                             // knob turn brings it back.
                             HideTimingDisplay();
+                        }
+                        else if(chompi_taps_ == 2)
+                            select_armed_until_ = 0;
+                        else
+                        {
+                            chompi_taps_ = 0;
+                            select_armed_until_ = 0;
+                            if(!engine_->IsLoopRecording() && !engine_->IsLoopArmed())
+                            {
+                                engine_->CancelPreroll();
+                                engine_->ArmHandsFree(PickRecordSource());
+                                loop_picked_ = false;
+                                return true;
+                            }
                         }
                     }
                     // A long hold that did not start a recording (e.g. the
@@ -341,6 +349,8 @@ namespace chompi
                         store_slot_ = (int)midi - 48;
                         store_key_time_ = now;
                         select_armed_until_ = 0; // consumed
+                        chompi_taps_ = 0;
+                        gesture_key_ = (int)buttonID;
                         if(timing_on_)
                             StartTimingFade();
                         return true;
@@ -383,11 +393,15 @@ namespace chompi
                 {
                     key_down_[buttonID] = false;
                     engine_->QueueNoteOff((int)buttonID);
+                    if(gesture_key_ == (int)buttonID)
+                        gesture_key_ = -1;
                     if(store_pending_ && store_key_ == (int)buttonID)
                     {
-                        if(now - store_key_time_ < kClearHoldMs)
+                        // A tap recalls (or picks the theremin). Once the
+                        // key has started blinking (a store or clear
+                        // coming), letting go early does nothing.
+                        if(now - store_key_time_ < kHoldShowMs)
                             KeyTap(store_slot_, (int)buttonID);
-                        // A 3 s hold already cleared it in TickHolds().
                         store_pending_ = false;
                         store_key_ = -1;
                     }
@@ -478,13 +492,18 @@ namespace chompi
                 else if(released)
                 {
                     knob_hold_[3].held = false;
-                    if(!knob_hold_[3].reset_done && !knob_hold_[3].turned)
+                    if(!knob_hold_[3].turned)
                     {
-                        fx_page_ = (fx_page_ + 1) % 4;
+                        // A double tap resets all FX (option B): the first
+                        // tap's page step is undone, then the reset.
+                        const bool dbl = KnobDoubleTap(3, now);
+                        fx_page_ = (fx_page_ + (dbl ? 3 : 1)) % 4;
                         engine_->SetFxPage(fx_page_);
                         // Each page remembers its own amount: the knob
                         // follows the new page.
                         enc_values_[3] = fx_amount_pos_[fx_page_];
+                        if(dbl)
+                            ResetKnob(3);
                     }
                 }
                 return true;
@@ -515,6 +534,9 @@ namespace chompi
                 else if(released)
                 {
                     knob_hold_[5].held = false;
+                    // A double tap resets the three volumes (option B).
+                    if(!knob_hold_[5].turned && KnobDoubleTap(5, now))
+                        ResetKnob(5);
                     SyncVolumeKnob();
                 }
                 return true;
@@ -548,9 +570,13 @@ namespace chompi
                     if(!knob_hold_[k].turned && !knob_hold_[k].reset_done
                        && now - knob_hold_[k].time < kKnobTapMs)
                     {
+                        // A double tap resets the knob (option B): the
+                        // first tap's page flip is flipped back first, so
+                        // the reset lands on the page he was on.
+                        const bool dbl = KnobDoubleTap(k, now);
                         // On the synth, knobs 2/3 are wobble and ring:
                         // there's no fade page to flip to.
-                        if(!SynthPicked())
+                        if(!SynthPicked() && !(dbl && !knob_flipped_[k]))
                         {
                             trim_is_envelope_ = !trim_is_envelope_;
                             fade_page_touch_ms_ = now;
@@ -558,7 +584,12 @@ namespace chompi
                             else SyncTrimKnobs(true);
                             ApplyKnob(1);
                             ApplyKnob(2);
+                            knob_flipped_[k] = !dbl;
                         }
+                        else
+                            knob_flipped_[k] = false;
+                        if(dbl)
+                            ResetKnob(k);
                     }
                 }
                 return true;
@@ -586,6 +617,11 @@ namespace chompi
                 else if(released)
                 {
                     knob_hold_[k].held = false;
+                    // A double tap resets the knob (option B).
+                    if(!knob_hold_[k].turned
+                       && now - knob_hold_[k].time < kKnobTapMs
+                       && KnobDoubleTap(k, now))
+                        ResetKnob(k);
                 }
                 return true;
             }
@@ -1324,6 +1360,7 @@ namespace chompi
                 engine_->StartTempRecord(PickRecordSource());
                 chompi_hold_recorded_ = true;
                 select_armed_until_ = 0; // not a tap anymore
+                chompi_taps_ = 0;
             }
 
             // A hands-free take that just started: a new sound is coming,
@@ -1331,19 +1368,43 @@ namespace chompi
             if(engine_->TakeHandsFreeStarted())
                 record_latched_ = true;
 
-            // ---- CHOMPI, then hold a key with a sound 3 s -> clear it ----
-            // (Deferred: the SD work runs in the main loop, PollBeginStore.)
-            // The key fills red while held (ComposeLeds). An empty key has
-            // nothing to clear, so its hold does nothing.
-            if(store_pending_ && now - store_key_time_ >= kClearHoldMs)
+            // ---- two CHOMPI taps: throw the waiting sound away ----
+            if(chompi_taps_ > 0 && now - last_chompi_tap_time_ > kDoubleTapMs)
             {
-                if(engine_->SlotHasRecording(store_slot_))
+                if(chompi_taps_ == 2)
+                    DiscardWaiting();
+                chompi_taps_ = 0;
+            }
+
+            // ---- CHOMPI, then hold a key (option B) ----
+            // A sound waiting: hold 1 s to keep it there (over what's
+            // there, if anything). Nothing waiting: hold a key with a
+            // sound 2 s to clear it. (Deferred: the SD work runs in the
+            // main loop, PollBeginStore.) The key blinks from 300 ms
+            // (ComposeLeds): blue to keep, white to clear.
+            if(store_pending_)
+            {
+                const uint32_t held = now - store_key_time_;
+                if(CanKeep())
+                {
+                    if(held >= kKeepHoldMs)
+                    {
+                        engine_->RequestKeep(store_slot_);
+                        store_blink_key_ = store_key_;
+                        store_blink_start_ = store_key_time_ + kHoldShowMs;
+                        store_blink_until_ = now + kKeepBlinkMinMs;
+                        store_solid_until_ = 0;
+                        loop_picked_ = false;
+                        store_pending_ = false;
+                        store_key_ = -1;
+                    }
+                }
+                else if(held >= kClearHoldMs && engine_->SlotHasRecording(store_slot_))
                 {
                     engine_->RequestClear(store_slot_);
-                    StartStoreBlink(store_key_, kStoreBlinkMs);
+                    store_pending_ = false;
+                    store_key_ = -1;
                 }
-                store_pending_ = false;
-                store_key_ = -1;
             }
 
             // ---- yellow held 3 s -> clear the loop ----
@@ -1378,21 +1439,7 @@ namespace chompi
                 SyncTrimKnobs(true);
             }
 
-            // ---- hold any knob ~3 s -> reset that knob to its default ----
-            // A turn while held suppresses it (turning = adjusting, not
-            // resetting). The ring fills up as you hold (see DrawLeds)
-            // so the reset is visible before it triggers. Fires once
-            // per hold.
-            for(int k = 0; k < 6; k++)
-            {
-                if(knob_hold_[k].held && !knob_hold_[k].reset_done
-                   && !knob_hold_[k].turned
-                   && now - knob_hold_[k].time >= kKnobResetMs)
-                {
-                    ResetKnob(k);
-                    knob_hold_[k].reset_done = true;
-                }
-            }
+            // (Knobs reset on a double tap now, in OnButton.)
         }
 
         // ---- clean state for a new recording (Steve Dec 3) ----
@@ -1457,6 +1504,36 @@ namespace chompi
         // with its edits; with nothing to keep, pick the synth.
         // A key with a sound: pick it (a waiting sound is dropped). A tap
         // never overwrites a kept sound.
+        // A sound to keep: one waiting, or the loop picked with CHOMPI.
+        bool CanKeep() const
+        {
+            return engine_->TempWaiting()
+                || (loop_picked_ && !engine_->IsLoopEmpty());
+        }
+        // Two CHOMPI taps (option B): throw the waiting sound away. The
+        // keys go back to the sound picked before, with its own speed,
+        // or to the theremin if none was.
+        void DiscardWaiting()
+        {
+            if(!engine_->TempWaiting())
+                return;
+            engine_->DiscardTemp();
+            const int sel = engine_->GetSelectedSlot();
+            const bool had = engine_->SlotHasRecording(sel)
+                && (!engine_->GetPerKeyMode() || engine_->HasPick());
+            if(had)
+                ApplySoundSettings(engine_->GetSlotSettings(sel));
+            else
+            {
+                enc_values_[0] = .5f;
+                engine_->SetSpeedKnob(enc_values_[0]);
+                quant_fifth_[0] = false;
+                quant_chunk_[0] = 0.f;
+                snap_pending_ = false;
+            }
+            ResetCommonPageState();
+            HideTimingDisplay();
+        }
         // The key blinks blue from this moment, CHOMPI in step with it.
         void StartStoreBlink(int key, uint32_t min_ms)
         {
@@ -1473,13 +1550,10 @@ namespace chompi
             {
                 const bool can_keep = engine_->TempWaiting()
                     || (loop_picked_ && !engine_->IsLoopEmpty());
+                // Keeping takes a hold now (option B): a tap on a dark
+                // key with a sound waiting does nothing.
                 if(can_keep)
-                {
-                    engine_->RequestKeep(slot);
-                    StartStoreBlink(key, kKeepBlinkMinMs);
-                    loop_picked_ = false;
                     return;
-                }
             }
             loop_picked_ = false;
             if(engine_->GetPerKeyMode())
@@ -2658,7 +2732,9 @@ namespace chompi
             // Slot "has a recording" indicators — ONLY while CHOMPI is armed.
             // While armed the wave isn't drawn: the keys show only which
             // hold a sound.
-            const bool armed = (now_ < select_armed_until_);
+            // The pick lights wait out the CHOMPI tap window, so two or
+            // three taps never flash them.
+            const bool armed = (now_ < select_armed_until_) && now_ >= select_shown_at_;
             // Per-key: every pad with a sound is lit all the time, and a
             // pad without one stays dark (Dec 4, Steve: "in per-key mode,
             // all the keys with samples should be lit").
@@ -2694,16 +2770,6 @@ namespace chompi
                         SetSmtLedFloat(led_map[slot_swid_[sel]], 1.f, 1.f, 1.f);
                 }
             }
-            // CHOMPI, then holding a key with a sound: it fills red over
-            // 3 s, then clears.
-            if(store_pending_ && store_key_ >= 0 && engine_->SlotHasRecording(store_slot_)
-               && now_ - store_key_time_ >= 300)
-            {
-                const float prog = daisysp::fclamp(
-                    (float)(now_ - store_key_time_) / (float)kClearHoldMs, 0.f, 1.f);
-                SetSmtLedFloat(led_map[store_key_], prog, 0.f, 0.f);
-            }
-
             // Pressed keys: blue while armed, white otherwise.
             // Per-key: a pad without a sound never lights, even pressed
             // (Dec 4, Steve: "should not flash when tapped").
@@ -2712,14 +2778,41 @@ namespace chompi
                 const int ks = (int)key_map[sw] - 48;
                 if(per_key && ks >= 0 && ks < 25 && !engine_->SlotHasRecording(ks))
                     continue;
-                if(!key_down_[sw]
-                   || (store_pending_ && sw == store_key_
-                       && engine_->SlotHasRecording(store_slot_)))
+                // A key pressed after a CHOMPI tap isn't a note: its
+                // lights are the keep / clear blinks, and a cleared key
+                // stays dark while still held.
+                if(!key_down_[sw] || sw == gesture_key_)
                     continue;
                 if(armed)
                     SetSmtLedFloat(led_map[sw], .3f, .5f, 1.f);
                 else
                     SetSmtLedFloat(led_map[sw], 1.f, 1.f, 1.f);
+            }
+
+            // CHOMPI, then holding a key (option B; Dec 4, Steve: "if you
+            // next hit a key that was white (had a sample) then it should
+            // blink as you hold it, then go dark when cleared. (also the
+            // chompi key should blink white with the piano key)"). From
+            // 300 ms the key blinks with CHOMPI: blue when a sound waits
+            // to go there, white when its sound is about to be cleared.
+            int hold_blink = 0; // 0 none, 1 blue (keep), 2 white (clear)
+            bool hold_blink_on = false;
+            if(store_pending_ && store_key_ >= 0
+               && now_ - store_key_time_ >= kHoldShowMs)
+            {
+                if(CanKeep())
+                    hold_blink = 1;
+                else if(engine_->SlotHasRecording(store_slot_))
+                    hold_blink = 2;
+                hold_blink_on = ((now_ - store_key_time_ - kHoldShowMs) / 250) % 2 == 0;
+                if(hold_blink == 1)
+                    SetSmtLedFloat(led_map[store_key_], 0.f, hold_blink_on ? .4f : 0.f,
+                                   hold_blink_on ? 1.f : 0.f);
+                else if(hold_blink == 2)
+                {
+                    const float w = hold_blink_on ? 1.f : 0.f;
+                    SetSmtLedFloat(led_map[store_key_], w, w, w);
+                }
             }
 
             // Keeping a sound (Dec 4, Steve: "the key should turn blue, like
@@ -2813,6 +2906,16 @@ namespace chompi
             }
             else if(store_failed)
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+            else if(hold_blink == 1)
+            {
+                if(hold_blink_on)
+                    SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
+            }
+            else if(hold_blink == 2)
+            {
+                if(hold_blink_on)
+                    SetPthLedFloat(kPthChompi, 1.f, 1.f, 1.f);
+            }
             else if(storing)
             {
                 if(store_blink_on)
@@ -3085,41 +3188,7 @@ namespace chompi
                 SetPthLedFloat(kPthVol, br, br, br); // white = master
             }
 
-            // ---- per-knob reset hold: the ring fills up as you hold ----
-            // While a knob is held still, its LED shows the hold progress
-            // instead of its value: brightness ramps 0 -> 1 over the 3 s,
-            // so the reset is visible before it triggers. A turn while
-            // held cancels the fill (turning = adjusting, not resetting).
-            for(int k = 0; k < 6; k++)
-            {
-                if(!knob_hold_[k].held || knob_hold_[k].reset_done
-                   || knob_hold_[k].turned)
-                    continue;
-                const uint32_t held_ms = now_ - knob_hold_[k].time;
-                {
-                    // Red fill, brightness = progress (Dec 4 controls: every
-                    // 3 s reset fills red). Knob 5 has two LEDs (PTH 5 +
-                    // 6); knob 6 is PTH 9; the rest are PTH k+1. The first
-                    // 300 ms show nothing, so a tap never flashes red.
-                    if(held_ms < 300)
-                        continue;
-                    const float prog = daisysp::fclamp(
-                        (float)held_ms / (float)kKnobResetMs, 0.f, 1.f);
-                    if(k == 4)
-                    {
-                        SetPthLedFloat(5, prog, 0.f, 0.f);
-                        SetPthLedFloat(6, prog, 0.f, 0.f);
-                    }
-                    else if(k == 5)
-                    {
-                        SetPthLedFloat(kPthVol, prog, 0.f, 0.f);
-                    }
-                    else
-                    {
-                        SetPthLedFloat(k + 1, prog, 0.f, 0.f);
-                    }
-                }
-            }
+            // (Knobs reset on a double tap now: no hold fill.)
         }
 
         void DrawBattWarning()
@@ -3149,7 +3218,9 @@ namespace chompi
         // ---- hold timings (all ms) ----
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
         static const uint32_t kDoubleTapMs = 400;     // two CHOMPI taps -> latch record
-        static const uint32_t kClearHoldMs = 3000;    // CHOMPI, then hold a key -> clear it
+        static const uint32_t kClearHoldMs = 2000;    // CHOMPI, then hold a key with a sound (nothing waiting) -> clear it
+        static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a key (sound waiting) -> keep it there
+        static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kResetHoldMs = 3000;    // hold any control -> reset
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
         static const uint32_t kSelectWindowMs = 2000; // CHOMPI tap -> key window
@@ -3311,6 +3382,9 @@ namespace chompi
         bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;
         uint32_t select_armed_until_ = 0;
+        uint32_t select_shown_at_ = 0; // the pick lights wait out the tap window
+        int chompi_taps_ = 0;          // CHOMPI taps in a row (option B)
+        int gesture_key_ = -1;         // key pressed after a CHOMPI tap, until let go
         // Latched recording (double-tap CHOMPI): keeps recording with
         // no button held until a tap stops it.
         bool record_latched_ = false;
@@ -3358,6 +3432,20 @@ namespace chompi
             bool reset_done = false;
         };
         KnobHold knob_hold_[6];
+        uint32_t knob_tap_ms_[6] = {0, 0, 0, 0, 0, 0}; // last tap's release
+        bool knob_flipped_[6] = {false, false, false, false, false, false};
+        // A knob tap: true if it's the second of a double tap (option B:
+        // a double tap resets the knob, replacing the 3 s hold).
+        bool KnobDoubleTap(int k, uint32_t now)
+        {
+            if(knob_tap_ms_[k] != 0 && now - knob_tap_ms_[k] <= kDoubleTapMs)
+            {
+                knob_tap_ms_[k] = 0;
+                return true;
+            }
+            knob_tap_ms_[k] = now;
+            return false;
+        }
         // Knob 4 (FX) push: short = cycle page, long = bypass.
 
         // Pitch quantize (hold-and-rotate on knob 1 / knob 5): every 4

@@ -1096,6 +1096,14 @@ public:
             slot_meta_[slot].settings = st;
     }
 
+    // Two CHOMPI taps (option B): throw the waiting sound away. Its notes
+    // stop; the keys go back to the picked sound (or the synth).
+    void DiscardTemp()
+    {
+        if(!temp_waiting_) return;
+        temp_waiting_ = false;
+        request_fifo.PushBack(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
+    }
     // Select a slot for playback. Discards a waiting temp recording (per brief).
     void SelectSlot(int slot)
     {
@@ -2556,9 +2564,8 @@ public:
         store_slot_ = slot;
         if(req == StoreRequest::KEEP)
         {
-            // A tap never overwrites a kept sound.
-            if(SlotHasRecording(slot))
-                return false;
+            // CHOMPI, then hold a key (option B): keeps the waiting sound
+            // there, over whatever the key had.
             if(temp_waiting_ && !temp_.Empty())
                 store_kind_ = StoreKind::TEMP;
             else if(!loop_.Empty() && (IsLoopPlaying() || IsLoopPaused()))
@@ -2904,7 +2911,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-6";
+    static constexpr const char* kKidFwTag = "controls-7";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
