@@ -584,9 +584,9 @@ public:
     // notes" — on the knob curve a click was up to 1.8 semitones below
     // 1x and in reverse). 0 = the slowest forward speed (0.01x), up =
     // faster; below 0 is reverse, getting faster further down. A click
-    // is half a semitone from 0.25x to 2x (two clicks per note), and a
-    // whole semitone below 0.25x, so every note is reachable and none
-    // is ever skipped.
+    // is a quarter semitone from 0.25x to 2x (BendStep, controls-14),
+    // and a whole semitone below 0.25x, so every note is reachable and
+    // none is ever skipped.
     static constexpr float kTuneTop = 91.7262f; // 12*log2(2 / 0.01)
     static constexpr float kTuneRevGap = .01f;  // keeps 0.01x reverse below 0
     static float TunePathFromSpeed(float signed_speed)
@@ -601,16 +601,15 @@ public:
         const float sp = kSpeedMin * powf(2.f, a / 12.f);
         return rev ? -sp : sp;
     }
-    static float TuneStep(float p, int dir)
+    // controls-14: knob 1 bends freely (no landing on notes), a quarter
+    // semitone a click from 0.25x to 2x (four clicks = one note, an
+    // octave in 48), a semitone below.
+    static float BendStep(float p, int dir)
     {
         const float mag = fabsf(SpeedFromTunePath(p));
-        const float step = mag >= .2499f ? .5f : 1.f;
+        const float step = mag >= .2499f ? .25f : 1.f;
         return daisysp::fclamp(p + (float)dir * step, -kTuneTop - kTuneRevGap, kTuneTop);
     }
-    // Snap a signed speed so the sounded pitch lands on a semitone, given
-    // the sound's own pitch (MIDI, float; pass a whole number to snap in
-    // semitones from the natural speed). Direction is kept; the result
-    // stays inside the knob's range (0.01x .. 2x either way).
     // Autotune (controls-12, Dec 4, Steve: "autotune the mapping to
     // chromatic keyboard"): the knob-1 speed that makes a sound of pitch
     // base_midi play each chromatic key's labeled note. Key m plays
@@ -624,19 +623,6 @@ public:
         float d = 60.f - base_midi;
         d -= 12.f * floorf((d + 6.f) / 12.f); // into [-6, 6)
         return powf(2.f, d / 12.f);
-    }
-    static float SnapSpeedToNote(float signed_speed, float base_midi)
-    {
-        const float sign = signed_speed < 0.f ? -1.f : 1.f;
-        const float mag = daisysp::fclamp(fabsf(signed_speed), kSpeedMin, 2.f);
-        const float m = base_midi + 12.f * log2f(mag);
-        float n = roundf(m);
-        float r = powf(2.f, (n - base_midi) / 12.f);
-        if(r < kSpeedMin * .9999f)
-            r = powf(2.f, (n + 1.f - base_midi) / 12.f);
-        else if(r > 2.0001f)
-            r = powf(2.f, (n - 1.f - base_midi) / 12.f);
-        return sign * r;
     }
 
     void SetSpeedKnob(float v)
@@ -2791,7 +2777,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-13";
+    static constexpr const char* kKidFwTag = "controls-14";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;

@@ -40,10 +40,11 @@
  *      trimmed sound until you let go.
  *    - Blue tap: play / pause (a tape wind-down / wind-up). A hold does
  *      nothing.
- *    - Knob 1: pitch. A turn slides and lands on the nearest in-tune
- *      note; press and turn is free, and the keys show the note (the
- *      tuner) only while knob 1 is pushed. In per-key mode only the
- *      picked pad lights then: green on a note, amber between. Tempo while a loop is armed or
+ *    - Knob 1: pitch. A turn bends it freely (a quarter note a click,
+ *      no landing; left of the middle plays backwards), pushed or not,
+ *      and one key shows the note: green on a note, amber between,
+ *      flashing fast above the keyboard and slow below. In per-key mode
+ *      only the picked pad lights, green or amber. Tempo while a loop is armed or
  *      recording. Autotune: on the chromatic keys a new pitched sound
  *      starts tuned, so each key plays its labeled note; holding knob 1
  *      ~1 s goes back there (1x for a sound with no pitch).
@@ -169,7 +170,6 @@ namespace chompi
             // over the knob positions.
             if(trim_is_envelope_) SyncEnvKnobs(); else SyncTrimKnobs();
             SyncVolumeKnob();
-            MaybeSettleSnap();
             TrackSoundSettings();
             MaybeSaveTrim();
             MaybeSaveSampleVol();
@@ -620,27 +620,16 @@ namespace chompi
                     // sound's speed, so there is nothing to turn. Pick a
                     // sound with CHOMPI + key first.
                 }
-                else if(knob_hold_[0].held)
-                {
-                    // Press and rotate: free tuning, the continuous slide
-                    // (any pitch in between, the chipmunk glide, reverse).
-                    // The turn already cancelled the reset above.
-                    enc_values_[0] = StepSpeedKnob(enc_values_[0], turns);
-                    ApplyKnob(0); // the guide shows while knob 1 is down (TickHolds)
-                }
                 else
                 {
-                    // Plain turn: slides, then lands on the closest
-                    // in-tune note when the knob stops (Steve Dec 3:
-                    // "rotating knob just switches between good notes.
-                    // maybe press and rotate to turn off"; "while tuning,
-                    // it should slide between notes but land on closest
-                    // one").
-                    SnapSpeedTurn(turns);
-                    // No pitch guide on a plain turn (controls-13, Dec 4,
-                    // Steve): with autotune and the landing on notes it
-                    // would only ever show green. It shows while knob 1
-                    // is pushed (TickHolds), for free tuning.
+                    // Any turn, pushed or not, bends the pitch freely
+                    // (controls-14, Dec 4, Steve: "maybe speed always
+                    // changes pitch, but it pre-autotunes. long press
+                    // resets to auto tune"). No landing on notes; the
+                    // guide shows the note on every turn. Left of the
+                    // middle still plays backwards.
+                    BendSpeedTurn(turns);
+                    pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
                 }
                 return true;
             }
@@ -835,71 +824,26 @@ namespace chompi
             }
             return v;
         }
-        // Knob 1, plain turn: the pitch slides freely while the knob
-        // turns, then lands on the closest in-tune note once it stops
-        // (Steve Dec 3: "while tuning, it should slide between notes but
-        // land on closest one"). The landing waits kSnapSettleMs (200 ms)
-        // after the last click, and the engine's 40 ms glide carries the pitch
-        // onto the note. The sound's detected pitch decides what "in
-        // tune" means, so a flat recording is pulled onto real notes.
-        // With no detected pitch (or in per-key mode, where every key is
-        // its own sound) it lands on semitone steps from the natural
-        // speed. The knob position is set to the note, so the slot
-        // remembers the exact note and the guide turns green.
-        //
-        // A turn moves along KidEngine's tuning path: half a semitone a
-        // click from 0.25x to 2x, a semitone below, so every note can be
-        // reached. A slow turn can land between clicks; the next click
-        // then starts from where the knob really was when that is further
-        // along the turn, so landing never pulls it back onto the same
-        // note.
-        void SnapSpeedTurn(int16_t turns)
+        // Knob 1 turn (controls-14): moves along KidEngine's tuning path,
+        // a quarter semitone a click (BendStep), and stays where it is:
+        // no landing on notes (that went with autotune, Dec 4). The path
+        // position carries over between turns so four clicks are exactly
+        // one note from wherever the knob was set (autotune, a reset, a
+        // kept sound's saved speed).
+        void BendSpeedTurn(int16_t turns)
         {
-            // Where the turn starts on the tuning path: exactly where the
-            // last turn left it; after a landing, from the note or from
-            // where the knob really was, whichever is further along this
-            // turn; otherwise (set some other way) from the knob.
             bool rev = false;
             const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
             float p = KidEngine::TunePathFromSpeed(rev ? -mag : mag);
-            if(enc_values_[0] == snap_knob_)
+            if(enc_values_[0] == bend_knob_)
                 p = tune_p_;
-            else if(enc_values_[0] == snap_landed_)
-                p = turns > 0 ? fmaxf(p, tune_p_) : fminf(p, tune_p_);
             const int dir = turns > 0 ? 1 : -1;
             for(int i = 0; i < (turns > 0 ? turns : -turns); i++)
-                p = KidEngine::TuneStep(p, dir);
+                p = KidEngine::BendStep(p, dir);
             tune_p_ = p;
             enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
             ApplyKnob(0);
-            snap_pending_ = true;
-            snap_turn_ms_ = daisy::System::GetNow();
-            snap_knob_ = enc_values_[0];
-        }
-        // Main loop: land a plain knob-1 turn on its note once the knob
-        // has rested. Skipped if the knob was set some other way since
-        // (a press-and-rotate, a reset, a slot switch) or knob 1 is the
-        // tempo now.
-        void MaybeSettleSnap()
-        {
-            if(!snap_pending_)
-                return;
-            if(daisy::System::GetNow() - snap_turn_ms_ < kSnapSettleMs)
-                return;
-            snap_pending_ = false;
-            if(enc_values_[0] != snap_knob_ || KnobOneIsTempo())
-                return;
-            bool rev = false;
-            const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
-            float base = 0.f;
-            const bool use_pitch = !engine_->GetPerKeyMode() || engine_->TempWaiting()
-                                   || engine_->GetEditSlot() >= 0;
-            if(!use_pitch || !engine_->GetGuideBaseMidi(&base))
-                base = 0.f;
-            const float snapped = KidEngine::SnapSpeedToNote(rev ? -mag : mag, base);
-            enc_values_[0] = KidEngine::SignedSpeedToKnob(snapped);
-            snap_landed_ = enc_values_[0];
-            ApplyKnob(0);
+            bend_knob_ = enc_values_[0];
         }
         // One quantized loop-speed step (hold and turn the big knob while
         // the loop plays). Accumulates turns; every 4 turns multiplies
@@ -937,7 +881,6 @@ namespace chompi
         {
             enc_values_[0] = v;
             engine_->SetSpeedKnob(v);
-            snap_pending_ = false;
         }
 
         // Knob 1 is the tempo knob only while the first take of a loop is
@@ -1306,12 +1249,10 @@ namespace chompi
         {
             const uint32_t now = now_;
 
-            // ---- knob 1 pushed -> the pitch guide (controls-13, Dec 4,
-            // Steve: "tuner appears if you push down on the knob to
-            // override the auto tune") ----
-            // Shown while knob 1 is down (press and turn tunes freely,
-            // between notes), then held 1 s and faded as before. Not for
-            // the tempo; per-key never draws it.
+            // ---- knob 1 pushed -> the pitch guide ----
+            // Shown while knob 1 is down (and on every turn), then held
+            // 1 s and faded, so the 1 s hold that puts a sound back in
+            // tune shows it land. Not for the tempo.
             if(knob_hold_[0].held && !KnobOneIsTempo())
             {
                 const uint32_t until = now + kPitchGuideHoldMs;
@@ -1660,7 +1601,7 @@ namespace chompi
             if(!engine_->TempPitchReady())
                 return;
             autotune_pending_ = false;
-            if(enc_values_[0] != .5f || snap_pending_)
+            if(enc_values_[0] != .5f)
                 return; // he already turned knob 1: leave it
             SetKeysSpeedKnob(TunedKeysKnob());
         }
@@ -2192,15 +2133,19 @@ namespace chompi
         }
 
         // ---- pitch guide (YIN) ----
-        // Lights the key matching the TRUE pitch: the current sound's
-        // detected pitch (YIN), shifted by knob 1. When the sample is
-        // flat, the guide reflects it — the lit note accounts for the
-        // flatness, so the key lights green only when the sounded pitch
-        // is actually on a semitone. Between notes the two adjacent keys
-        // light AMBER, the closer one brighter; on the note, just one
-        // key, GREEN. No confident pitch -> neutral: nothing lights (do
-        // not guess). An empty slot (sine) counts as middle C — the sine
-        // is exactly in tune, so the knob-ratio form is exact there.
+        // controls-14 (Dec 4, Steve): on every knob 1 turn (and while it
+        // is pushed) one key shows the note the sound plays at middle C:
+        // its detected pitch (YIN) shifted by knob 1, so with the autotune
+        // that is the C key itself. On a note: that one key, GREEN. Between
+        // notes: the two nearest keys AMBER, the closer one brighter. A
+        // note above the keyboard (C3..C5) lights its key in the top
+        // octave, flashing fast; below, in the bottom octave, flashing
+        // slow. No confident pitch, or an empty slot -> nothing lights
+        // (do not guess).
+        static constexpr int kGuideLowMidi = 48;  // C3, the lowest key
+        static constexpr int kGuideHighMidi = 72; // C5, the highest key
+        static const uint32_t kGuideFastFlashMs = 100; // on/off, above the keys
+        static const uint32_t kGuideSlowFlashMs = 400; // on/off, below the keys
         void DrawPitchGuide()
         {
             const uint32_t now = now_;
@@ -2209,46 +2154,42 @@ namespace chompi
             float bright = 1.f;
             if(now >= pitch_guide_until_)
                 bright = 1.f - (float)(now - pitch_guide_until_) / kPitchGuideFadeMs;
-
-            // Base pitch of the current sound (detected pitch of the
-            // sample/temp). No confident pitch, or an empty slot (sine) ->
-            // neutral, show nothing.
             float base_midi = 60.f;
             if(!engine_->GetGuideBaseMidi(&base_midi))
                 return;
-
-            // The sounded pitch: the sample's true pitch, shifted by the
-            // knob. Reverse doesn't change the pitch, so the sign is
-            // irrelevant. No clamp to the keyboard range: the pitch class
-            // (mod 12) is what lights, so any octave works.
-            const float mag = engine_->GetSpeedMagnitude();
-            const float f = base_midi + 12.f * log2f(mag);
+            // Reverse doesn't change the pitch, so the sign is irrelevant.
+            const float f = base_midi + 12.f * log2f(engine_->GetSpeedMagnitude());
             const float nearest = roundf(f);
-            const float dist = fabsf(f - nearest);
-            if(dist <= 0.25f)
+            if(fabsf(f - nearest) <= 0.25f)
             {
-                // On the note: one pitch class, GREEN, all octaves.
-                const int pc = ((int)nearest % 12 + 12) % 12;
-                LightPitchClass(pc, 0.f, bright, 0.3f * bright);
+                LightNote((int)nearest, 0.f, bright, 0.3f * bright); // green
+                return;
             }
-            else
-            {
-                const int lo = (int)floorf(f);
-                const int hi = lo + 1;
-                const int lo_pc = ((lo % 12) + 12) % 12;
-                const int hi_pc = ((hi % 12) + 12) % 12;
-                const float frac = f - (float)lo;
-                const float lo_b = bright * (1.f - frac);
-                const float hi_b = bright * frac;
-                LightPitchClass(lo_pc, lo_b, lo_b * .65f, 0.f); // amber
-                LightPitchClass(hi_pc, hi_b, hi_b * .65f, 0.f); // amber
-            }
+            const int lo = (int)floorf(f);
+            const float frac = f - (float)lo;
+            const float lo_b = bright * (1.f - frac);
+            const float hi_b = bright * frac;
+            LightNote(lo, lo_b, lo_b * .65f, 0.f);         // amber
+            LightNote(lo + 1, hi_b, hi_b * .65f, 0.f);     // amber
+        }
+        // One note's key: folded into the keyboard by octaves, flashing
+        // fast if it was above the keyboard, slow if below.
+        void LightNote(int midi, float r, float g, float b)
+        {
+            uint32_t flash_ms = 0;
+            while(midi > kGuideHighMidi) { midi -= 12; flash_ms = kGuideFastFlashMs; }
+            while(midi < kGuideLowMidi)  { midi += 12; flash_ms = kGuideSlowFlashMs; }
+            if(flash_ms != 0 && (now_ / flash_ms) % 2 == 1)
+                r = g = b = 0.f; // the off half of the flash
+            for(int sw = 7; sw <= 31; sw++)
+                if(key_map[sw] == midi)
+                    SetSmtLedFloat(led_map[sw], r, g, b);
         }
 
         // Per-key tuner (controls-13, Dec 4, Steve): the pads are pads,
         // not notes, so the guide can't light a note name there (it would
-        // light empty pads and break "lit means full"). Instead, while
-        // knob 1 is pushed, only the picked pad lights: GREEN when its
+        // light empty pads and break "lit means full"). Instead, on a
+        // knob 1 turn or push, only the picked pad lights: GREEN when its
         // sounded pitch is on a note, AMBER between notes. Nothing while a
         // sound waits (no pad is being tuned), with nothing picked, or
         // for a sound with no pitch. Same hold and fade as the guide.
@@ -2273,19 +2214,6 @@ namespace chompi
                 SetSmtLedFloat(led, 0.f, bright, 0.3f * bright);
             else
                 SetSmtLedFloat(led, bright, bright * .65f, 0.f);
-        }
-
-        void LightPitchClass(int pc, float r, float g, float b)
-        {
-            for(int sw = 7; sw <= 31; sw++)
-            {
-                const int midi = key_map[sw];
-                if(midi < 48 || midi > 72)
-                    continue;
-                const int this_pc = ((midi - 48) % 12 + 12) % 12;
-                if(this_pc == pc)
-                    SetSmtLedFloat(led_map[sw], r, g, b);
-            }
         }
 
         // ---- LEDs ------------------------------------------------------------
@@ -3485,21 +3413,12 @@ namespace chompi
         // turns (0.25 per turn); the fifth flag is which interval the
         // next step uses.
         bool  quant_fifth_ = false;
-        // Knob 1 snap: a plain turn waiting to land on its note, when it
-        // last turned, and the knob value it left (if the knob changed
-        // some other way since, the landing is skipped).
-        bool     snap_pending_ = false;
         bool     autotune_pending_ = false; // new sound: tune knob 1 once its pitch is known
-        uint32_t snap_turn_ms_ = 0;
-        float    snap_knob_ = -1.f;
-        // Where the last landing put the knob, and the tuning-path
-        // position (semitones, unsnapped) the last plain turn reached.
-        float    snap_landed_ = -1.f;
+        // Knob 1 bend: the knob value the last turn left, and its
+        // tuning-path position (if the knob changed some other way since,
+        // the next turn starts from the knob).
+        float    bend_knob_ = -1.f;
         float    tune_p_ = 0.f;
-        // How long the knob rests before the pitch lands on the note:
-        // long enough that steady turning slides, short enough that the
-        // landing feels like part of letting go.
-        static const uint32_t kSnapSettleMs = 200;
         float quant_chunk_ = 0.f;
 
         bool key_down_[40] = {false};
