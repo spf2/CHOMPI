@@ -580,7 +580,7 @@ static void KeepLights(){
   PowerOn(true);
   Record(1200); KeepOn(9); Wait(5000);
   const float* p = led_smt[KidPage::led_map[Key(9)]];
-  Check(eng->SlotHasRecording(9) && p[2] > 0.f && p[2] < .5f, "per-key: afterwards the pad stays lit like every full pad (dim blue)");
+  Check(eng->SlotHasRecording(9) && p[2] > .9f && p[0] == 0.f, "per-key: afterwards the pad stays lit, blue as the picked sound");
   // A failed write still flashes red.
   PowerOn(false);
   Record(1200);
@@ -1131,7 +1131,7 @@ static void SilentLoop(){
 }
 
 static void ActiveKeyBlue(){
-  printf("--- one CHOMPI tap: the active sound's key is bright blue ---\n");
+  printf("--- one CHOMPI tap: the active sound's key is blue, the others white ---\n");
   PowerOn(false);
   Record(1300); KeepOn(3); Wait(2500);
   Record(1300); KeepOn(6); Wait(2500);
@@ -1140,8 +1140,8 @@ static void ActiveKeyBlue(){
   const float* a = led_smt[KidPage::led_map[Key(3)]];
   const float* o = led_smt[KidPage::led_map[Key(6)]];
   printf("  active %.2f %.2f %.2f, other %.2f %.2f %.2f\n", a[0],a[1],a[2], o[0],o[1],o[2]);
-  Check(a[0]==0.f && a[2]>.9f, "the active sound's key is bright blue");
-  Check(o[0]==0.f && o[2]>0.f && o[2]<.5f, "the other full keys are dim blue");
+  Check(a[0]==0.f && a[2]>.9f, "the active sound's key is blue");
+  Check(o[0]>0.f && fabsf(o[0]-o[2])<.01f && o[0]<.5f, "the other full keys are dim white (controls-20)");
   Wait(6000);
 }
 

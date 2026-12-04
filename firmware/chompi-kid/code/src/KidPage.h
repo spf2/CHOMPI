@@ -2851,7 +2851,13 @@ namespace chompi
             {
                 for(int slot = 0; slot < 25; slot++)
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
-                        SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleDimR, kSampleDimG, kSampleDimB);
+                        SetSmtLedFloat(led_map[slot_swid_[slot]], kFullR, kFullG, kFullB);
+                // The picked pad, if any, is the active sound: blue.
+                const int sel = engine_->GetSelectedSlot();
+                if(engine_->HasPick() && !engine_->TempWaiting() && !loop_picked_
+                   && sel >= 0 && sel < 25 && slot_swid_[sel] != 0
+                   && engine_->SlotHasRecording(sel))
+                    SetSmtLedFloat(led_map[slot_swid_[sel]], kSampleR, kSampleG, kSampleB);
             }
             if(!armed && !show_layers)
                 DrawTimingDisplay();
@@ -2864,10 +2870,10 @@ namespace chompi
                 for(int slot = 0; slot < 25; slot++)
                 {
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
-                        SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleDimR, kSampleDimG, kSampleDimB);
+                        SetSmtLedFloat(led_map[slot_swid_[slot]], kFullR, kFullG, kFullB);
                 }
-                // The picked sound's key is bright white, so you can find
-                // it to come back to it. Per-key: once picked.
+                // The active sound's key is blue, so you can find it to
+                // come back to it (controls-20). Per-key: once picked.
                 if(!can_keep && (!engine_->GetPerKeyMode() || engine_->HasPick()))
                 {
                     const int sel = engine_->GetSelectedSlot();
@@ -3358,7 +3364,11 @@ namespace chompi
         // consistently").
         static constexpr float kLoopR = 0.f, kLoopG = 1.f, kLoopB = .3f;       // green
         static constexpr float kSampleR = 0.f, kSampleG = .4f, kSampleB = 1.f; // blue
-        static constexpr float kSampleDimR = 0.f, kSampleDimG = .12f, kSampleDimB = .35f;
+        // A full key that isn't the active sound: dim white, so the active
+        // one (blue) stands out by colour (controls-20, Steve Dec 4: dim
+        // and bright blue "look the same. yeah white for inactive
+        // samples, blue for active").
+        static constexpr float kFullR = .35f, kFullG = .35f, kFullB = .35f;
         static const uint32_t kResetBlinkMs = 80;     // reset: the knob's light blinks white...
         static const uint32_t kResetFlashMs = 1000;   // ...for 1 s, every knob alike
         uint32_t reset_flash_until_[6] = {0, 0, 0, 0, 0, 0};
