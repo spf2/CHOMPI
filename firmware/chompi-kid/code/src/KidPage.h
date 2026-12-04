@@ -1,7 +1,7 @@
 /** @file KidPage.h
  *  @brief The one and only UI page for the KID firmware.
  *
- *  No menu, no presets, no MIDI. The controls (controls-9, Dec 4; the
+ *  No menu, no presets, no MIDI. The controls (controls-10, Dec 4; the
  *  Claude Doc "CHOMPI kid controls, from scratch" is the spec):
  *    - Toggle switch: chromatic (one sound across the keys) or per-key
  *      (each key plays its own sound). Both modes share the 25 keys'
@@ -14,7 +14,8 @@
  *      Source is automatic: a playing loop -> resample; else line-in if
  *      a cable is plugged in; else the mic.
  *    - CHOMPI tap: pick a key next (5 s). Then:
- *        tap a lit key      -> play that sound (a waiting sound is dropped)
+ *        tap a lit key      -> play that sound; with a sound waiting it
+ *                              flashes white and the waiting sound stays
  *        tap an empty key   -> the theremin (chromatic, nothing waiting)
  *        hold a key 1 s     -> keep the waiting sound (or the picked loop)
  *                              there, over what it had; key and CHOMPI
@@ -34,6 +35,8 @@
  *      or loop drops what was turned off, and at silence yellow starts a
  *      new loop. Hold yellow + turn knob 4: FX pre/post for the next
  *      loop. Holding yellow alone does nothing.
+ *    - Piano keys: a tap plays the sound once; holding loops the whole
+ *      trimmed sound until you let go.
  *    - Blue tap: play / pause (a tape wind-down / wind-up). A hold does
  *      nothing.
  *    - Knob 1: pitch. A turn slides and lands on the nearest in-tune
@@ -47,7 +50,8 @@
  *    - Big knob: loop speed; press and turn steps in 5ths and octaves
  *      while playing;
  *      scrub while paused, press and turn for the loop's fade-out.
- *    - Knob 6: volume; press and turn for the loop or the picked sound.
+ *    - Knob 6: volume; press and turn for the picked loop, the waiting
+ *      sound, or the picked sound.
  *    - Hold any knob ~1 s without turning, then let go: reset it (knob 4
  *      resets every effect, knob 6 every volume).
  *    - Boot: a smile (the teeth show the battery); a key ends it.
@@ -792,7 +796,8 @@ namespace chompi
                 // syncing to a boosted slot never jumps it.
                 int slot = -1;
                 const VolTarget target = GetVolTarget(&slot);
-                const float maxv = (target == VolTarget::SAMPLE) ? 3.f : 1.f;
+                const float maxv = (target == VolTarget::SAMPLE
+                                    || target == VolTarget::TEMP) ? 3.f : 1.f;
                 enc_values_[5] = daisysp::fclamp(
                     enc_values_[5] + (float)turns * .01f, 0.f, maxv);
                 ApplyKnob(5);
@@ -1061,6 +1066,9 @@ namespace chompi
                                 loop_vol_ = enc_values_[5];
                                 engine_->SetLoopVol(loop_vol_);
                                 break;
+                            case VolTarget::TEMP:
+                                engine_->SetTempVol(enc_values_[5]);
+                                break;
                             case VolTarget::SAMPLE:
                                 sample_vol_ = enc_values_[5];
                                 engine_->SetSlotVol(slot, sample_vol_);
@@ -1210,7 +1218,9 @@ namespace chompi
                     engine_->SetMasterVol(master_vol_);
                     loop_vol_ = .8f;
                     engine_->SetLoopVol(loop_vol_);
-                    if(!engine_->GetPerKeyMode() || engine_->GetEditSlot() >= 0)
+                    if(engine_->TempWaiting())
+                        engine_->ResetTempVol(); // back to the auto volume at keep
+                    else if(!engine_->GetPerKeyMode() || engine_->GetEditSlot() >= 0)
                     {
                         const int slot = engine_->GetSelectedSlot();
                         sample_vol_ = 1.f;
@@ -1456,6 +1466,17 @@ namespace chompi
         {
             if(slot < 0 || slot >= 25)
                 return;
+            // A sound waiting and a tap on a lit key (Dec 4, Steve: "it
+            // should flash white and retain the sample"): the key flashes
+            // white, the waiting sound stays, and the pick stays open so
+            // a hold on a key can still keep it.
+            if(engine_->TempWaiting() && engine_->SlotHasRecording(slot))
+            {
+                tap_flash_key_ = key;
+                tap_flash_start_ = now_;
+                select_armed_until_ = now_ + kSelectWindowMs;
+                return;
+            }
             if(!engine_->SlotHasRecording(slot))
             {
                 const bool can_keep = CanKeep();
@@ -1856,12 +1877,15 @@ namespace chompi
         // volume while a loop is playing, sample volume (selected slot,
         // chromatic only) when it isn't; released, the knob is always
         // master volume. There is no stored mode to get stuck in.
-        enum class VolTarget { MASTER, LOOP, SAMPLE, NONE };
+        // A sound waiting (CHOMPI blue): its own volume (Dec 4, Steve:
+        // "that should apply to the current loop or sample").
+        enum class VolTarget { MASTER, LOOP, TEMP, SAMPLE, NONE };
         VolTarget GetVolTarget(int* slot_out) const
         {
             *slot_out = -1;
             if(!knob_hold_[5].held) return VolTarget::MASTER;
             if(loop_picked_) return VolTarget::LOOP;
+            if(engine_->TempWaiting()) return VolTarget::TEMP;
             if(engine_->GetPerKeyMode() && engine_->GetEditSlot() < 0)
                 return VolTarget::NONE; // per-key, nothing picked
             *slot_out = engine_->GetSelectedSlot();
@@ -1888,6 +1912,9 @@ namespace chompi
                         break;
                     case VolTarget::LOOP:
                         enc_values_[5] = loop_vol_;
+                        break;
+                    case VolTarget::TEMP:
+                        enc_values_[5] = engine_->GetTempVol();
                         break;
                     case VolTarget::SAMPLE:
                         // A stored slot's volume can be up to 3x
@@ -2724,6 +2751,20 @@ namespace chompi
                 }
             }
 
+            // A lit key tapped while a sound waits: two quick white
+            // flashes (the waiting sound stays).
+            if(tap_flash_key_ >= 0)
+            {
+                const uint32_t t = now_ - tap_flash_start_;
+                if(t >= kTapFlashMs)
+                    tap_flash_key_ = -1;
+                else
+                {
+                    const float w = (t / (kTapFlashMs / 4)) % 2 == 0 ? 1.f : 0.f;
+                    SetSmtLedFloat(led_map[tap_flash_key_], w, w, w);
+                }
+            }
+
             // Keeping a sound (Dec 4, Steve: "the key should turn blue, like
             // the blue sample moved. both blink until write is done, then
             // key turn solid"): the key goes blue at once and blinks with
@@ -3078,7 +3119,7 @@ namespace chompi
                 const float br = (.15f + .85f * vol) * pulse;
                 SetPthLedFloat(kPthVol, 0.f, br, 0.f); // green = loop
             }
-            else if(vol_target == VolTarget::SAMPLE)
+            else if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP)
             {
                 const float br = .15f + .85f * vol;
                 SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
@@ -3122,6 +3163,7 @@ namespace chompi
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
+        static const uint32_t kTapFlashMs = 480;      // lit key tapped with a sound waiting: two white flashes
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static const uint32_t kKnobResetMs = 1000;    // hold a knob ~1 s -> reset it (controls-9)
@@ -3294,6 +3336,8 @@ namespace chompi
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;
         int store_blink_key_ = -1; // SwId blinking blue while storing
+        int tap_flash_key_ = -1;     // SwId flashing white: a lit key tapped while a sound waits
+        uint32_t tap_flash_start_ = 0;
         uint32_t store_blink_until_ = 0;
         uint32_t store_blink_start_ = 0; // blink phase starts on (blue)
         uint32_t store_solid_until_ = 0; // solid blue after the write

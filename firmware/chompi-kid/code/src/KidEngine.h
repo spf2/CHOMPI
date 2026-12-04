@@ -452,7 +452,7 @@ public:
         rec_env_ = rec_env_target_ = 1.f;
         for(size_t s = 0; s < kKidNumSlots; s++)
             slot_meta_[s] = KidSlotMeta();
-        temp_meta_ = KidSlotMeta();
+        temp_meta_ = KidSlotMeta(); temp_vol_set_ = false;
 
         for(size_t i = 0; i < kKidMaxPoly; i++)
         {
@@ -750,6 +750,22 @@ public:
     {
         return (slot >= 0 && slot < (int)kKidNumSlots)
                    ? slot_meta_[slot].volume : 1.f;
+    }
+    // The waiting sound's volume (Dec 4, Steve: knob 6 press-and-turn
+    // "should apply to the current loop or sample"). Same 0..3 scale as a
+    // slot. Untouched, the sound plays at 1 and gets the gentle
+    // auto-balance when it's kept; once turned, keeping it keeps the
+    // volume he set.
+    inline void SetTempVol(float v)
+    {
+        temp_meta_.volume = daisysp::fclamp(v, 0.f, 3.f);
+        temp_vol_set_ = true;
+    }
+    inline float GetTempVol() const { return temp_meta_.volume; }
+    inline void ResetTempVol()
+    {
+        temp_meta_.volume = 1.f;
+        temp_vol_set_ = false;
     }
     // Per-slot envelope (seconds). Attack 0..1 s (0 = immediate, natural
     // onset); decay 5 ms..2 s (default 75 ms — a gentle tail). Set by
@@ -1232,7 +1248,7 @@ public:
             preroll_.mem = m;
             preroll_.Clear();
             prerolling_ = false;
-            temp_meta_ = KidSlotMeta();
+            temp_meta_ = KidSlotMeta(); temp_vol_set_ = false;
             record_source_ = source;
             rec_env_target_ = 1.f; // keep rec_env_: it is mid-recording
             recording_ = true;
@@ -1251,7 +1267,7 @@ public:
         if(source != KidRecordSource::RESAMPLE)
             cut_voices_ = true; // see BeginPreroll: the mic hears the speaker
         temp_.Clear();
-        temp_meta_ = KidSlotMeta(); // fresh temp: no boundaries, no trim
+        temp_meta_ = KidSlotMeta(); temp_vol_set_ = false; // fresh temp: no boundaries, no trim
         record_source_ = source;
         // Fade in from 0 to full (avoids a click at the start): rec_env_
         // starts at 0 and slews up to rec_env_target_ = 1 in Process().
@@ -1369,7 +1385,7 @@ public:
     // or its pitch change; the audio ISR only reads the result.
     void PollSustain()
     {
-        // Held keys play once (controls-9): nothing reads the tail loop,
+        // Held keys play once (controls-10): nothing reads the tail loop,
         // so don't spend main-loop time working it out.
         if(!kKidSmartSustain || IsLoadingSlots() || store_active_)
             return;
@@ -2542,8 +2558,10 @@ public:
             meta.file_frames = 0;
             // Gentle auto-balance: the slot's starting volume, from the
             // recording's own peak (deadband + gain limits — see
-            // BalanceGainForPeak). Knob 6 can override it any time.
-            meta.volume = BalanceGainForPeak(BufferPeak(&temp_, 0, frames));
+            // BalanceGainForPeak), unless knob 6 already set the waiting
+            // sound's volume. Knob 6 can change it any time.
+            if(!temp_vol_set_)
+                meta.volume = BalanceGainForPeak(BufferPeak(&temp_, 0, frames));
             temp_waiting_ = false; // stored now; the slot is the sound
             meta.settings = cur_settings_; // it keeps the speed/FX it had
             // The slot just written is now the current sound (chromatic),
@@ -2754,7 +2772,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-9";
+    static constexpr const char* kKidFwTag = "controls-10";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3376,9 +3394,9 @@ public:
                 }
             }
             // Per-slot volume, read live: a voice follows knob 6 while
-            // it plays. Temp voices (slot -1) play at full volume.
-            const float slot_vol =
-                (voice.slot >= 0) ? slot_meta_[voice.slot].volume : 1.f;
+            // it plays. Temp voices use the waiting sound's volume.
+            const float slot_vol = (voice.slot >= 0) ? slot_meta_[voice.slot].volume
+                                 : voice.is_temp ? temp_meta_.volume : 1.f;
             for(size_t i = 0; i < size; i++)
             {
                 // A streamed (loop-slot) voice waits for its audio: until
@@ -4187,7 +4205,7 @@ private:
         // a one-shot recording loops between its trims while the key is
         // down; a quick tap still plays it through once. The empty-key
         // tone is a decaying pluck, so it isn't looped.
-        // controls-9 (Dec 4, Steve: "holding a key does like a really
+        // controls-10 (Dec 4, Steve: "holding a key does like a really
         // fast repeat, not waiting to the end of the sample"): the smart
         // sustain looped a ~0.1 s slice just after the attack, which on
         // a voice is a stutter. controls-10 (Steve: "held key loops whole
@@ -4741,6 +4759,7 @@ private:
     KidStreamChannel streams_[kKidMaxStreams];
     KidSlotMeta slot_meta_[kKidNumSlots];
     KidSlotMeta temp_meta_;
+    bool temp_vol_set_ = false; // knob 6 set the waiting sound's volume
     // Smart sustain: worked out in the main loop, read by the ISR. Two
     // copies per sound; the main loop fills the idle one, then flips.
     static constexpr size_t kKidSusMaxBlocks = kKidSlotFrames / kKidSusBlock + 1;

@@ -93,7 +93,7 @@ static void Keeping(){
   Record(1300);
   Tap(CHOMPI); Tap(Key(4)); Wait(500);
   Check(eng->slots_[4].Length() == kept, "a tap never overwrites a kept sound");
-  Check(!eng->TempWaiting() && eng->GetSelectedSlot() == 4, "it picks that sound instead, dropping the waiting one");
+  Check(eng->TempWaiting(), "a tap on a lit key keeps the waiting sound (Steve: \"retain the sample\")");
   Record(1300);
   KeepOn(4); Wait(2500);
   Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() < kept && !eng->TempWaiting() && FileExists("kid_05.wav"),
@@ -653,8 +653,47 @@ static void LateStart(){
     Check(gone_ms <= (int)win_ms + 100, "letting go ends the loop");
   }
 }
+// While a sound waits (Dec 4, Steve): a tap on a lit key flashes it white
+// and keeps the waiting sound; knob 6 press-and-turn sets the waiting
+// sound's volume, not the picked key's, and keeping it keeps that volume.
+static void WaitingSound(){
+  printf("--- a sound waiting: lit-key taps and knob 6 ---\n");
+  PowerOn(false);
+  Record(1500); KeepOn(3); Wait(2500);
+  Record(1500); KeepOn(6); Wait(2500);
+  Tap(CHOMPI); Tap(Key(3)); Wait(50); // pick key 3's sound
+  Check(eng->GetSelectedSlot() == 3 && !eng->TempWaiting(), "(nothing waiting: a tap on a lit key picks it)");
+  const float vol3 = eng->GetSlotVol(3);
+  Record(1200);
+  const size_t waiting = eng->temp_.Length();
+  const float* k = led_smt[KidPage::led_map[Key(6)]];
+  Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6));
+  int white = 0, dark = 0; for(int i = 0; i < 480; i++){ Wait(1); if(!(i % 20)){ if(White(k)) white++; else if(Dark(k)) dark++; } }
+  printf("  lit key tapped with a sound waiting: white %d, dark %d (of 24 looks)\n", white, dark);
+  Check(eng->TempWaiting() && eng->temp_.Length() == waiting, "a tap on a lit key keeps the waiting sound");
+  Check(eng->GetSelectedSlot() == 3, "and doesn't pick that key");
+  Check(white >= 6 && dark >= 4, "the key flashes white");
+  Wait(300);
+  Check(!White(k), "then it goes back to how it was");
+  Hold(Key(9), 1200); Wait(2500);
+  Check(eng->SlotHasRecording(9) && !eng->TempWaiting(), "the pick stays open: a hold right after still keeps the sound");
+  // knob 6 press and turn while a sound waits
+  Record(1200);
+  const float vol3b = eng->GetSlotVol(3);
+  Press(KNOB6_SW); Wait(50); Turn(5, -40); Release(KNOB6_SW); Wait(100);
+  printf("  waiting sound's volume %.2f, key 3's volume %.2f (was %.2f)\n", eng->GetTempVol(), eng->GetSlotVol(3), vol3b);
+  Check(fabsf(eng->GetTempVol() - .6f) < .02f, "knob 6 press and turn sets the waiting sound's volume");
+  Check(eng->GetSlotVol(3) == vol3b && vol3b == vol3, "and leaves the picked key's volume alone");
+  KeepOn(11); Wait(2500);
+  Check(eng->SlotHasRecording(11) && fabsf(eng->GetSlotVol(11) - .6f) < .02f, "keeping it keeps the volume he set");
+  Record(1200); KeepOn(12); Wait(2500);
+  const float auto_v = KidEngine::BalanceGainForPeak(KidEngine::BufferPeak(&eng->slots_[12], 0, eng->slots_[12].Length()));
+  Check(fabsf(eng->GetSlotVol(12) - auto_v) < 1e-4f, "untouched, a kept sound gets the automatic volume");
+}
+
 int main(){
   Keeping();
+  WaitingSound();
   Discard();
   KeepLights();
   KnobTaps();
