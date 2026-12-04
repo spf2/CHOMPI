@@ -1277,13 +1277,6 @@ public:
         }
     }
     inline bool IsHandsFreeArmed() const { return hf_armed_; }
-    // True once after a hands-free recording started (main loop reads it).
-    bool TakeHandsFreeStarted()
-    {
-        const bool v = hf_started_;
-        hf_started_ = false;
-        return v;
-    }
     inline bool IsPrerolling() const { return prerolling_; }
 
     void StartTempRecord(KidRecordSource source)
@@ -3959,7 +3952,6 @@ private:
             }
             hf_armed_ = false;
             StartTempRecord(preroll_source_);
-            hf_started_ = true;
             return;
         }
         hf_quiet_frames_ += (uint32_t)size;
@@ -4884,7 +4876,6 @@ private:
     float synth_last_hz_ = 0.f;
     float synth_glide_coef16_ = 0.f;
     volatile bool hf_armed_ = false;
-    volatile bool hf_started_ = false;
     uint32_t hf_quiet_frames_ = 0;
     static constexpr float  kHfThreshold = .08f;  // "loud": peak after mic gain
     static constexpr size_t kHfPreFrames = 1920;  // 40 ms kept before the sound

@@ -355,6 +355,11 @@ static void Layers(){
     Hold(LOOP, 4000);
     Check(!eng->IsLoopEmpty() && eng->GetLoopLayerCount() == n && eng->GetLoopLayersOn() == on
           && eng->GetLoopState() == KidLoopState::PLAYING, "holding yellow without turning does nothing (no clear)"); }
+  { const int n = eng->GetLoopLayerCount();
+    Hold(LOOP, 1500);
+    Check(eng->GetLoopLayerCount() == n && eng->GetLoopState() == KidLoopState::PLAYING, "a 1.5 s hold on yellow, looking at the layers, doesn't start a layer");
+    Hold(PLAY, 1500);
+    Check(eng->GetLoopState() == KidLoopState::PLAYING, "and a 1.5 s hold on blue doesn't pause"); }
   // Blue's 3 s rewind is gone: pause, hold blue, the playhead stays.
   Tap(PLAY); Wait(1000);
   Check(eng->IsLoopPaused(), "blue tap pauses");

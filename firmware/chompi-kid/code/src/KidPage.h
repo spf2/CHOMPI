@@ -292,15 +292,10 @@ namespace chompi
                     }
                     if(engine_->IsRecording())
                     {
-                        // Release stops a temp recording — held or
-                        // latched. A latched recording is stopped by a
-                        // tap: that tap's release lands here too, so any
-                        // release while latched stops it. (The double-tap
-                        // that *started* the latch already returned
-                        // before recording began, so it can't stop what
-                        // it just started.)
+                        // Release stops a temp recording: the end of a
+                        // hold (walkie-talkie), or the tap that stops a
+                        // hands-free take.
                         engine_->StopTempRecord();
-                        record_latched_ = false;
                     }
                     else if(now - chompi_press_time_ < kChompiHoldMs)
                     {
@@ -438,15 +433,13 @@ namespace chompi
                 {
                     play_held_ = true;
                     play_press_time_ = now;
-                    play_hold_fired_ = false;
                 }
                 else if(released)
                 {
                     play_held_ = false;
-                    // A hold does nothing (controls-8: blue's 3 s rewind is gone).
-                    if(now - play_press_time_ < kResetHoldMs)
-                        engine_->ToggleLoopPlay(); // tap: play / pause
-                    play_hold_fired_ = false;
+                    // A tap plays / pauses; a hold does nothing.
+                    if(now - play_press_time_ < kTapMaxMs)
+                        engine_->ToggleLoopPlay();
                 }
                 return true;
             }
@@ -460,7 +453,6 @@ namespace chompi
                     loop_press_time_ = now;
                     loop_turned_ = false;
                     loop_peeled_ = false;
-                    loop_hold_fired_ = false;
                     // CHOMPI, then yellow: pick the loop for the knobs.
                     loop_pick_press_ = now < select_armed_until_;
                     if(loop_pick_press_)
@@ -490,9 +482,11 @@ namespace chompi
                         // this hold.
                         loop_turned_ = false;
                     }
-                    else if(now - loop_press_time_ < kResetHoldMs)
+                    else if(now - loop_press_time_ < kTapMaxMs)
                     {
-                        ToggleLoopRecord(); // tap: arm / close / overdub
+                        // A tap: arm / close / overdub. Held longer (to
+                        // look at the layers) and let go, it does nothing.
+                        ToggleLoopRecord();
                     }
                 }
                 return true;
@@ -1344,11 +1338,6 @@ namespace chompi
         {
             const uint32_t now = now_;
 
-            // A latched recording can end on its own (the temp buffer
-            // filled), with no CHOMPI release to clear the flag.
-            if(record_latched_ && !engine_->IsRecording())
-                record_latched_ = false;
-
             // ---- CHOMPI hold (~1 s) -> start a temp recording ----
             // One recording per hold: when the 7 s buffer fills with
             // CHOMPI still held, the recording stops and is kept; it
@@ -1376,11 +1365,6 @@ namespace chompi
                 select_armed_until_ = 0; // not a tap anymore
                 chompi_taps_ = 0;
             }
-
-            // A hands-free take that just started: a new sound is coming,
-            // so the knobs leave the loop and start from a clean slate.
-            if(engine_->TakeHandsFreeStarted())
-                record_latched_ = true;
 
             // CHOMPI taps in a row end with the tap window.
             if(chompi_taps_ > 0 && now - last_chompi_tap_time_ > kDoubleTapMs)
@@ -1519,14 +1503,6 @@ namespace chompi
             }
             ResetCommonPageState();
             HideTimingDisplay();
-        }
-        // The key blinks blue from this moment, CHOMPI in step with it.
-        void StartStoreBlink(int key, uint32_t min_ms)
-        {
-            store_blink_key_ = key;
-            store_blink_start_ = now_;
-            store_blink_until_ = now_ + min_ms;
-            store_solid_until_ = 0;
         }
         void KeyTap(int slot, int key)
         {
@@ -3216,7 +3192,7 @@ namespace chompi
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds that clear: CHOMPI then a key with a sound; tap then hold CHOMPI
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a key (sound waiting) -> keep it there
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
-        static const uint32_t kResetHoldMs = 3000;    // hold any control -> reset
+        static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
@@ -3381,9 +3357,6 @@ namespace chompi
         uint32_t select_shown_at_ = 0; // the pick lights wait out the tap window
         int chompi_taps_ = 0;          // CHOMPI taps in a row (option B)
         int gesture_key_ = -1;         // key pressed after a CHOMPI tap, until let go
-        // Latched recording (double-tap CHOMPI): keeps recording with
-        // no button held until a tap stops it.
-        bool record_latched_ = false;
         uint32_t last_chompi_tap_time_ = 0;
 
         // Tap-CHOMPI + hold-a-key to store.
@@ -3408,8 +3381,6 @@ namespace chompi
         // `turned` flag suppresses its reset.
         bool loop_turned_ = false;
         bool loop_peeled_ = false; // hold yellow + turn the big knob: layers
-        bool play_hold_fired_ = false;  // 3 s hold on blue went to the start
-        bool loop_hold_fired_ = false;  // 3 s hold on yellow cleared the loop
         bool loop_pick_press_ = false;  // this yellow press picks the loop
         bool loop_picked_ = false;      // the knobs edit the loop
         bool chompi_swallow_ = false;   // this CHOMPI press only disarmed
