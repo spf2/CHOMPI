@@ -734,6 +734,23 @@ static void Autotune(){
   Check(page->enc_values_[0] == turned, "a kept sound keeps where he turned it");
   Hold(KNOB1_SW, 1100);
   Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f, "a 1 s hold puts it back in tune");
+  // the note guide (tuner) shows only while knob 1 is pushed
+  { auto Greens=[](){ int n=0; for(int sw=7; sw<=31; sw++){ const float* c=led_smt[KidPage::led_map[sw]];
+        if(c[1] > .2f && c[0] < .05f && c[2] < c[1]*.5f) n++; } return n; };
+    Wait(1600); // the 1 s hold above showed it; let it fade
+    Turn(0, 2); Wait(250);
+    const int plain = Greens();
+    Press(KNOB1_SW); Wait(200);
+    const int pushed = Greens();
+    Turn(0, 3); Wait(100);
+    int amber=0; for(int sw=7; sw<=31; sw++){ const float* c=led_smt[KidPage::led_map[sw]]; if(c[0] > .1f && c[1] > c[0]*.4f && c[1] < c[0]*.9f && c[2] < .05f) amber++; }
+    Release(KNOB1_SW); Wait(60);
+    printf("  guide: plain turn %d green keys, pushed %d green, press and turn %d amber\n", plain, pushed, amber);
+    Check(plain == 0, "a plain knob 1 turn shows no note guide");
+    Check(pushed >= 2, "pushing knob 1 shows the note on the keys");
+    Check(amber >= 2, "press and turn between notes shows amber");
+    Wait(1600);
+    Check(Greens() == 0, "and it fades after letting go"); }
   // no pitch: 1x as before
   RecordWith(Noise, 1300);
   Check(!eng->GetGuideBaseMidi(&base) && page->enc_values_[0] == .5f, "a sound with no pitch starts at 1x");
@@ -752,6 +769,26 @@ static void Autotune(){
   Tap(CHOMPI); Tap(Key(4)); Wait(200);
   Turn(0, 4); Wait(800); Hold(KNOB1_SW, 1100);
   Check(page->enc_values_[0] == .5f, "per-key: a 1 s hold goes back to 1x");
+  // per-key tuner: only the picked pad, only while knob 1 is pushed
+  { const float* pad = led_smt[KidPage::led_map[Key(4)]];
+    auto PadGreen=[&](){ return pad[1] > .2f && pad[0] < .05f && pad[2] < pad[1]*.5f; };
+    auto PadAmber=[&](){ return pad[0] > .2f && pad[1] > pad[0]*.4f && pad[1] < pad[0]*.9f && pad[2] < .05f; };
+    Wait(1600);
+    Turn(0, 2); Wait(250);
+    const bool plain = PadGreen() || PadAmber();
+    Press(KNOB1_SW); Wait(200);
+    const bool green = PadGreen();
+    Turn(0, 3); Wait(100);
+    const bool amber = PadAmber();
+    int others = 0;
+    for(int sl = 0; sl < 25; sl++){ if(sl == 4 || page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
+      const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]]; if(c[0] + c[1] + c[2] > 0.f) others++; }
+    Release(KNOB1_SW); Wait(1600);
+    printf("  per-key tuner: plain %d, pushed green %d, press and turn amber %d, empty pads lit %d\n", (int)plain, (int)green, (int)amber, others);
+    Check(!plain, "per-key: a plain turn doesn't light the tuner");
+    Check(green && amber, "per-key: pushing knob 1 lights the picked pad green on a note, amber between");
+    Check(others == 0, "per-key: no empty pad lights");
+    Check(!PadGreen() && !PadAmber(), "per-key: it fades after letting go"); }
 }
 
 int main(){

@@ -4,9 +4,9 @@
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT), cloned to `~/workspace/chompi`.
 **Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
-**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-12)
+**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-13)
 
-## Current state (Dec 4, controls-12)
+## Current state (Dec 4, controls-13)
 
 - **Controls:** the controls were redesigned from scratch on Dec 4. The Claude Doc "CHOMPI kid controls, from scratch" is the current reference for every gesture and light; the gesture descriptions in sections 3, 5 and 9 (hold CHOMPI then hold a key to store, 3 s knob holds, yellow 2 s/3 s holds, both buttons held to clear, smart sustain) are out of date.
 - **Slots and memory:** 25 slots, one per key, 7 s each, plus a 7 s waiting (temp) buffer. The loop is 12 s and keeps up to 8 layers on top of the first loop (9 levels), peeled with hold yellow + turn the big knob. 12 voices (was 7).
@@ -15,8 +15,9 @@
 - **Hold times** (controls-11): keeping a waiting sound on a dark key takes 1 s; over a key that has a sound, 2 s, the same as clearing.
 - **With a sound waiting** (controls-10): a tap on a lit key flashes it white and keeps the waiting sound, and knob 6 press-and-turn sets the waiting sound's volume, which it keeps when it's kept.
 - **Autotune** (controls-12, Steve Dec 4: "autotune the mapping to chromatic keyboard"; this replaces the Nov 30 "no auto-tuning" decision below): on the chromatic keys, a new sound with a detected pitch starts with knob 1 at the speed that makes every key play its labeled note. The shift is folded into half an octave either way, so the key named after the sound's own note plays it at its natural speed with only the cents corrected. Speech is tuned too when YIN finds a pitch. A sound with no pitch (drums, noise, loops) starts at 1x as before, and per-key mode is unchanged. Kept sounds keep their saved knob 1 setting; holding knob 1 ~1 s puts a pitched sound back in tune (1x for one without a pitch), and turns still land on notes.
+- **Pitch guide only while knob 1 is pushed** (controls-13, Steve Dec 4: "tuner appears if you push down on the knob to override the auto tune"): a plain turn lands on notes and shows nothing; while knob 1 is down (press and turn tunes freely) the keys light the sounded note in every octave, green on a note, amber between, then hold 1 s and fade. Because it lights the note name in every octave, a sound above or below the keyboard's range still shows. In per-key mode only the picked pad lights, green or amber, so no empty pad ever lights.
 - **Built from section 10:** per-key mode on the toggle, loop-length snapping to whole beats, the beat-blink light, loop trim on knobs 2/3, pitch detection and the pitch guide, and the waveform/playhead view are all built, not open.
-- **Debug build:** controls-12 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
+- **Debug build:** controls-13 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
 
 ---
 

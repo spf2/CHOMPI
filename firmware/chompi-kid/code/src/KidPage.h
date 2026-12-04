@@ -41,7 +41,9 @@
  *    - Blue tap: play / pause (a tape wind-down / wind-up). A hold does
  *      nothing.
  *    - Knob 1: pitch. A turn slides and lands on the nearest in-tune
- *      note; press and turn is free. Tempo while a loop is armed or
+ *      note; press and turn is free, and the keys show the note (the
+ *      tuner) only while knob 1 is pushed. In per-key mode only the
+ *      picked pad lights then: green on a note, amber between. Tempo while a loop is armed or
  *      recording. Autotune: on the chromatic keys a new pitched sound
  *      starts tuned, so each key plays its labeled note; holding knob 1
  *      ~1 s goes back there (1x for a sound with no pitch).
@@ -624,8 +626,7 @@ namespace chompi
                     // (any pitch in between, the chipmunk glide, reverse).
                     // The turn already cancelled the reset above.
                     enc_values_[0] = StepSpeedKnob(enc_values_[0], turns);
-                    ApplyKnob(0);
-                    pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
+                    ApplyKnob(0); // the guide shows while knob 1 is down (TickHolds)
                 }
                 else
                 {
@@ -636,9 +637,10 @@ namespace chompi
                     // it should slide between notes but land on closest
                     // one").
                     SnapSpeedTurn(turns);
-                    // Turning the speed knob shows the pitch guide on the
-                    // keys (1 s hold after the last turn, then 0.4 s fade).
-                    pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
+                    // No pitch guide on a plain turn (controls-13, Dec 4,
+                    // Steve): with autotune and the landing on notes it
+                    // would only ever show green. It shows while knob 1
+                    // is pushed (TickHolds), for free tuning.
                 }
                 return true;
             }
@@ -898,10 +900,6 @@ namespace chompi
             enc_values_[0] = KidEngine::SignedSpeedToKnob(snapped);
             snap_landed_ = enc_values_[0];
             ApplyKnob(0);
-            // Keep the guide up a moment so the landing shows green.
-            const uint32_t until = daisy::System::GetNow() + kPitchGuideHoldMs;
-            if(pitch_guide_until_ < until)
-                pitch_guide_until_ = until;
         }
         // One quantized loop-speed step (hold and turn the big knob while
         // the loop plays). Accumulates turns; every 4 turns multiplies
@@ -1307,6 +1305,19 @@ namespace chompi
         void TickHolds()
         {
             const uint32_t now = now_;
+
+            // ---- knob 1 pushed -> the pitch guide (controls-13, Dec 4,
+            // Steve: "tuner appears if you push down on the knob to
+            // override the auto tune") ----
+            // Shown while knob 1 is down (press and turn tunes freely,
+            // between notes), then held 1 s and faded as before. Not for
+            // the tempo; per-key never draws it.
+            if(knob_hold_[0].held && !KnobOneIsTempo())
+            {
+                const uint32_t until = now + kPitchGuideHoldMs;
+                if(pitch_guide_until_ < until)
+                    pitch_guide_until_ = until;
+            }
 
             // ---- tap, then hold CHOMPI 2 s -> throw the waiting sound away ----
             // From 300 ms (the white blink) it's no longer a tap: the key
@@ -2234,6 +2245,36 @@ namespace chompi
             }
         }
 
+        // Per-key tuner (controls-13, Dec 4, Steve): the pads are pads,
+        // not notes, so the guide can't light a note name there (it would
+        // light empty pads and break "lit means full"). Instead, while
+        // knob 1 is pushed, only the picked pad lights: GREEN when its
+        // sounded pitch is on a note, AMBER between notes. Nothing while a
+        // sound waits (no pad is being tuned), with nothing picked, or
+        // for a sound with no pitch. Same hold and fade as the guide.
+        void DrawPadTuner()
+        {
+            const uint32_t now = now_;
+            if(now >= pitch_guide_until_ + kPitchGuideFadeMs)
+                return;
+            const int slot = engine_->GetEditSlot();
+            if(slot < 0 || engine_->TempWaiting() || slot_swid_[slot] == 0)
+                return;
+            float bright = 1.f;
+            if(now >= pitch_guide_until_)
+                bright = 1.f - (float)(now - pitch_guide_until_) / kPitchGuideFadeMs;
+            float base_midi = 60.f;
+            if(!engine_->GetGuideBaseMidi(&base_midi))
+                return;
+            // A pad plays at its own pitch (no key ratio), shifted by knob 1.
+            const float f = base_midi + 12.f * log2f(engine_->GetSpeedMagnitude());
+            const int led = led_map[slot_swid_[slot]];
+            if(fabsf(f - roundf(f)) <= 0.25f)
+                SetSmtLedFloat(led, 0.f, bright, 0.3f * bright);
+            else
+                SetSmtLedFloat(led, bright, bright * .65f, 0.f);
+        }
+
         void LightPitchClass(int pc, float r, float g, float b)
         {
             for(int sw = 7; sw <= 31; sw++)
@@ -2857,11 +2898,12 @@ namespace chompi
                 }
             }
 
-            // Pitch guide (on top — it answers the knob). Not in per-key:
-            // there the keys are pads, not notes, and it would light
-            // empty ones.
+            // Pitch guide (on top — it answers the knob). Per-key: only the
+            // picked pad lights (the pads are not notes; empty ones stay dark).
             if(!per_key)
                 DrawPitchGuide();
+            else
+                DrawPadTuner();
 
             // ---- CHOMPI button LED (PTH 0) ----
             // Priority: recording (solid red) > save failed (solid red,
