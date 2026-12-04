@@ -256,12 +256,20 @@ struct KidSlotMeta
 // A channel is FREE -> ACTIVE (claimed by the main loop when a note starts)
 // -> CLOSING (marked by the ISR when its voice ends) -> FREE (the main
 // loop closes the file). File I/O never happens in the ISR.
+// Pads a 32-byte-aligned FIL out to the next cache-line boundary.
+#define KID_FIL_PAD(name) uint8_t name[(32 - sizeof(FIL) % 32) % 32]
+
 struct KidStreamChannel
 {
     enum class State : uint8_t { FREE, ACTIVE, CLOSING };
     State  state = State::FREE;
     int    slot = -1;
-    FIL    file;
+    // The SD driver cleans and then invalidates whole 32-byte cache lines
+    // around the FIL's sector buffer. Aligning the FIL and padding it to a
+    // line boundary keeps neighbouring fields (like the next channel's
+    // state, which the audio ISR writes) out of those lines.
+    alignas(32) FIL file;
+    KID_FIL_PAD(file_pad_);
     uint32_t data_start = 0;   // byte offset of the data chunk in the file
     uint32_t total_frames = 0; // frames in the file
     int16_t* buf[2] = {nullptr, nullptr}; // chunk buffers (8192 frames each)
@@ -2779,7 +2787,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-8";
+    static constexpr const char* kKidFwTag = "meta-log-9";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -4705,14 +4713,17 @@ private:
     bool   load_open_ = false;
     size_t load_frames_read_ = 0;
     uint32_t load_data_bytes_ = 0;
-    FIL    load_file_;
+    alignas(32) FIL load_file_; // padded: see KidStreamChannel::file
+    KID_FIL_PAD(load_file_pad_);
     // kid_meta.bin's file object and write buffer: members so they sit in
     // DMA-reachable RAM (see SaveSlotMeta). 32-byte aligned for the SD
     // driver's cache maintenance.
-    FIL         meta_file_ __attribute__((aligned(32)));
+    alignas(32) FIL meta_file_;
+    KID_FIL_PAD(meta_file_pad_);
     KidMetaFile meta_buf_ __attribute__((aligned(32)));
     uint8_t     meta_check_[128] __attribute__((aligned(32)));
-    FIL         log_file_ __attribute__((aligned(32)));
+    alignas(32) FIL log_file_;
+    KID_FIL_PAD(log_file_pad_);
     char        log_buf_[128] __attribute__((aligned(32)));
     static constexpr int kLogQueue = 8;
     char        log_q_[kLogQueue][96];
@@ -4747,7 +4758,8 @@ private:
     size_t    store_frames_written_ = 0;
     size_t    store_total_frames_ = 0;
     char      store_final_name_[16] = {0};
-    FIL       store_file_;
+    alignas(32) FIL store_file_; // padded: see KidStreamChannel::file
+    KID_FIL_PAD(store_file_pad_);
 };
 
 } // namespace chompi

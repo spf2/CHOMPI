@@ -205,9 +205,30 @@ namespace chompi
             // Steve saw on Dec 3 (red LED at startup, first recording was
             // noise over sine). Piano keys still end the animation and
             // play normally; CHOMPI just needs a press after the smile.
+            //
+            // Once the rainbow is over, though, a CHOMPI press is a real
+            // press: it ends the smile (like a piano key does) so the next
+            // tap works at once. The press itself, and its release, are
+            // still swallowed, so it can't arm the selector or record.
+            // (Dec 4: a CHOMPI tap during the 10 s smile used to do
+            // nothing at all, so "tap CHOMPI, tap a key, turn a knob"
+            // right after power-on changed no slot and saved nothing.)
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::KEY_26)
                && !boot_anim_done_)
             {
+                if(pressed && boot_anim_started_
+                   && now - boot_anim_start_ >= kBootAnimMs + kBootFadeOutMs)
+                {
+                    boot_anim_done_ = true;
+                    boot_chompi_swallow_ = true;
+                }
+                return true;
+            }
+            if(buttonID == static_cast<uint16_t>(Hardware::SwId::KEY_26)
+               && boot_chompi_swallow_)
+            {
+                if(released)
+                    boot_chompi_swallow_ = false;
                 return true;
             }
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::KEY_26))
@@ -3213,6 +3234,7 @@ namespace chompi
         // starts ends it early. (Steve Dec 3: never sees the rainbow
         // or smile — likely a key down at animation start.)
         uint32_t boot_keys_down_mask_ = 0;
+        bool boot_chompi_swallow_ = false; // CHOMPI press that ended the smile
         bool boot_flash_on_[15] = {false}; // per-white-key flash state
         uint32_t boot_flash_next_[15] = {0}; // next toggle time (ms since boot start)
         uint32_t boot_rand_state_ = 0;       // xorshift state, seeded at boot
