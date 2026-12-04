@@ -304,6 +304,7 @@ struct KidVoice
     float start_frame = 0.f, end_frame = 0.f;
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
     float glide = 1.f;      // theremin: frequency x this, easing to 1
+    float hp_x = 0.f, hp_y = 0.f; // theremin: high-pass state
     float vib = 1.f;        // theremin: wobble, as a frequency ratio
     uint32_t vib_tick = 0;  // theremin: samples, for the 16-sample updates
     float vib_phase = 0.f;  // theremin: wobble LFO phase
@@ -2885,7 +2886,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-2";
+    static constexpr const char* kKidFwTag = "controls-3";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3953,8 +3954,7 @@ private:
         {
             // Theremin: glide toward the note (up to ~250 ms with full
             // wobble), then a vibrato that fades in over 0.3 s, up to
-            // about half a semitone at 5.5 Hz. A touch of the octave
-            // above keeps it audible on a small speaker.
+            // about half a semitone at 5.5 Hz.
             // The glide and the wobble move slowly, so they're worked out
             // every 16 samples; the tone itself uses a fast sine (all 8
             // voices on the theremin must stay cheap in the audio ISR).
@@ -3972,11 +3972,17 @@ private:
             const float hz = voice.sine_freq * fabsf(voice.speed) * voice.glide * voice.vib;
             voice.sine_phase_l += TWOPI_F * hz / sr_;
             if(voice.sine_phase_l >= TWOPI_F) voice.sine_phase_l -= TWOPI_F;
-            float p2 = 2.f * voice.sine_phase_l;
-            if(p2 >= TWOPI_F) p2 -= TWOPI_F;
-            const float smp = (FastSin(voice.sine_phase_l) + .12f * FastSin(p2)) * .35f;
-            *l = smp;
-            *r = smp;
+            // Thin and sci-fi, not boomy (Dec 4, Steve): an octave up
+            // (see StartVoice), a faint third harmonic for an edge instead
+            // of the octave below's weight, and a gentle high-pass at
+            // about 250 Hz so low pitches on knob 1 don't get boomy.
+            float p3 = 3.f * voice.sine_phase_l;
+            while(p3 >= TWOPI_F) p3 -= TWOPI_F;
+            const float x = (FastSin(voice.sine_phase_l) + .07f * FastSin(p3)) * .3f;
+            voice.hp_y = .968f * (voice.hp_y + x - voice.hp_x);
+            voice.hp_x = x;
+            *l = voice.hp_y;
+            *r = voice.hp_y;
             return;
         }
 
@@ -4362,8 +4368,9 @@ private:
             }
             else if(voice.sine)
             {
-                // Theremin: C4 at 1x. Glide in from the last synth note.
-                voice.sine_freq = 261.6256f;
+                // Theremin: C5 at 1x, an octave up (Dec 4, Steve: "too
+                // boomy"). Glide in from the last synth note.
+                voice.sine_freq = 523.2511f;
                 voice.start_frame = 0.f;
                 voice.end_frame = 1.f;
                 const float hz = voice.sine_freq * fabsf(voice.speed);
@@ -4374,6 +4381,7 @@ private:
                 voice.vib = 1.f;
                 voice.vib_tick = 0;
                 voice.sine_phase_l = voice.sine_phase_r = 0.f;
+                voice.hp_x = voice.hp_y = 0.f;
                 synth_last_hz_ = hz;
             }
             else
