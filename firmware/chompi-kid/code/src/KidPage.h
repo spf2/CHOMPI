@@ -1259,6 +1259,11 @@ namespace chompi
         void PollToggle()
         {
             const bool tog = hw_->GetToggleState();
+            // The engine's Init runs after the page's and resets the
+            // mode to chromatic, so a CHOMPI switched on in per-key
+            // stayed chromatic until the switch moved. Keep them in step.
+            if(tog == last_toggle_state_ && engine_->GetPerKeyMode() != tog)
+                engine_->SetPerKeyMode(tog);
             if(tog != last_toggle_state_)
             {
                 last_toggle_state_ = tog;
@@ -1466,7 +1471,10 @@ namespace chompi
             loop_picked_ = false;
             if(engine_->GetPerKeyMode())
             {
-                PickPerKeySlot(slot);
+                // An empty pad is silent in per-key mode (no synth), so
+                // with nothing to keep there is nothing to pick.
+                if(engine_->SlotHasRecording(slot))
+                    PickPerKeySlot(slot);
                 return;
             }
             // Switching to another sound brings that sound's own speed
@@ -1508,7 +1516,8 @@ namespace chompi
         {
             if(engine_->TempWaiting() || engine_->IsRecording() || loop_picked_)
                 return false;
-            if(engine_->GetPerKeyMode() && !engine_->HasPick())
+            // Per-key: empty pads are silent, so there's no synth.
+            if(engine_->GetPerKeyMode())
                 return false;
             return !engine_->SlotHasRecording(engine_->GetSelectedSlot());
         }
@@ -2634,32 +2643,25 @@ namespace chompi
             const bool armed = (now_ < select_armed_until_);
             if(armed)
             {
-                // Keys with a sound: dim white. With a sound waiting (or
-                // the loop picked), the empty keys glow blue, like
-                // CHOMPI: that's where it can go (Dec 4 controls).
+                // Keys with a sound: dim white. Lit always means a sound
+                // lives there and dark means empty (Dec 4, Steve: "Lit
+                // means full"), so a waiting sound goes on a dark key.
                 const bool can_keep = engine_->TempWaiting()
                     || (loop_picked_ && !engine_->IsLoopEmpty());
                 for(int slot = 0; slot < 25; slot++)
                 {
-                    if(slot_swid_[slot] == 0)
-                        continue;
-                    if(engine_->SlotHasRecording(slot))
+                    if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
                         SetSmtLedFloat(led_map[slot_swid_[slot]], .35f, .35f, .35f);
-                    else if(can_keep)
-                        SetSmtLedFloat(led_map[slot_swid_[slot]], 0.f, .25f, .6f);
                 }
                 // The picked sound's key is bright white, so you can find
                 // it to come back to it. Per-key: once picked.
                 if(!can_keep && (!engine_->GetPerKeyMode() || engine_->HasPick()))
                 {
                     const int sel = engine_->GetSelectedSlot();
-                    if(sel >= 0 && sel < 25 && slot_swid_[sel] != 0)
-                    {
-                        if(engine_->SlotHasRecording(sel))
-                            SetSmtLedFloat(led_map[slot_swid_[sel]], 1.f, 1.f, 1.f);
-                        else
-                            SetSmtLedFloat(led_map[slot_swid_[sel]], .35f, 0.f, .6f); // synth
-                    }
+                    // An empty key stays dark even when it's the synth.
+                    if(sel >= 0 && sel < 25 && slot_swid_[sel] != 0
+                       && engine_->SlotHasRecording(sel))
+                        SetSmtLedFloat(led_map[slot_swid_[sel]], 1.f, 1.f, 1.f);
                 }
             }
             // CHOMPI, then holding a key with a sound: it fills red over

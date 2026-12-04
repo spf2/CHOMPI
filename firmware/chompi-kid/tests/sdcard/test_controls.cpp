@@ -223,11 +223,34 @@ static void Knobs(){
   Record(1200);
   Tap(CHOMPI); Tap(Key(11)); Wait(2500);
   Check(eng->SlotHasRecording(11) && !eng->TempWaiting(), "per-key: CHOMPI, then an empty key, keeps it");
-  Tap(CHOMPI); Tap(Key(12));
+  Wait(6000);
+  const float* glow = led_smt[KidPage::led_map[Key(12)]];
+  const float* kept = led_smt[KidPage::led_map[Key(11)]];
+  Check(glow[0] == 0.f && glow[1] == 0.f && glow[2] == 0.f, "per-key: an empty pad is dark");
+  (void)kept;
+  Record(1300); Tap(CHOMPI); Wait(100);
+  const float* e = led_smt[KidPage::led_map[Key(13)]];
+  const float* f = led_smt[KidPage::led_map[Key(11)]];
+  Check(e[0] + e[1] + e[2] == 0.f && f[0] > 0.f && f[2] > 0.f, "lit means full: with a sound waiting, empty keys stay dark and kept ones lit");
+  Tap(Key(13)); Wait(2500);
+  Check(eng->SlotHasRecording(13), "per-key: CHOMPI, then a dark key, keeps it");
   Press(Key(12)); Wait(100);
-  bool sine=false; for(auto& v: eng->voices_) if(v.active && v.sine) sine=true;
+  bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f) any=true;
   Release(Key(12)); Wait(500);
-  Check(sine, "per-key: an empty key plays the theremin");
+  Check(!any, "per-key: an empty pad is silent");
+  Tap(CHOMPI); Tap(Key(12)); Wait(200);
+  Check(!page->SynthPicked(), "per-key: CHOMPI, then an empty pad, picks no synth");
+  Press(Key(11)); Wait(100);
+  any=false; for(auto& v: eng->voices_) if(v.active) any=true;
+  Release(Key(11)); Wait(500);
+  Check(any, "per-key: a kept pad still plays");
+  // Back in chromatic, CHOMPI then an empty key is still the theremin.
+  hw.toggle = false; Wait(100);
+  Tap(CHOMPI); Tap(Key(12)); Wait(200);
+  Press(Key(5)); Wait(100);
+  bool sine=false; for(auto& v: eng->voices_) if(v.active && v.sine) sine=true;
+  Release(Key(5)); Wait(500);
+  Check(sine && page->SynthPicked(), "chromatic: CHOMPI, then an empty key, plays the theremin");
 }
 
 int main(){

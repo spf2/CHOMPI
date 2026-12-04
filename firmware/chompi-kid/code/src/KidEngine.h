@@ -4165,6 +4165,19 @@ private:
                 return;
             }
         }
+        // Per-key: an empty pad is silent and dark (Dec 4, Steve:
+        // "Silent", "Lit means full"); the theremin plays only in
+        // chromatic mode.
+        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty()))
+        {
+            const int s = GetSlotForKey(midi_note);
+            if(!SlotHasRecording(s))
+            {
+                if(stream_ch >= 0)
+                    MarkStreamClosing(stream_ch);
+                return;
+            }
+        }
         // Same key already playing (other sources)? Retrigger: the old
         // voice is let go with a quick fade (detached from the key, so a
         // key release or the next press never touches it), and the new
