@@ -461,7 +461,7 @@ static void Layers(){
   for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
   Check(eng->GetLoopLayerCount() == 4 && eng->GetLoopLayersOn() == 4, "each overdub pass is its own layer");
   for(int i = 1; i < 4; i++) Check(eng->GetLoopLevelMem(i) != eng->GetLoopLevelMem(0), "each layer has its own buffer");
-  Press(LOOP); Wait(400);
+  Press(LOOP); Wait(600);
   { int dim=0; const int g = GreenKeys(&dim);
     Check(g == 4 && dim == 0, "holding yellow shows one green key per layer: 4"); }
   // Mute a middle layer: any layer, not just the newest.
@@ -665,6 +665,30 @@ extern bool g_fail_writes;
 static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
 static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
 static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
+static void LayersAfterChompi(){
+  printf("--- after a CHOMPI tap, holding yellow still shows the layer keys ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(1500);
+  Check(eng->GetLoopLayerCount() == 1, "one loop playing");
+  Press(LOOP); Wait(200);
+  { int dim=0; Check(GreenKeys(&dim) == 0, "under half a second: no layer keys yet (still a tap)"); }
+  Wait(400);
+  { int dim=0; Check(GreenKeys(&dim) == 1 && dim == 0, "holding yellow: the first loop lights one green key"); }
+  Release(LOOP); Wait(100);
+  Check(eng->GetLoopLayerCount() == 1 && eng->GetLoopState() == KidLoopState::PLAYING, "letting go once the keys lit starts no layer");
+  Tap(CHOMPI); Wait(200);
+  Press(LOOP); Wait(600);
+  { int dim=0; Check(GreenKeys(&dim) == 1 && dim == 0, "after a CHOMPI tap: the green key still shows"); }
+  Tap(LayerKey(0)); Wait(40);
+  Check(eng->IsLoopSilent(), "and tapping it mutes the loop");
+  Release(LOOP); Wait(100);
+  Check(!page->loop_picked_ && eng->GetLoopState() == KidLoopState::PLAYING, "letting go doesn't pick the loop or start a layer");
+  Tap(CHOMPI); Wait(200); Tap(LOOP); Wait(100);
+  Tap(LOOP); Wait(100);
+  Check(eng->GetLoopState() == KidLoopState::ARMED || eng->IsLoopRecording(), "with every layer muted, yellow starts a new loop");
+}
+
 static void PickBlink(){
   printf("--- one-sound mode: a picked sample's key blinks blue briefly ---\n");
   PowerOn(false);
@@ -1550,7 +1574,7 @@ static void PerKeyEdit(){
   Check(eng->SlotHasRecording(0), "and undo brings the cleared pad back");
 }
 int main(){
-  if(getenv("ONLY")){ PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1570,6 +1594,7 @@ int main(){
   LoopOrSound();
   KeepLights();
   PickBlink();
+  LayersAfterChompi();
   KnobTaps();
   HandsFree();
   Synth();

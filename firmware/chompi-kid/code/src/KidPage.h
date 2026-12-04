@@ -347,13 +347,19 @@ namespace chompi
                     // Hold yellow + tap a white key (controls-23): that
                     // loop layer off or back on, the first loop on the
                     // leftmost key. Plays nothing.
-                    if(loop_held_ && !loop_pick_press_)
+                    // After a CHOMPI tap, yellow held past a tap is a
+                    // layer hold too (Dec 4, Steve: "the current loop
+                    // doesn't show up as a green layer"); a layer tap
+                    // then cancels the loop pick.
+                    if(loop_held_ && (!loop_pick_press_
+                                      || now - loop_press_time_ >= kLayerShowMs))
                     {
                         const int w = white_key_num[buttonID] - 1;
                         if(w >= 0 && w < engine_->GetLoopLayerCount())
                         {
                             engine_->ToggleLoopLayer(w);
                             loop_peeled_ = true; // yellow's release: no tap
+                            loop_pick_press_ = false;
                             layer_key_ = (int)buttonID;
                             return true;
                         }
@@ -485,8 +491,10 @@ namespace chompi
                     }
                     else if(loop_pick_press_)
                     {
+                        // Held until the layer keys lit: a look, not a pick.
                         loop_pick_press_ = false;
-                        PickLoop();
+                        if(now - loop_press_time_ < kLayerShowMs)
+                            PickLoop();
                     }
                     else if(loop_turned_)
                     {
@@ -496,10 +504,12 @@ namespace chompi
                         // this hold.
                         loop_turned_ = false;
                     }
-                    else if(now - loop_press_time_ < kTapMaxMs)
+                    else if(now - loop_press_time_ < kLayerShowMs)
                     {
-                        // A tap: arm / close / overdub. Held longer (to
-                        // look at the layers) and let go, it does nothing.
+                        // A tap: arm / close / overdub. Held until the
+                        // layer keys light (to look at them) and let go,
+                        // it does nothing (Dec 4: a look under 1 s used
+                        // to count as a tap and start a layer).
                         ToggleLoopRecord();
                     }
                 }
@@ -2975,7 +2985,7 @@ namespace chompi
             // loop's levels from the left, first loop then layers. Bright
             // = on, dim = turned off, dark = none.
             const bool show_layers = loop_held_ && engine_->GetLoopLayerCount() > 0
-                && (loop_peeled_ || (!loop_pick_press_ && now_ - loop_press_time_ >= kHoldShowMs));
+                && (loop_peeled_ || now_ - loop_press_time_ >= kLayerShowMs);
             if(show_layers)
                 DrawLoopLayers();
             if(per_key && !armed && !show_layers)
@@ -3521,6 +3531,7 @@ namespace chompi
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a dark key (sound waiting) -> keep it there; a lit key takes kClearHoldMs
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
+        static const uint32_t kLayerShowMs = 500;     // yellow: shorter is a tap; from here the layer keys light and the release does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
