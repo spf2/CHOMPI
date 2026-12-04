@@ -30,18 +30,19 @@
  *      (CHOMPI blinks white, then goes dark). Nothing waiting: the hold
  *      records as usual.
  *    - Yellow tap: arm a loop (it starts at the first key), close it on
- *      the next whole beat, or start / stop a layer. Hold yellow + turn
- *      the big knob: left turns layers off (newest first, down to the
- *      first loop, then silence), right turns them back on; a new layer
- *      or loop drops what was turned off, and at silence yellow starts a
- *      new loop. Hold yellow + turn knob 4: FX pre/post for the next
- *      loop. Holding yellow alone does nothing.
+ *      the beat (auto loop: the beat is found from the keys played), or
+ *      start / stop a layer. Hold yellow: the white keys from the left
+ *      show the layers (first loop, then each layer), bright green = on,
+ *      dim = off; tap one to turn it off or back on. A new layer or loop
+ *      drops what was turned off, and at silence yellow starts a new
+ *      loop. Hold yellow + turn knob 4: FX pre/post for the next loop.
+ *      Holding yellow alone does nothing.
  *    - Piano keys: a tap plays the sound once; holding loops the whole
  *      trimmed sound until you let go.
  *    - Blue tap: play / pause (a tape wind-down / wind-up). A hold does
  *      nothing.
  *    - Every knob is speed sensitive: a fast spin moves up to 4x as far
- *      a click (not layer peeling or the big knob's 5ths and 4ths).
+ *      a click (not the big knob's 5ths and 4ths).
  *    - Knob 1: pitch. A turn bends it freely (a quarter note a click,
  *      no landing; left of the middle plays backwards), pushed or not,
  *      and one key shows the note: green on a note, amber between,
@@ -343,6 +344,20 @@ namespace chompi
                 if(pressed)
                 {
                     key_down_[buttonID] = true;
+                    // Hold yellow + tap a white key (controls-23): that
+                    // loop layer off or back on, the first loop on the
+                    // leftmost key. Plays nothing.
+                    if(loop_held_ && !loop_pick_press_)
+                    {
+                        const int w = white_key_num[buttonID] - 1;
+                        if(w >= 0 && w < engine_->GetLoopLayerCount())
+                        {
+                            engine_->ToggleLoopLayer(w);
+                            loop_peeled_ = true; // yellow's release: no tap
+                            layer_key_ = (int)buttonID;
+                            return true;
+                        }
+                    }
                     // A key press while select is armed (CHOMPI tapped
                     // first) is a slot operation, not a note: a tap
                     // selects (recalls) the slot, a hold >= 1 s stores
@@ -401,6 +416,11 @@ namespace chompi
                 else if(released)
                 {
                     key_down_[buttonID] = false;
+                    if(layer_key_ == (int)buttonID)
+                    {
+                        layer_key_ = -1;
+                        return true;
+                    }
                     engine_->QueueNoteOff((int)buttonID);
                     if(gesture_key_ == (int)buttonID)
                         gesture_key_ = -1;
@@ -763,28 +783,9 @@ namespace chompi
             }
             if(encoderID == 4 && loop_held_)
             {
-                // Hold yellow + turn the big knob (controls-8, Dec 4,
-                // Steve): peel loop layers. Left turns off the newest
-                // layer still on, one per detent, down to the first loop
-                // and then silence; right turns them back on in order.
-                // controls-21 (Steve: "knob spin is too sensitive"):
-                // kPeelClicks detents per layer. Turning back the other
-                // way starts the count over, so a wobble never peels.
-                if((turns > 0) != (peel_acc_ > 0))
-                    peel_acc_ = 0;
-                peel_acc_ += turns;
-                while(peel_acc_ >= kPeelClicks)
-                {
-                    engine_->StepLoopLayers(1);
-                    peel_acc_ -= kPeelClicks;
-                }
-                while(peel_acc_ <= -kPeelClicks)
-                {
-                    engine_->StepLoopLayers(-1);
-                    peel_acc_ += kPeelClicks;
-                }
-                loop_peeled_ = true;
-                loop_pick_press_ = false; // the turn, not a pick
+                // Hold yellow + the big knob used to peel layers; the
+                // layer keys do that now (controls-23, Steve: "this can
+                // replace the purple dial"), so the turn does nothing.
                 return true;
             }
             if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
@@ -1771,6 +1772,9 @@ namespace chompi
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
                 ResetCommonPageState();
             }
+            // Picked for editing (controls-23): the first knob change
+            // keeps the pad as it was, for undo.
+            engine_->ArmEditBackup(slot);
         }
         void ApplySoundSettings(const KidSoundSettings& st)
         {
@@ -2583,18 +2587,19 @@ namespace chompi
         // 15 steps — there are only 15 LEDs to show it on, so finer
         // waveform data has nowhere to go; the playhead is a position,
         // which a two-key gradient genuinely conveys.
-        // Hold yellow + turn the big purple knob: one green key from the
-        // left for each loop layer playing (Dec 4, Steve: "1, for 1 loop,
-        // 2 for 2, and so on ... green for loops"). Layers turned off
-        // stay dark.
+        // Hold yellow: one white key from the left per loop layer, the
+        // first loop leftmost (Dec 4, Steve: "1, for 1 loop, 2 for 2 ...
+        // green for loops"). Controls-23: tap one to turn it off or on;
+        // on = bright green, off = dim green, so it can be found again.
         void DrawLoopLayers()
         {
-            const int on = engine_->GetLoopLayersOn();
-            for(int i = 0; i < on && i < 15; i++)
+            const int n = engine_->GetLoopLayerCount();
+            for(int i = 0; i < n && i < 15; i++)
             {
                 const int sw = white_swid_[i];
                 if(sw == 0) continue;
-                SetSmtLedFloat(led_map[sw], kLoopR, kLoopG, kLoopB);
+                const float k = engine_->GetLoopLayerOn(i) ? 1.f : kLayerOffDim;
+                SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
             }
         }
         void DrawTimingDisplay()
@@ -3179,6 +3184,12 @@ namespace chompi
             }
             else if(engine_->TempWaiting())
                 SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
+            else if(engine_->GetPerKeyMode() && !loop_picked_ && engine_->GetEditSlot() >= 0)
+            {
+                // Per-key edit (controls-23, Steve: "the key and chompi
+                // led turn blue"): a pad is picked and the knobs edit it.
+                SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
+            }
             else if(loop_picked_)
             {
                 // Green: the knobs edit the loop (controls-20). It used
@@ -3493,7 +3504,7 @@ namespace chompi
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
         static constexpr float kUndoR = 1.f, kUndoG = .3f, kUndoB = 0.f; // undo key: orange
-        static const int kPeelClicks = 5;             // big knob detents per loop layer (controls-22; was 3)
+        static constexpr float kLayerOffDim = .12f;   // a layer turned off: dim green (controls-23)
         static const uint32_t kKnobResetMs = 2000;    // hold a knob 2 s -> reset it (controls-19, Steve: "let's say 2s")
         // One colour for loops and one for sounds, everywhere (controls-19,
         // Dec 4, Steve: "we should use green for loops and blue for samples
@@ -3674,6 +3685,7 @@ namespace chompi
         bool play_held_ = false;
         uint32_t play_press_time_ = 0;
         bool loop_held_ = false;
+        int layer_key_ = -1; // a layer key pressed under yellow (its release is swallowed)
         uint32_t loop_press_time_ = 0;
         // Hold yellow + turn knob 4 toggles the FX pre/post setting for
         // the next loop (Steve Dec 1). loop_turned_ is set on the first

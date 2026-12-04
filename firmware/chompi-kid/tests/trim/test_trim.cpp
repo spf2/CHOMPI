@@ -11,7 +11,7 @@ static const size_t BS = 24;
 static KidEngine eng;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
 static std::vector<float> cap;

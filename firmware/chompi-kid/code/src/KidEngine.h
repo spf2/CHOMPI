@@ -111,6 +111,10 @@ static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
 // level can be turned back on exactly. Level 0 is the first loop; 8
 // layers on top. A 9th layer merges the oldest one into the first loop.
 static constexpr int    kKidLoopLevels    = 9;
+// Loop memory: one buffer per layer, plus one for the mixdown a keep
+// writes to a key (controls-23: layers are summed live, so what's heard
+// is no longer one buffer).
+static constexpr int    kKidLoopBuffers   = kKidLoopLevels + 1;
 static constexpr int    kKidLoopXfadeFrames = 480; // 10 ms fade when a layer goes on/off
 static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
                                                    // mashing keys with two
@@ -451,6 +455,7 @@ public:
         undo_slot_ = -1;
         for(int i = 0; i < kKidLoopLevels; i++)
             lvl_mem_[i] = &loop_mem[(size_t)i * kKidLoopFrames * 2];
+        loop_mix_mem_ = &loop_mem[(size_t)kKidLoopLevels * kKidLoopFrames * 2];
         loop_.Init(lvl_mem_[0], kKidLoopFrames);
         ResetLoopLevels();
         for(size_t c = 0; c < kKidMaxStreams; c++)
@@ -512,6 +517,8 @@ public:
         loop_start_frame_ = 0; loop_end_frame_ = 0;
         loop_start_beat_ = 0; loop_end_beat_ = 0;
         close_pending_ = false; close_target_frames_ = 0;
+        close_len_ = 0; close_bf_ = 0; loop_bf_ = 0; onset_count_ = 0;
+        loop_blank_from_ = 0;
         rec_env_ = rec_env_target_ = 1.f;
         for(size_t s = 0; s < kKidNumSlots; s++)
             slot_meta_[s] = KidSlotMeta();
@@ -761,6 +768,8 @@ public:
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
         ClampTrimPair(&start, &end);
+        if(start != slot_meta_[slot].start_trim || end != slot_meta_[slot].end_trim)
+            NoteSlotEdit(slot);
         slot_meta_[slot].start_trim = start;
         slot_meta_[slot].end_trim = end;
         ApplyTrimToVoices(false, slot);
@@ -815,7 +824,9 @@ public:
     inline void SetSlotVol(int slot, float v)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
-        slot_meta_[slot].volume = daisysp::fclamp(v, 0.f, 3.f);
+        v = daisysp::fclamp(v, 0.f, 3.f);
+        if(v != slot_meta_[slot].volume) NoteSlotEdit(slot);
+        slot_meta_[slot].volume = v;
     }
     inline float GetSlotVol(int slot) const
     {
@@ -856,14 +867,16 @@ public:
     inline void SetSlotAttack(int slot, float sec)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
-        slot_meta_[slot].attack =
-            daisysp::fclamp(sec, 0.f, kKidAttackMaxSec);
+        sec = daisysp::fclamp(sec, 0.f, kKidAttackMaxSec);
+        if(sec != slot_meta_[slot].attack) NoteSlotEdit(slot);
+        slot_meta_[slot].attack = sec;
     }
     inline void SetSlotDecay(int slot, float sec)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
-        slot_meta_[slot].decay =
-            daisysp::fclamp(sec, kKidDecayMinSec, kKidDecayMaxSec);
+        sec = daisysp::fclamp(sec, kKidDecayMinSec, kKidDecayMaxSec);
+        if(sec != slot_meta_[slot].decay) NoteSlotEdit(slot);
+        slot_meta_[slot].decay = sec;
     }
     inline float GetTempAttack() const { return temp_meta_.attack; }
     inline float GetTempDecay() const { return temp_meta_.decay; }
@@ -946,7 +959,7 @@ public:
     }
     inline int LoopTotalBeats() const
     {
-        const size_t bf = BeatFrames(loop_tempo_bpm_);
+        const size_t bf = loop_bf_ > 0 ? loop_bf_ : BeatFrames(loop_tempo_bpm_);
         if(bf == 0 || loop_.Length() == 0) return 0;
         return (int)(loop_.Length() / bf);
     }
@@ -1127,7 +1140,11 @@ public:
     inline void SetSlotSettings(int slot, const KidSoundSettings& st)
     {
         if(slot >= 0 && slot < (int)kKidNumSlots && SlotHasRecording(slot))
+        {
+            if(st.speed_knob != slot_meta_[slot].settings.speed_knob)
+                NoteSlotEdit(slot);
             slot_meta_[slot].settings = st;
+        }
     }
 
     // Tap, then hold CHOMPI 2 s: throw the waiting sound away. Its notes
@@ -1384,6 +1401,11 @@ public:
         if(loop_trim_pending_)
         {
             loop_trim_pending_ = false;
+            // A re-played beat 1 inside a loop that was extended to its
+            // beat: fade it out (the playhead is at the start, far away).
+            if(loop_blank_from_ > 0 && loop_blank_from_ < loop_.Length())
+                FadeLoopTail(loop_blank_from_, loop_.Length());
+            loop_blank_from_ = 0;
             RunLoopAutoTrim();
         }
         if(auto_trim_pending_)
@@ -1842,14 +1864,16 @@ public:
         float ss = 0.f, se = 1.f;
         if(!DetectSound(&loop_, 0, len, &ss, &se))
             return;
-        const size_t bf = BeatFrames(loop_tempo_bpm_);
+        const size_t bf = loop_bf_ > 0 ? loop_bf_ : BeatFrames(loop_tempo_bpm_);
         if(bf == 0) return;
         const size_t sound_end = (size_t)(se * (float)len);
         size_t end = ((sound_end + bf - 1) / bf) * bf; // next beat boundary
         if(end < bf) end = bf;
         if(end > len) end = len;
-        if(len - end < bf)
-            return; // less than a beat of dead air: leave the loop whole
+        // Auto loop keeps rests: only two beats (and a second) or more of
+        // dead air at the end is a late tap.
+        if(len - end < 2 * bf || len - end < (size_t)sr_)
+            return;
         loop_start_frame_ = 0;
         loop_end_frame_ = end; // exact frames: stays on the beat
         if(loop_pos_ >= (float)loop_end_frame_)
@@ -2106,12 +2130,8 @@ public:
     void StartLoopRecord()
     {
         loop_.Clear();
-        // A loop still being written to a key may be the first level's
-        // buffer: record the new loop into another one (every level is
-        // free once the old loop is gone), so the file isn't overwritten.
-        if(store_active_ && store_kind_ == StoreKind::LOOP
-           && loop_store_view_.mem == lvl_mem_[0])
-            std::swap(lvl_mem_[0], lvl_mem_[1]);
+        // (A loop being written to a key is written from the mixdown
+        // buffer, never a layer, so a new loop can't overwrite the file.)
         ResetLoopLevels(); // a new loop: the old one and its layers are gone
         loop_decay_ = 0.f; loop_decay_gain_ = 1.f; // decay resets on a new loop
         loop_pos_ = 0.f;
@@ -2120,6 +2140,10 @@ public:
         loop_start_beat_ = 0;
         loop_end_beat_ = 0;
         close_pending_ = false;
+        close_len_ = 0;
+        close_bf_ = 0;
+        onset_count_ = 0;
+        loop_blank_from_ = 0;
         loop_trim_pending_ = false;
         loop_state_ = KidLoopState::ARMED;
     }
@@ -2142,24 +2166,210 @@ public:
         // The loop takes the current pre/post setting at record time.
         loop_fx_pre_ = fx_pre_next_;
     }
-    // Yellow tap while recording: always extend — keep recording until the
-    // next whole-beat boundary, then close there. The extension is real
-    // audio, not silence; no audio is ever discarded.
+    // Yellow (or blue) tap while recording: close the first take.
+    // Auto loop (controls-23, Steve: "just like we have autotune, can we
+    // have auto loop that gets the timing right"): the beat is found from
+    // when the keys went down (FindLoopPulse), and the loop is rounded to
+    // the nearest whole number of those beats. A tap before the beat keeps
+    // recording real audio up to it; a tap past the beat cuts the
+    // loop back to it and wraps the notes still ringing round onto the
+    // start. With under two notes, or no steady beat, the loop is exactly
+    // where the tap was. Main loop only (the beat search scans).
     void RequestLoopClose()
     {
-        if(loop_state_ != KidLoopState::RECORDING) return;
-        const size_t bf = BeatFrames(tempo_bpm_);
+        if(loop_state_ != KidLoopState::RECORDING || close_pending_) return;
         const size_t len = loop_.Length();
-        if(bf == 0 || len == 0)
+        if(len == 0)
         {
             StopLoopRecord();
             return;
         }
-        const size_t beats = (len + bf - 1) / bf; // ceil: next boundary
-        close_target_frames_ = beats * bf;
-        if(close_target_frames_ > loop_.capacity_frames)
-            close_target_frames_ = loop_.capacity_frames;
+        size_t bf = 0, L = 0;
+        ChooseLoopLength(len, &L, &bf);
+        if(bf == 0) bf = 1;
+        if(L > loop_.capacity_frames)
+            L = (loop_.capacity_frames / bf) * bf;
+        if(L == 0) L = len;
+        close_bf_ = bf;
+        // A note played on the beat the loop ends on is beat 1 again (a kid
+        // often hits the first key once more as they close): it would play
+        // twice, so it is faded out of the loop's end.
+        size_t again = 0;
+        {
+            const int n = onset_count_;
+            const size_t slack = (bf * 3) / 20; // 15% of a beat early
+            for(int i = 1; i < n; i++)
+            {
+                if(onset_frames_[i] + slack >= L)
+                {
+                    again = onset_frames_[i];
+                    break;
+                }
+            }
+        }
+        if(L >= len)
+        {
+            loop_blank_from_ = again; // applied once the take has closed
+            close_len_ = 0;
+            close_target_frames_ = L;
+        }
+        else
+        {
+            // The take already runs past the loop's end: what rings on past
+            // it is mixed onto the start (the next time round), up to a
+            // re-played beat 1. Safe here: the recorder only writes past len.
+            if(again > 0 && again < L)
+                FadeLoopTail(again, L);
+            const size_t wrap_end = (again >= L) ? again : len;
+            WrapLoopTail(L, wrap_end);
+            loop_blank_from_ = 0;
+            close_len_ = L;
+            close_target_frames_ = 0; // close on the next frame
+        }
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         close_pending_ = true;
+    }
+    // ISR: a key went down at frame f of the first take.
+    void LogLoopOnset(size_t f)
+    {
+        const int n = onset_count_;
+        if(n >= kOnsetMax) return;
+        if(n > 0 && f < onset_frames_[n - 1] + (size_t)(sr_ * .06f))
+            return; // same chord
+        onset_frames_[n] = f;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        onset_count_ = n + 1;
+    }
+    // The loop length for a take of len frames: L (a whole number of beats)
+    // and the beat bf, both in frames.
+    void ChooseLoopLength(size_t len, size_t* L, size_t* bf)
+    {
+        float P = FindLoopPulse(len);
+        if(P > 0.f)
+        {
+            size_t b = (size_t)lroundf(P);
+            size_t beats = (size_t)lroundf((float)len / (float)b);
+            if(beats < 1) beats = 1;
+            *bf = b;
+            *L = beats * b;
+            return;
+        }
+        // No beat to find: the loop is where the tap was, cut into beats near
+        // the knob tempo (only used to trim trailing dead air).
+        const size_t b0 = BeatFrames(tempo_bpm_);
+        size_t beats = b0 > 0 ? (size_t)lroundf((float)len / (float)b0) : 1;
+        if(beats < 1) beats = 1;
+        *bf = len / beats;
+        *L = *bf * beats;
+    }
+    // The steady beat in the key presses, in frames, or 0 if there isn't
+    // one. Each beat length from 0.2 s to 2 s is scored by how near the
+    // presses land to its grid (anchored on the first press); of the good
+    // fits the LONGEST beat wins (a beat's halves fit too), then the beat
+    // is fine-tuned to the presses by least squares.
+    float FindLoopPulse(size_t len)
+    {
+        const int n = onset_count_;
+        if(n < 2) return 0.f;
+        float pmin = sr_ * .2f;
+        float pmax = sr_ * 2.f;
+        if(pmax > (float)len) pmax = (float)len;
+        if(pmax < pmin) return 0.f;
+        static constexpr float kStep = 1.004f;
+        static constexpr int kMaxCand = 600;
+        static float fit[kMaxCand]; // main loop only: off the stack
+        static float per[kMaxCand];
+        int nc = 0;
+        for(float P = pmin; P <= pmax && nc < kMaxCand; P *= kStep)
+        {
+            float f = 0.f;
+            const float inv = 1.f / P;
+            for(int i = 1; i < n; i++)
+            {
+                const float o = (float)onset_frames_[i];
+                const float e = (o - roundf(o * inv) * P) * inv; // in beats
+                const float z = e * 10.f; // sigma = a tenth of a beat
+                f += expf(-.5f * z * z);
+            }
+            per[nc] = P;
+            fit[nc] = f;
+            nc++;
+        }
+        if(nc == 0) return 0.f;
+        float best = 0.f;
+        for(int j = 0; j < nc; j++)
+            if(fit[j] > best) best = fit[j];
+        float P = 0.f;
+        for(int j = nc - 1; j >= 0; j--) // longest first
+        {
+            const bool peak = (j == 0 || fit[j] >= fit[j - 1])
+                              && (j == nc - 1 || fit[j] >= fit[j + 1]);
+            if(peak && fit[j] >= .9f * best)
+            {
+                P = per[j];
+                break;
+            }
+        }
+        if(P <= 0.f) return 0.f;
+        // Fine-tune: the beat that best fits the presses it explains.
+        for(int it = 0; it < 3; it++)
+        {
+            double num = 0.0, den = 0.0;
+            for(int i = 1; i < n; i++)
+            {
+                const float o = (float)onset_frames_[i];
+                const float k = roundf(o / P);
+                if(k < 1.f) continue;
+                if(fabsf(o - k * P) > .25f * P) continue;
+                num += (double)k * o;
+                den += (double)k * k;
+            }
+            if(den <= 0.0) break;
+            P = (float)(num / den);
+        }
+        // Enough of the presses must sit on the beat, or it's not a beat.
+        int on = 0;
+        for(int i = 1; i < n; i++)
+        {
+            const float o = (float)onset_frames_[i];
+            if(fabsf(o - roundf(o / P) * P) <= .2f * P) on++;
+        }
+        if(on * 10 < (n - 1) * 6) return 0.f;
+        if(P < pmin * .9f || P > sr_ * 2.2f) return 0.f;
+        return P;
+    }
+    // Mix loop audio [from, to) onto the loop's start, fading out over the
+    // last 5 ms so the cut never clicks. Main loop.
+    void WrapLoopTail(size_t from, size_t to)
+    {
+        if(to <= from) return;
+        size_t w = to - from;
+        if(w > from) w = from;
+        const size_t fade = std::min<size_t>(240, w);
+        for(size_t j = 0; j < w; j++)
+        {
+            float g = 1.f;
+            if(j + fade >= w) g = (float)(w - j) / (float)(fade + 1);
+            for(int c = 0; c < 2; c++)
+            {
+                const int32_t v = (int32_t)loop_.mem[j * 2 + c]
+                                  + (int32_t)((float)loop_.mem[(from + j) * 2 + c] * g);
+                loop_.mem[j * 2 + c] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+            }
+        }
+    }
+    // Fade loop audio out from frame `from` (5 ms) and silence it to `to`.
+    void FadeLoopTail(size_t from, size_t to)
+    {
+        const size_t fade = 240;
+        const size_t f0 = from > fade ? from - fade : 0;
+        for(size_t j = f0; j < to; j++)
+        {
+            float g = 0.f;
+            if(j < from) g = (float)(from - j) / (float)(fade + 1);
+            loop_.mem[j * 2] = (int16_t)((float)loop_.mem[j * 2] * g);
+            loop_.mem[j * 2 + 1] = (int16_t)((float)loop_.mem[j * 2 + 1] * g);
+        }
     }
     void StopLoopRecord()
     {
@@ -2169,6 +2379,10 @@ public:
         close_pending_ = false;
         lvl_count_ = 1; // the first loop, on
         lvl_on_ = 1;
+        lay_mask_ = 1;
+        loop_.mem = lvl_mem_[0];
+        lay_overdub_ = nullptr;
+        PostLayerPlan();
         // Fresh loop plays at full speed (no stale wind-down) and full
         // decay gain (a new loop starts loud).
         loop_speed_eff_ = 1.f;
@@ -2177,11 +2391,14 @@ public:
         loop_decay_gain_ = 1.f;
         loop_scrub_ = 0.f;
         loop_scrub_turns_ = 0.f;
-        loop_tempo_bpm_ = tempo_bpm_; // the loop keeps the tempo it closed at
+        // The loop's beat: the one auto loop found, else the knob tempo.
+        loop_bf_ = close_bf_ > 0 ? close_bf_ : BeatFrames(tempo_bpm_);
+        close_bf_ = 0;
+        loop_tempo_bpm_ = loop_bf_ > 0 ? sr_ * 60.f / (float)loop_bf_ : tempo_bpm_;
         // Trim window = the whole loop; trims shrink it later (fine, like a sample).
         loop_start_frame_ = 0;
         loop_end_frame_ = loop_.Length();
-        const size_t bf = BeatFrames(loop_tempo_bpm_);
+        const size_t bf = loop_bf_;
         loop_start_beat_ = 0;
         loop_end_beat_ = (bf > 0) ? (int)(loop_.Length() / bf) : 0;
         if(loop_end_beat_ < 1) loop_end_beat_ = 1;
@@ -2191,34 +2408,48 @@ public:
         loop_trim_pending_ = true;
     }
     // Start overdubbing (recording on top of playback) as a new layer.
-    // The loop as heard (every level that is on) is copied into the next
-    // level's buffer and the overdub writes there, so turning the layer
-    // off later brings back exactly what was heard before it. Levels that
-    // were turned off are dropped for good first. With all 9 levels in
-    // use, the oldest layer merges into the first loop (its level becomes
-    // the first loop) to make room. Main loop only.
+    // Controls-23 (Steve: "maybe they should be interactive? ... select
+    // any track to enable/disable"): each layer keeps only its own audio
+    // and the ISR plays the sum of the layers that are on, so any layer
+    // can be muted. A new layer records into a fresh, silent buffer.
+    // Layers turned off are dropped for good first. With all 9 in use,
+    // the two oldest merge into one (exactly as heard) to make room.
+    // Main loop only.
     void StartOverdub()
     {
-        if(loop_.Empty() || lvl_count_ == 0 || lvl_on_ == 0) return;
-        lvl_count_ = lvl_on_; // anything turned off is gone
-        if(lvl_count_ >= kKidLoopLevels)
+        if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
+        // The ISR writes no overdub until it has the new layer (its old
+        // pointer is the layer below, which must stay as it was).
+        isr_overdub_mem_ = nullptr;
+        int16_t* kept[kKidLoopLevels];
+        int16_t* freeb[kKidLoopLevels];
+        int nk = 0, nf = 0;
+        for(int i = 0; i < lvl_count_; i++)
         {
-            int16_t* oldest = lvl_mem_[0];
-            for(int i = 0; i + 1 < kKidLoopLevels; i++)
-                lvl_mem_[i] = lvl_mem_[i + 1];
-            lvl_mem_[kKidLoopLevels - 1] = oldest;
-            lvl_count_--;
-            lvl_on_--;
+            if(lay_mask_ & (1u << i)) kept[nk++] = lvl_mem_[i];
+            else freeb[nf++] = lvl_mem_[i];
         }
-        const int16_t* src = lvl_mem_[lvl_on_ - 1];
-        int16_t* dst = lvl_mem_[lvl_count_];
-        std::copy(src, src + loop_.Length() * 2, dst);
-        loop_xf_left_ = 0;
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        loop_.mem = dst; // same audio as src, so no fade needed
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        lvl_count_++;
-        lvl_on_++;
+        for(int i = lvl_count_; i < kKidLoopLevels; i++)
+            freeb[nf++] = lvl_mem_[i];
+        if(nk >= kKidLoopLevels)
+        {
+            MergeOldestLayers(kept[0], kept[1]);
+            freeb[nf++] = kept[0];
+            for(int i = 0; i + 1 < nk; i++) kept[i] = kept[i + 1];
+            nk--;
+        }
+        int16_t* nb = freeb[0];
+        std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
+        int k = 0;
+        for(int i = 0; i < nk; i++) lvl_mem_[k++] = kept[i];
+        lvl_mem_[k++] = nb;
+        for(int i = 1; i < nf; i++) lvl_mem_[k++] = freeb[i];
+        lvl_count_ = nk + 1;
+        lay_mask_ = (uint16_t)((1u << lvl_count_) - 1u);
+        lvl_on_ = lvl_count_;
+        loop_.mem = lvl_mem_[0];
+        lay_overdub_ = nb;
+        PostLayerPlan();
         // From paused (or mid wind-down): play and layer, like TAPE. The
         // tape is put straight to full speed so the first layer isn't
         // squashed onto the stopped spot (Dec 3: before, yellow while
@@ -2231,6 +2462,130 @@ public:
         loop_speed_target_ = 1.f;
         loop_state_ = KidLoopState::OVERDUBBING;
         loop_peaks_dirty_ = true; // the overdub changes the waveform
+    }
+    // The two oldest layers (both on) become one: b = 0.9 a + b, which is
+    // exactly what was heard (a plays at 0.9 of b's gain). The ISR skips
+    // a wherever the merge has already folded it into b.
+    void MergeOldestLayers(int16_t* a, int16_t* b)
+    {
+        const size_t len = loop_.Length();
+        merge_upto_ = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        merge_skip_mem_ = a;
+        static constexpr size_t kChunk = 256;
+        for(size_t f0 = 0; f0 < len; f0 += kChunk)
+        {
+            const size_t f1 = std::min(len, f0 + kChunk);
+            for(size_t j = f0 * 2; j < f1 * 2; j++)
+            {
+                const int32_t v = (int32_t)((float)a[j] * kLayerDecay) + (int32_t)b[j];
+                b[j] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+            }
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            merge_upto_ = f1;
+        }
+        // merge_skip_mem_ stays until the ISR takes the plan without a.
+    }
+    // The gain each kept layer plays at: a layer on plays at 0.9 for every
+    // layer on above it (as overdubbing always did), off = 0.
+    void LayerTargets(float* g) const
+    {
+        float gain = 1.f;
+        for(int i = lvl_count_ - 1; i >= 0; i--)
+        {
+            if(lay_mask_ & (1u << i)) { g[i] = gain; gain *= kLayerDecay; }
+            else g[i] = 0.f;
+        }
+    }
+    // Hand the ISR the layers as they are now (it swaps them in at the
+    // start of its next block, keeping each buffer's own fade).
+    void PostLayerPlan()
+    {
+        plan_ready_ = false;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        plan_.count = lvl_count_;
+        LayerTargets(plan_.target);
+        for(int i = 0; i < kKidLoopLevels; i++)
+            plan_.mem[i] = lvl_mem_[i];
+        plan_.overdub = lay_overdub_;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        plan_ready_ = true;
+    }
+    // ISR, at the top of Process().
+    void ApplyLayerPlan()
+    {
+        if(!plan_ready_) return;
+        float g[kKidLoopLevels];
+        const int n = plan_.count;
+        bool skip_kept = false;
+        for(int i = 0; i < n; i++)
+        {
+            g[i] = plan_.target[i]; // a buffer new to the ISR starts at its level
+            for(int j = 0; j < isr_count_; j++)
+                if(isr_mem_[j] == plan_.mem[i]) { g[i] = isr_gain_[j]; break; }
+            if(plan_.mem[i] == merge_skip_mem_) skip_kept = true;
+        }
+        for(int i = 0; i < n; i++)
+        {
+            isr_mem_[i] = plan_.mem[i];
+            isr_gain_[i] = g[i];
+            isr_target_[i] = plan_.target[i];
+        }
+        isr_count_ = n;
+        isr_overdub_mem_ = plan_.overdub;
+        if(!skip_kept) merge_skip_mem_ = nullptr;
+        plan_ready_ = false;
+    }
+    // Mix the layers as heard into dst (main loop).
+    void MixdownLoop(int16_t* dst)
+    {
+        float g[kKidLoopLevels];
+        LayerTargets(g);
+        const size_t n = loop_.Length() * 2;
+        for(size_t j = 0; j < n; j++)
+        {
+            float v = 0.f;
+            for(int i = 0; i < lvl_count_; i++)
+                if(g[i] > 0.f) v += g[i] * (float)lvl_mem_[i][j];
+            dst[j] = (int16_t)daisysp::fclamp(v, -32768.f, 32767.f);
+        }
+    }
+    // The waveform of the loop as heard.
+    void ComputeLoopPeaks()
+    {
+        if(lvl_count_ == 1 && lay_mask_ == 1)
+        {
+            ComputeWaveform(&loop_, loop_wave_peaks_);
+            return;
+        }
+        float g[kKidLoopLevels];
+        LayerTargets(g);
+        for(size_t s = 0; s < kKidWaveSlices; s++) loop_wave_peaks_[s] = 0.f;
+        const size_t len = loop_.Length();
+        const size_t per = len / kKidWaveSlices;
+        if(per == 0) return;
+        float max_peak = 0.f;
+        for(size_t s = 0; s < kKidWaveSlices; s++)
+        {
+            const size_t base = s * per;
+            const size_t end = (s == kKidWaveSlices - 1) ? len : base + per;
+            float peak = 0.f;
+            // Every 8th frame: plenty for 15 lights, and 9 layers of
+            // SDRAM stay quick to scan in the main loop.
+            for(size_t f = base; f < end; f += 8)
+                for(int c = 0; c < 2; c++)
+                {
+                    float v = 0.f;
+                    for(int i = 0; i < lvl_count_; i++)
+                        if(g[i] > 0.f) v += g[i] * (float)lvl_mem_[i][f * 2 + c];
+                    v = fabsf(v) * (1.f / 32768.f);
+                    if(v > peak) peak = v;
+                }
+            loop_wave_peaks_[s] = peak;
+            if(peak > max_peak) max_peak = peak;
+        }
+        if(max_peak > 0.f)
+            for(size_t s = 0; s < kKidWaveSlices; s++) loop_wave_peaks_[s] /= max_peak;
     }
     void StopOverdub()
     {
@@ -2277,11 +2632,24 @@ public:
     }
     // ---- loop layers (hold yellow + turn the big knob) ----
     inline int  GetLoopLayerCount() const { return lvl_count_; } // levels kept (first loop + layers)
-    inline int  GetLoopLayersOn() const   { return lvl_on_; }    // levels heard, 0 = silent
+    inline int  GetLoopLayersOn() const   { return lvl_on_; }    // layers heard, 0 = silent
     inline bool IsLoopSilent() const      { return lvl_count_ > 0 && lvl_on_ == 0; }
-    // Turn layers off (delta < 0, newest first, down to the first loop
-    // and then silence) or back on (delta > 0, in order). A layer being
-    // recorded is finished first. Returns true if what's heard changed.
+    inline bool GetLoopLayerOn(int i) const { return i >= 0 && i < lvl_count_ && (lay_mask_ & (1u << i)); }
+    // Hold yellow + tap a layer's key (controls-23): turn that one layer
+    // off or back on, any layer, oldest first from the left. A layer
+    // being recorded is finished first. Returns true if it changed.
+    bool ToggleLoopLayer(int i)
+    {
+        if(i < 0 || i >= lvl_count_ || loop_.Empty()) return false;
+        if(loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::PAUSED
+           && loop_state_ != KidLoopState::OVERDUBBING)
+            return false;
+        if(loop_state_ == KidLoopState::OVERDUBBING)
+            StopOverdub();
+        SetLayerMask((uint16_t)(lay_mask_ ^ (1u << i)));
+        return true;
+    }
+    // Tests (the old big-knob peel): the first `on` layers on, the rest off.
     bool StepLoopLayers(int delta)
     {
         if(lvl_count_ == 0 || loop_.Empty()) return false;
@@ -2294,19 +2662,17 @@ public:
         if(on < 0) on = 0;
         if(on > lvl_count_) on = lvl_count_;
         if(on == lvl_on_) return false;
-        // Fade from what was heard to the new level over 10 ms (the ISR
-        // reads both at the same position), so a layer never clicks off.
-        loop_xf_left_ = 0;
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        loop_xf_mem_ = loop_.mem;
-        loop_xf_silent_ = loop_silent_;
-        if(on > 0) loop_.mem = lvl_mem_[on - 1];
-        loop_silent_ = (on == 0);
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        loop_xf_left_ = kKidLoopXfadeFrames;
-        lvl_on_ = on;
-        loop_peaks_dirty_ = true;
+        SetLayerMask((uint16_t)((1u << on) - 1u));
         return true;
+    }
+    void SetLayerMask(uint16_t m)
+    {
+        lay_mask_ = m;
+        int on = 0;
+        for(int i = 0; i < lvl_count_; i++) if(m & (1u << i)) on++;
+        lvl_on_ = on;
+        PostLayerPlan(); // the ISR fades each layer in or out over 10 ms
+        loop_peaks_dirty_ = true;
     }
     // Tests: a level's buffer.
     inline const int16_t* GetLoopLevelMem(int i) const { return (i >= 0 && i < kKidLoopLevels) ? lvl_mem_[i] : nullptr; }
@@ -2782,12 +3148,18 @@ public:
             meta.file_frames = loop_end_frame_ - loop_start_frame_;
             // Gentle auto-balance over the stored trim window (the loop
             // as heard), same as a temp recording.
+            // The loop as heard (every layer that's on) is mixed down once
+            // and written from that copy, so layering or muting while it
+            // writes can't change the file.
+            MixdownLoop(loop_mix_mem_);
+            loop_store_view_.mem = loop_mix_mem_;
+            loop_store_view_.capacity_frames = loop_.capacity_frames;
+            loop_store_view_.length_frames = loop_.Length();
             meta.volume = BalanceGainForPeak(
-                BufferPeak(&loop_, loop_start_frame_,
+                BufferPeak(&loop_store_view_, loop_start_frame_,
                            loop_end_frame_ - loop_start_frame_));
-            ComputeWaveformWindow(&loop_, loop_start_frame_, loop_end_frame_,
+            ComputeWaveformWindow(&loop_store_view_, loop_start_frame_, loop_end_frame_,
                                  meta.wave_peaks);
-            loop_store_view_.mem = loop_.mem; // the level heard now, even if he peels mid-write
             loop_store_view_.capacity_frames = loop_.capacity_frames;
             loop_store_view_.length_frames = loop_.Length();
             store_src_ = &loop_store_view_;
@@ -2856,8 +3228,28 @@ public:
     // A new clear or overwrite replaces the backup. Gone at power off.
     inline int GetUndoSlot() const { return undo_slot_; }
     inline uint32_t UndoCount() const { return undo_count_; }
+    // Per-key edit (controls-23, Steve: "chompi tap then hit sample key
+    // loads the sample so you can edit it"): the knobs change the pad as
+    // they turn, no write-back step. The first change after the pick
+    // keeps the pad's settings as they were (trims, pitch, volume,
+    // fades) as the undo backup, so CHOMPI, then a tap on the pad (it
+    // glows orange), takes the edits back. The sound itself is untouched.
+    inline void ArmEditBackup(int slot) { edit_arm_slot_ = slot; }
+    void NoteSlotEdit(int slot)
+    {
+        if(slot != edit_arm_slot_) return;
+        edit_arm_slot_ = -1;
+        undo_meta_ = slot_meta_[slot];
+        undo_.Clear();
+        undo_file_ = false; // an older backup's file is stale now
+        undo_edit_ = true;
+        undo_slot_ = slot;
+    }
+    inline bool UndoIsEdit() const { return undo_slot_ >= 0 && undo_edit_; }
     void BackupSlot(int slot)
     {
+        undo_edit_ = false;
+        edit_arm_slot_ = -1;
         char name[16];
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
         CloseSlotStreams(slot);
@@ -2881,6 +3273,22 @@ public:
     {
         if(slot < 0 || slot != undo_slot_)
             return false;
+        edit_arm_slot_ = -1;
+        if(undo_edit_)
+        {
+            // An edit: only the settings swap (a second undo redoes).
+            StopAllVoices();
+            std::swap(slot_meta_[slot], undo_meta_);
+            ApplyTrimToVoices(false, slot);
+            selected_slot_ = slot;
+            picked_ = true;
+            undo_count_++;
+            save_reason_ = "undo edit";
+            const bool saved = SaveSlotMetaOrRetry();
+            SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
+                           daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
+            return true;
+        }
         StopAllVoices();
         CloseSlotStreams(slot);
         KidBuffer& dst = slots_[slot];
@@ -3066,7 +3474,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-22";
+    static constexpr const char* kKidFwTag = "controls-23";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3491,7 +3899,7 @@ public:
             if(loop_peaks_dirty_ && loop_state_ != KidLoopState::OVERDUBBING)
             {
                 loop_peaks_dirty_ = false;
-                ComputeWaveform(&loop_, loop_wave_peaks_);
+                ComputeLoopPeaks();
             }
             for(size_t s = 0; s < kKidWaveSlices; s++)
                 peaks[s] = loop_wave_peaks_[s];
@@ -3620,6 +4028,7 @@ public:
         float loop_l[64], loop_r[64];
         last_block_ = size;
         if(size > 64) size = 64;
+        ApplyLayerPlan(); // loop layers changed in the main loop (controls-23)
 
         for(size_t i = 0; i < size; i++)
         {
@@ -3825,7 +4234,8 @@ public:
                     while(wpos >= (float)loop_end_frame_) wpos -= (float)(loop_end_frame_ - loop_start_frame_);
                     while(wpos < (float)loop_start_frame_) wpos += (float)(loop_end_frame_ - loop_start_frame_);
                     const size_t p = (size_t)wpos;
-                    if(p < len)
+                    int16_t* lay = isr_overdub_mem_;
+                    if(p < len && lay != nullptr)
                     {
                         // The overdub layers the record tap on top of the
                         // existing loop audio at this position. The tap is
@@ -3834,12 +4244,14 @@ public:
                         // governs the overdub, so the baked effect lands
                         // in the layer and the loop never feeds back into
                         // itself). The existing layers are not re-recorded.
-                        const int32_t ol = (int32_t)(loop_.mem[p * 2] * .9f)
+                        // Controls-23: the new layer's own buffer (it plays
+                        // at full gain, the ones below it at 0.9 each).
+                        const int32_t ol = (int32_t)(lay[p * 2] * kLayerDecay)
                                          + (int32_t)(f2s16(daisysp::fclamp(rec_l[i], -1.f, 1.f)) * .8f);
-                        const int32_t orr = (int32_t)(loop_.mem[p * 2 + 1] * .9f)
+                        const int32_t orr = (int32_t)(lay[p * 2 + 1] * kLayerDecay)
                                           + (int32_t)(f2s16(daisysp::fclamp(rec_r[i], -1.f, 1.f)) * .8f);
-                        loop_.mem[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
-                        loop_.mem[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
+                        lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
+                        lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
                     }
                 }
                 loop_l[i] = l * loop_vol_ * loop_decay_gain_;
@@ -3901,6 +4313,9 @@ public:
                 // Always-extend close: keep recording until the next beat.
                 if(close_pending_ && loop_.Length() >= close_target_frames_)
                 {
+                    if(close_len_ > 0 && close_len_ < loop_.length_frames)
+                        loop_.length_frames = close_len_; // auto loop cut back
+                    close_len_ = 0;
                     StopLoopRecord();
                     break;
                 }
@@ -4483,6 +4898,11 @@ private:
         // First note while the looper is armed: the loop starts here.
         if(loop_state_ == KidLoopState::ARMED)
             BeginLoopRecord();
+        // Auto loop (controls-23): note when each key goes down while the
+        // first take records, so the close can find the beat. A chord
+        // (presses within 60 ms) counts once.
+        if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
+            LogLoopOnset(loop_.Length());
 
         KidVoice& voice = voices_[free_idx];
         // A stolen voice may hold a stream channel: release it.
@@ -4725,29 +5145,28 @@ private:
         const size_t ipos = (size_t)fpos;
         const size_t inext = (ipos + 1 < len) ? ipos + 1 : (size_t)start;
         const float frac = (float)(fpos - (double)ipos);
+        // Controls-23: the sum of the layers, each at its own gain, which
+        // glides to its target over 10 ms so a layer never clicks on or off.
         float nl = 0.f, nr = 0.f;
-        if(!loop_silent_)
+        const int n = isr_count_;
+        const float step = 1.f / (float)kKidLoopXfadeFrames;
+        for(int k = 0; k < n; k++)
         {
-            const int16_t* m = loop_.mem;
-            nl = ((float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac) * (1.f / 32768.f);
-            nr = ((float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac) * (1.f / 32768.f);
-        }
-        // A layer just went on or off: fade from what was heard.
-        const int xf = loop_xf_left_;
-        if(xf > 0)
-        {
-            float ol = 0.f, orr = 0.f;
-            const int16_t* m = loop_xf_mem_;
-            if(!loop_xf_silent_ && m != nullptr)
+            float g = isr_gain_[k];
+            const float t = isr_target_[k];
+            if(g != t)
             {
-                ol = ((float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac) * (1.f / 32768.f);
-                orr = ((float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac) * (1.f / 32768.f);
+                g = (g < t) ? std::min(t, g + step) : std::max(t, g - step);
+                isr_gain_[k] = g;
             }
-            const float t = (float)xf / (float)kKidLoopXfadeFrames;
-            nl = nl * (1.f - t) + ol * t;
-            nr = nr * (1.f - t) + orr * t;
-            loop_xf_left_ = xf - 1;
+            if(g == 0.f) continue;
+            const int16_t* m = isr_mem_[k];
+            if(m == merge_skip_mem_ && ipos < merge_upto_) continue; // folded into the next
+            nl += g * ((float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac);
+            nr += g * ((float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac);
         }
+        nl *= (1.f / 32768.f);
+        nr *= (1.f / 32768.f);
         *l = nl;
         *r = nr;
         loop_pos_ += spd;
@@ -5098,19 +5517,35 @@ private:
     int16_t* lvl_mem_[kKidLoopLevels] = {}; // level buffers, oldest first
     int lvl_count_ = 0; // levels kept: first loop + layers (0 = no loop)
     int lvl_on_ = 0;    // levels heard (0 = every layer off: silence)
-    volatile bool loop_silent_ = false;
-    const int16_t* volatile loop_xf_mem_ = nullptr; // what was heard before a layer change
-    volatile bool loop_xf_silent_ = false;
-    volatile int  loop_xf_left_ = 0;
+    uint16_t lay_mask_ = 0;     // which kept layers are on
+    int16_t* lay_overdub_ = nullptr; // the layer being (or last) recorded
+    int16_t* loop_mix_mem_ = nullptr; // mixdown for a keep
+    static constexpr float kLayerDecay = .9f;
+    // What the ISR plays, swapped in from plan_ at the top of a block.
+    struct LayerPlan
+    {
+        int16_t* mem[kKidLoopLevels] = {};
+        float target[kKidLoopLevels] = {};
+        int count = 0;
+        int16_t* overdub = nullptr;
+    };
+    LayerPlan plan_;
+    volatile bool plan_ready_ = false;
+    int16_t* isr_mem_[kKidLoopLevels] = {};
+    float isr_gain_[kKidLoopLevels] = {};
+    float isr_target_[kKidLoopLevels] = {};
+    int isr_count_ = 0;
+    int16_t* volatile isr_overdub_mem_ = nullptr;
+    const int16_t* volatile merge_skip_mem_ = nullptr;
+    volatile size_t merge_upto_ = 0;
     void ResetLoopLevels()
     {
         lvl_count_ = 0;
         lvl_on_ = 0;
-        loop_xf_left_ = 0;
-        loop_silent_ = false;
-        loop_xf_mem_ = nullptr;
-        std::atomic_signal_fence(std::memory_order_seq_cst);
+        lay_mask_ = 0;
+        lay_overdub_ = nullptr;
         loop_.mem = lvl_mem_[0];
+        PostLayerPlan();
     }
     KidStreamChannel streams_[kKidMaxStreams];
     KidSlotMeta slot_meta_[kKidNumSlots];
@@ -5211,6 +5646,8 @@ private:
     KidBuffer undo_;
     KidSlotMeta undo_meta_;
     int undo_slot_ = -1;
+    bool undo_edit_ = false;   // the backup is a pad's settings before an edit
+    int edit_arm_slot_ = -1;   // the pad whose next edit makes that backup
     bool undo_file_ = false;
     uint32_t undo_count_ = 0;
 
@@ -5237,6 +5674,14 @@ private:
     uint32_t record_start_ms_ = 0; // first-note anchor for the metronome + snap grid
     bool close_pending_ = false;
     size_t close_target_frames_ = 0;
+    // Auto loop (controls-23).
+    static constexpr int kOnsetMax = 96;
+    size_t onset_frames_[kOnsetMax] = {0};
+    volatile int onset_count_ = 0;
+    volatile size_t close_len_ = 0; // >0: the ISR cuts the take to this
+    size_t close_bf_ = 0;           // the beat the close chose
+    size_t loop_bf_ = 0;            // the loop's beat, in frames
+    size_t loop_blank_from_ = 0;    // fade the loop out from here once closed
     float loop_wave_peaks_[kKidWaveSlices] = {0.f};
     bool  loop_peaks_dirty_ = false; // overdubbed since the peaks were computed
     volatile bool loop_trim_pending_ = false; // new loop: auto-trim its tail

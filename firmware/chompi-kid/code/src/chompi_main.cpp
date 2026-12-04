@@ -42,7 +42,7 @@ chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS del_mem[kKidDelayFrames
 //   + the stream channels' chunk buffers.
 int16_t DSY_SDRAM_BSS slot_mem[kKidNumSlots * kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
-int16_t DSY_SDRAM_BSS loop_mem[kKidLoopLevels * kKidLoopFrames * 2]; // first loop + 8 layers
+int16_t DSY_SDRAM_BSS loop_mem[kKidLoopBuffers * kKidLoopFrames * 2]; // first loop + 8 layers + the mixdown
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
 int16_t DSY_SDRAM_BSS undo_mem[kKidSlotFrames * 2]; // the last cleared/overwritten sound (controls-22)
