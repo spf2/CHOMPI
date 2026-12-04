@@ -244,6 +244,30 @@ static void Knobs(){
   any=false; for(auto& v: eng->voices_) if(v.active) any=true;
   Release(Key(11)); Wait(500);
   Check(any, "per-key: a kept pad still plays");
+  // A new sound waiting: kept pads keep their own; empty pads play it.
+  Record(1300);
+  Press(Key(11)); Wait(100);
+  bool own=false, tmp=false;
+  for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f){ if(v.is_temp) tmp=true; else if(v.slot==11) own=true; }
+  Release(Key(11)); Wait(500);
+  Check(own && !tmp, "per-key: with a new sound waiting, a kept pad plays its own");
+  Press(Key(14)); Wait(100);
+  tmp=false; for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f && v.is_temp) tmp=true;
+  Release(Key(14)); Wait(500);
+  Check(tmp, "per-key: an empty pad plays the waiting sound");
+  // The wave on the white keys goes away when CHOMPI is tapped.
+  Turn(1, 3); Wait(200);
+  const bool wave_on = page->timing_on_;
+  Tap(CHOMPI); Wait(50);
+  int lit_empty = 0;
+  for(int sl = 0; sl < 25; sl++){
+    if(page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
+    const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]];
+    if(c[0] + c[1] + c[2] > 0.f) lit_empty++;
+  }
+  Check(wave_on && !page->timing_on_ && lit_empty == 0, "a CHOMPI tap clears the wave: every empty key is dark, white or black");
+  Tap(Key(14)); Wait(2500);
+  Check(eng->SlotHasRecording(14) && !eng->SlotHasRecording(15), "per-key: kept on the one pad picked");
   // Back in chromatic, CHOMPI then an empty key is still the theremin.
   hw.toggle = false; Wait(100);
   Tap(CHOMPI); Tap(Key(12)); Wait(200);

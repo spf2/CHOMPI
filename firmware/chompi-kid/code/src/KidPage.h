@@ -303,6 +303,11 @@ namespace chompi
                             // A tap arms slot-select for the next key.
                             select_armed_until_ = now + kSelectWindowMs;
                             last_chompi_tap_time_ = now;
+                            // The wave on the white keys goes away, so the
+                            // keys show only lit = full, dark = empty
+                            // (Dec 4, Steve: "why black only??"). A trim
+                            // knob turn brings it back.
+                            HideTimingDisplay();
                         }
                     }
                     // A long hold that did not start a recording (e.g. the
@@ -363,8 +368,10 @@ namespace chompi
                     }
                     // Claim a stream channel for a loop-sourced slot (main
                     // loop file I/O — the ISR must never open a file).
+                    // Per-key: a pad with a sound plays its own even while
+                    // a new one waits.
                     int stream_ch = -1;
-                    if(!engine_->TempWaiting())
+                    if(!engine_->TempWaiting() || engine_->GetPerKeyMode())
                     {
                         const int slot = engine_->GetSlotForKey(midi);
                         if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
@@ -2012,9 +2019,14 @@ namespace chompi
         bool KeyPlaysTimingTarget(uint8_t midi) const
         {
             if(timing_target_ == KidEngine::DisplayTarget::TEMP)
-                return engine_->TempWaiting(); // the temp plays on any key
+                // The temp plays on any key, or in per-key on empty pads.
+                return engine_->TempWaiting()
+                       && (!engine_->GetPerKeyMode()
+                           || !engine_->SlotHasRecording(engine_->GetSlotForKey((int)midi)));
             if(timing_target_ == KidEngine::DisplayTarget::SLOT)
-                return !engine_->TempWaiting()
+                return (!engine_->TempWaiting()
+                        || (engine_->GetPerKeyMode()
+                            && engine_->SlotHasRecording(timing_slot_)))
                        && engine_->GetSlotForKey((int)midi) == timing_slot_;
             return false; // the loop: keys play over it, so hide
         }
@@ -2637,10 +2649,12 @@ namespace chompi
             }
 
             // ---- piano keys (SMT LEDs) ----
-            DrawTimingDisplay();
-
             // Slot "has a recording" indicators — ONLY while CHOMPI is armed.
+            // While armed the wave isn't drawn: the keys show only which
+            // hold a sound.
             const bool armed = (now_ < select_armed_until_);
+            if(!armed)
+                DrawTimingDisplay();
             if(armed)
             {
                 // Keys with a sound: dim white. Lit always means a sound

@@ -4270,7 +4270,11 @@ private:
         const KidBuffer* src = nullptr;
         const KidSlotMeta* meta = nullptr;
         bool use_temp = false;
-        if(temp_waiting_ && !temp_.Empty())
+        // Per-key: the waiting sound plays only on empty pads; a pad with
+        // a sound keeps playing its own (Dec 4, Steve: one sound goes to
+        // the one key you pick).
+        if(temp_waiting_ && !temp_.Empty()
+           && !(per_key_mode_ && SlotHasRecording(GetSlotForKey(midi_note))))
         {
             use_temp = true;
             src = &temp_;
