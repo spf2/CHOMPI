@@ -14,7 +14,7 @@ extern int g_stack_xfers, g_unaligned_xfers;
 static const size_t BS = 24;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2), undo(kKidSlotFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
 static KidEngine* eng=nullptr;
@@ -54,7 +54,7 @@ static void PowerOn(bool perkey, int wait_ms = 11000){
   hw.toggle = perkey;
   std::fill(slots.begin(),slots.end(),0); std::fill(tmp.begin(),tmp.end(),0);
   page->Init(eng, &hw); // chompi_main: ui.Init before engine.Init
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data(),undo.data());
   eng->BeginSlotLoad();     // first MainLoop pass after booting
   Wait(wait_ms);            // slot loading and (by default) the 10 s boot smile
 }
@@ -73,11 +73,15 @@ static void Scenario(bool perkey){
   f_mount(&fs, "", 1);
   { static FIL f; f_open(&f, "kid_meta.dat", FA_CREATE_ALWAYS|FA_WRITE); f_close(&f); } // Steve's 0-byte file
   PowerOn(perkey);
-  const int slot = 5;
+  // Per-key (controls-22): a new take goes straight onto the first empty pad.
+  const int slot = perkey ? 0 : 5;
   // Record (hold CHOMPI), then keep it on key 6: tap CHOMPI, hold the key.
   in_amp=.3f; Press(Sw(Hardware::SwId::KEY_26)); Wait(1800); Release(Sw(Hardware::SwId::KEY_26)); in_amp=0; Wait(300);
-  Tap(Sw(Hardware::SwId::KEY_26));
-  Press(KeyForSlot(slot)); Wait(1300); Release(KeyForSlot(slot)); Wait(2500);
+  if(!perkey){
+    Tap(Sw(Hardware::SwId::KEY_26));
+    Press(KeyForSlot(slot)); Wait(1300); Release(KeyForSlot(slot));
+  }
+  Wait(2500);
   printf("  after store: kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
   Check(eng->SlotHasRecording(slot), "the recording is kept on key 6");
   // Steve's steps: power on, tap CHOMPI then the key, change speed and trim, wait 2 s, power off.
@@ -109,7 +113,7 @@ static void Scenario(bool perkey){
 // smile (and does nothing else); then tap CHOMPI, tap the key, turn a knob.
 static void EarlyChompi(){
   printf("--- CHOMPI during the boot smile ---\n");
-  const int slot = 5; // recorded by Scenario(true)
+  const int slot = 0; // recorded by Scenario(true): per-key puts it on the first pad (controls-22)
   PowerOn(true, 4000);
   Check(!page->boot_anim_done_, "the smile is still showing 4 s after power-on");
   Tap(Sw(Hardware::SwId::KEY_26));

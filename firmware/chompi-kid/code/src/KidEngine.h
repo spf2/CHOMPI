@@ -435,7 +435,8 @@ public:
               int16_t* temp_mem,
               int16_t* loop_mem, // kKidLoopLevels * kKidLoopFrames * 2 int16
               int16_t* stream_mem, // kKidMaxStreams * 2 * kKidStreamChunkFrames * 2
-              int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
+              int16_t* preroll_mem = nullptr, // kKidSlotFrames * 2 int16
+              int16_t* undo_mem = nullptr) // kKidSlotFrames * 2 int16
     {
         sr_ = samplerate;
         SetSynthWobble(synth_wobble_);
@@ -445,6 +446,9 @@ public:
         temp_.Init(temp_mem, kKidSlotFrames);
         if(preroll_mem != nullptr)
             preroll_.Init(preroll_mem, kKidSlotFrames);
+        if(undo_mem != nullptr)
+            undo_.Init(undo_mem, kKidSlotFrames);
+        undo_slot_ = -1;
         for(int i = 0; i < kKidLoopLevels; i++)
             lvl_mem_[i] = &loop_mem[(size_t)i * kKidLoopFrames * 2];
         loop_.Init(lvl_mem_[0], kKidLoopFrames);
@@ -2676,12 +2680,14 @@ public:
     // the picked loop, as heard) on a key, over whatever it had. CLEAR
     // empties a key and leaves any waiting sound waiting. Returns false
     // if there is nothing to do.
-    enum class StoreRequest : uint8_t { KEEP, CLEAR };
+    enum class StoreRequest : uint8_t { KEEP, CLEAR, UNDO };
     bool BeginStore(int slot, StoreRequest req)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
             return false;
 
+        if(req == StoreRequest::UNDO)
+            return DoUndo(slot);
         store_slot_ = slot;
         if(req == StoreRequest::KEEP)
         {
@@ -2706,13 +2712,13 @@ public:
 
         if(store_kind_ == StoreKind::CLEAR)
         {
-            // Stop any voice on this slot, empty it, delete its file.
+            // Stop any voice on this slot and empty it. Its sound and
+            // file go to the undo backup (controls-22, Steve: undo), so
+            // CHOMPI, then a tap on the key, brings it back.
             StopAllVoices();
+            BackupSlot(slot);
             dst.Clear();
             meta = KidSlotMeta();
-            char name[16];
-            snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
-            f_unlink(name);
             // A waiting sound stays waiting, so it can go on this key.
             save_reason_ = "clear";
             const bool saved = SaveSlotMetaOrRetry();
@@ -2724,6 +2730,10 @@ public:
         }
 
         StopAllVoices();
+        // Over a sound: the old one goes to the undo backup first
+        // (controls-22), so an overwrite can be taken back.
+        if(SlotHasRecording(slot))
+            BackupSlot(slot);
         if(store_kind_ == StoreKind::TEMP)
         {
             // Mic recording: RAM-loaded. Copy to the slot, inherit the temp's
@@ -2824,6 +2834,111 @@ public:
         {
             store_request_kind_ = StoreRequest::CLEAR;
             store_request_slot_ = slot;
+        }
+    }
+    // CHOMPI, then a tap on the key with the backup: swap it back.
+    void RequestUndo(int slot)
+    {
+        if(slot >= 0 && slot == undo_slot_)
+        {
+            store_request_kind_ = StoreRequest::UNDO;
+            store_request_slot_ = slot;
+        }
+    }
+    // A store, clear or undo asked for or still writing.
+    inline bool StoreBusy() const { return store_active_ || store_request_slot_ >= 0; }
+
+    // ---- undo (controls-22, Dec 4, Steve: "1 and undo") ----------------------
+    // One backup: the last sound cleared or written over, with its key.
+    // It lives in RAM (undo_) and on the card as kid_undo.wav (a loop
+    // sound has only the file). CHOMPI, then a tap on that key, swaps the
+    // key's sound and the backup, so a second tap takes the undo back.
+    // A new clear or overwrite replaces the backup. Gone at power off.
+    inline int GetUndoSlot() const { return undo_slot_; }
+    inline uint32_t UndoCount() const { return undo_count_; }
+    void BackupSlot(int slot)
+    {
+        char name[16];
+        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        CloseSlotStreams(slot);
+        f_unlink(kUndoFile);
+        undo_file_ = f_rename(name, kUndoFile) == FR_OK;
+        undo_.Clear();
+        const KidBuffer& src = slots_[slot];
+        if(undo_.mem != nullptr && src.Length() > 0)
+        {
+            std::copy(&src.mem[0], &src.mem[src.Length() * 2], &undo_.mem[0]);
+            undo_.length_frames = src.Length();
+        }
+        undo_meta_ = slot_meta_[slot];
+        // A loop sound has no RAM copy: without its file there's nothing
+        // to bring back. A mic sound comes back from RAM.
+        const bool ok = undo_meta_.source == KidSlotSource::LOOP ? undo_file_
+                                                                 : undo_.Length() > 0;
+        undo_slot_ = ok ? slot : -1;
+    }
+    bool DoUndo(int slot)
+    {
+        if(slot < 0 || slot != undo_slot_)
+            return false;
+        StopAllVoices();
+        CloseSlotStreams(slot);
+        KidBuffer& dst = slots_[slot];
+        const size_t a = dst.Length(), b = undo_.Length();
+        dst.Clear(); // the ISR goes silent on this slot while we swap
+        const size_t n = a > b ? a : b;
+        if(n > 0 && undo_.mem != nullptr)
+            std::swap_ranges(&dst.mem[0], &dst.mem[n * 2], &undo_.mem[0]);
+        undo_.Clear();
+        undo_.length_frames = a;
+        std::swap(slot_meta_[slot], undo_meta_);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        dst.length_frames = b;
+        // The files swap too.
+        char name[16];
+        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        f_unlink(kUndoSwap);
+        const bool had = f_rename(name, kUndoSwap) == FR_OK;
+        if(undo_file_)
+            f_rename(kUndoFile, name);
+        if(had)
+            f_rename(kUndoSwap, kUndoFile);
+        undo_file_ = had;
+        // Nothing was on the key (an undone clear): nothing to swap back.
+        if(undo_meta_.source == KidSlotSource::EMPTY)
+        {
+            undo_slot_ = -1;
+            undo_.Clear();
+            if(undo_file_)
+                f_unlink(kUndoFile);
+            undo_file_ = false;
+        }
+        // The sound back on the key is the active one.
+        selected_slot_ = slot;
+        picked_ = true;
+        undo_count_++;
+        save_reason_ = "undo";
+        const bool saved = SaveSlotMetaOrRetry();
+        SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
+                       daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
+        return true;
+    }
+    // A slot's file is about to be renamed: no stream may keep reading it.
+    void CloseSlotStreams(int slot)
+    {
+        for(size_t c = 0; c < kKidMaxStreams; c++)
+            if(streams_[c].slot == slot)
+                MarkStreamClosing((int)c);
+        for(size_t c = 0; c < kKidMaxStreams; c++)
+        {
+            KidStreamChannel& ch = streams_[c];
+            if(ch.state == KidStreamChannel::State::CLOSING && ch.slot == slot)
+            {
+                f_close(&ch.file);
+                ch.state = KidStreamChannel::State::FREE;
+                ch.slot = -1;
+                ch.chunk[0] = ch.chunk[1] = -1;
+            }
         }
     }
     // Main loop only: perform a pending store start. Returns true if a
@@ -2951,7 +3066,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-21";
+    static constexpr const char* kKidFwTag = "controls-22";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -5090,6 +5205,14 @@ private:
     KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;
     bool  temp_waiting_ = false;
+    // Undo backup (controls-22): see BackupSlot.
+    static constexpr const char* kUndoFile = "kid_undo.wav";
+    static constexpr const char* kUndoSwap = "kid_swap.tmp";
+    KidBuffer undo_;
+    KidSlotMeta undo_meta_;
+    int undo_slot_ = -1;
+    bool undo_file_ = false;
+    uint32_t undo_count_ = 0;
 
     // FX slew state (ISR only)
     float fx_amount_cur_ = 0.f;

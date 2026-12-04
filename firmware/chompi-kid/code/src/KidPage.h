@@ -1476,6 +1476,40 @@ namespace chompi
                 }
             }
 
+            // ---- per-key: a new sound goes straight onto a pad ----
+            // (controls-22, Dec 4, Steve picked "straight to a pad"): no
+            // waiting sound in per-key mode. Once a take is trimmed, it is
+            // kept on the next empty pad from the left, which blinks blue
+            // with CHOMPI until written, like any keep. With every pad
+            // full it waits on CHOMPI (blue) as before, for an overwrite.
+            if(engine_->GetPerKeyMode() && engine_->TempPitchReady()
+               && !engine_->IsRecording() && !engine_->StoreBusy()
+               && !engine_->IsLoadingSlots() && !chompi_held_ && !store_pending_)
+            {
+                const int pad = NextEmptyPad();
+                if(pad >= 0)
+                {
+                    engine_->RequestKeep(pad);
+                    store_blink_key_ = slot_swid_[pad];
+                    store_blink_start_ = now;
+                    store_blink_until_ = now + kKeepBlinkMinMs;
+                    store_solid_until_ = 0;
+                    loop_picked_ = false;
+                    select_armed_until_ = 0;
+                }
+            }
+            // ---- an undo landed: the knobs follow the sound back ----
+            if(engine_->UndoCount() != seen_undo_count_)
+            {
+                seen_undo_count_ = engine_->UndoCount();
+                const int sel = engine_->GetSelectedSlot();
+                if(!engine_->TempWaiting() && engine_->SlotHasRecording(sel))
+                {
+                    ApplySoundSettings(engine_->GetSlotSettings(sel));
+                    ResetCommonPageState();
+                }
+            }
+
             // ---- the fade page drops back to start/end after 5 s ----
             if(trim_is_envelope_ && now - fade_page_touch_ms_ >= kFadePageMs
                && !knob_hold_[1].held && !knob_hold_[2].held)
@@ -1596,6 +1630,20 @@ namespace chompi
         {
             if(slot < 0 || slot >= 25)
                 return;
+            // Undo (controls-22): CHOMPI, then a tap on the key the backup
+            // came from (it glows orange) swaps the sound back.
+            if(UndoTapAllowed(slot))
+            {
+                if(slot != engine_->GetSelectedSlot())
+                    RememberSettingsOnCurrentSlot();
+                engine_->RequestUndo(slot);
+                loop_picked_ = false;
+                store_blink_key_ = key;
+                store_blink_start_ = now_;
+                store_blink_until_ = now_ + kKeepBlinkMinMs;
+                store_solid_until_ = 0;
+                return;
+            }
             // A sound waiting and a tap on a lit key picks that key's
             // sound and throws the waiting one away (controls-16, Dec 4,
             // Steve: "it's hard to pick a sample b/c if the buffer is
@@ -1674,6 +1722,38 @@ namespace chompi
             if(engine_->GetPerKeyMode())
                 return false;
             return !engine_->SlotHasRecording(engine_->GetSelectedSlot());
+        }
+
+        // Per-key: where a new take goes. The leftmost empty pad, but not
+        // the pad an undo would bring a sound back to while another is free.
+        int NextEmptyPad() const
+        {
+            const int u = engine_->GetUndoSlot();
+            int spare = -1;
+            for(int s = 0; s < 25; s++)
+            {
+                if(slot_swid_[s] == 0 || engine_->SlotHasRecording(s))
+                    continue;
+                if(s == u)
+                {
+                    spare = s;
+                    continue;
+                }
+                return s;
+            }
+            return spare;
+        }
+        // A tap after CHOMPI undoes on the backup's key when it's dark (a
+        // clear), or when it holds the active sound (an overwrite: a tap
+        // there would otherwise only pick what's already picked).
+        bool UndoTapAllowed(int slot) const
+        {
+            if(slot < 0 || slot != engine_->GetUndoSlot())
+                return false;
+            if(!engine_->SlotHasRecording(slot))
+                return true;
+            return engine_->GetSelectedSlot() == slot && !engine_->TempWaiting()
+                && !loop_picked_ && (!engine_->GetPerKeyMode() || engine_->HasPick());
         }
 
         // Per-key: CHOMPI + key picks that key's sound for the knobs.
@@ -2920,6 +3000,16 @@ namespace chompi
                        && engine_->SlotHasRecording(sel))
                         SetSmtLedFloat(led_map[slot_swid_[sel]], kSampleR, kSampleG, kSampleB);
                 }
+                // Undo (controls-22): the key a tap would bring a sound
+                // back to glows orange, breathing once a second.
+                const int u = engine_->GetUndoSlot();
+                if(UndoTapAllowed(u) && slot_swid_[u] != 0)
+                {
+                    const uint32_t ph = now_ % 1000;
+                    const float tri = ph < 500 ? ph / 500.f : (1000 - ph) / 500.f;
+                    const float lv = .25f + .75f * tri;
+                    SetSmtLedFloat(led_map[slot_swid_[u]], kUndoR * lv, kUndoG * lv, kUndoB * lv);
+                }
             }
             // Pressed keys: blue while armed, white otherwise.
             // Per-key: a pad without a sound never lights, even pressed
@@ -3402,7 +3492,8 @@ namespace chompi
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
-        static const int kPeelClicks = 3;             // big knob detents per loop layer (controls-21)
+        static constexpr float kUndoR = 1.f, kUndoG = .3f, kUndoB = 0.f; // undo key: orange
+        static const int kPeelClicks = 5;             // big knob detents per loop layer (controls-22; was 3)
         static const uint32_t kKnobResetMs = 2000;    // hold a knob 2 s -> reset it (controls-19, Steve: "let's say 2s")
         // One colour for loops and one for sounds, everywhere (controls-19,
         // Dec 4, Steve: "we should use green for loops and blue for samples
@@ -3574,6 +3665,7 @@ namespace chompi
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;
         int store_blink_key_ = -1; // SwId blinking blue while storing
+        uint32_t seen_undo_count_ = 0; // engine undos the knobs have followed
         uint32_t store_blink_until_ = 0;
         uint32_t store_blink_start_ = 0; // blink phase starts on (blue)
         uint32_t store_solid_until_ = 0; // solid blue after the write

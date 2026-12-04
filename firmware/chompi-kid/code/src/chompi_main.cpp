@@ -45,6 +45,7 @@ int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS loop_mem[kKidLoopLevels * kKidLoopFrames * 2]; // first loop + 8 layers
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
+int16_t DSY_SDRAM_BSS undo_mem[kKidSlotFrames * 2]; // the last cleared/overwritten sound (controls-22)
 
 volatile bool booting = true;
 uint32_t uit, now;
@@ -170,7 +171,8 @@ int main(void)
                 &temp_mem[0],
                 &loop_mem[0],
                 &stream_mem[0],
-                &preroll_mem[0]);
+                &preroll_mem[0],
+                &undo_mem[0]);
 
     now = daisy::System::GetNow();
     uit = now;
