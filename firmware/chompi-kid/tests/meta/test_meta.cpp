@@ -163,7 +163,8 @@ int main(){
     printf("  a note through the open filter page %.4f, with no FX %.4f\n", fpk, dpk);
     Check(fabsf(fpk-dpk)<.02f*dpk+1e-4f, "FX: the filter page at its start sounds the same as no FX");
   }
-  // Held keys loop (Dec 3, Steve: "Yes, loop when held"); a tap plays once
+  // Held keys play once, like a tap (controls-9, Dec 4, Steve: "holding a
+  // key does like a really fast repeat"). Dec 3 they looped while held.
   {
     Boot(); Run(20);
     in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
@@ -175,14 +176,18 @@ int main(){
     eng->QueueNoteOff(31); Run(3600); const float released=peak_over(400);
     printf("  tap, 2 s later %.5f; held 3 s (sound is 1.5 s) %.4f; let go, 2 s later %.5f\n", tap_after, held_late, released);
     Check(tap_after<1e-3f, "held keys: a quick tap still plays the sound once and stops");
-    Check(held_late>.02f, "held keys: holding past the end keeps it looping");
-    Check(released<1e-3f, "held keys: letting go fades the loop out");
-    printf("  held loop: biggest step between samples %.5f\n", jump);
-    Check(jump<.01f, "held keys: no click where the loop goes round");
+    if(kKidHeldKeysLoop){
+      Check(held_late>.02f, "held keys: holding past the end keeps it looping");
+      Check(released<1e-3f, "held keys: letting go fades the loop out");
+    } else
+      Check(held_late<1e-3f && released<1e-3f, "held keys: holding past the end, the sound has ended (it plays once)");
+    printf("  held key: biggest step between samples %.5f\n", jump);
+    Check(jump<.01f, "held keys: no click while it plays");
   }
   // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held
-  // pluck plays its attack once, then rings on, fading at its own rate
-  {
+  // pluck plays its attack once, then rings on, fading at its own rate.
+  // Off while held keys play once (controls-9); kept for if it comes back.
+  if(kKidHeldKeysLoop){
     Boot(); Run(20);
     eng->StartTempRecord(KidRecordSource::MIC);
     for(int b=0;b<3000;b++){ in_amp=.5f*expf(-(float)(b*BS)/48000.f/2.f); Run(1); } // pluck, 2 s decay

@@ -125,6 +125,7 @@ static constexpr float  kKidLoopSeamSec   = .003f; // held-key loop seam fade
 // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held key
 // plays the attack once, then loops a slice of the ringing tail.
 static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
+static constexpr bool   kKidHeldKeysLoop  = false; // controls-9: held keys play once
 static constexpr float  kKidSusLoopSec    = .10f;  // pitched loop ~100 ms
 static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
@@ -1438,7 +1439,9 @@ public:
     // or its pitch change; the audio ISR only reads the result.
     void PollSustain()
     {
-        if(IsLoadingSlots() || store_active_)
+        // Held keys play once (controls-9): nothing reads the tail loop,
+        // so don't spend main-loop time working it out.
+        if(!kKidHeldKeysLoop || IsLoadingSlots() || store_active_)
             return;
         for(size_t n = 0; n <= kKidNumSlots; n++)
         {
@@ -2912,7 +2915,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-8";
+    static constexpr const char* kKidFwTag = "controls-9";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -4348,7 +4351,12 @@ private:
         // a one-shot recording loops between its trims while the key is
         // down; a quick tap still plays it through once. The empty-key
         // tone is a decaying pluck, so it isn't looped.
-        voice.held = voice.oneshot && src != &default_tone_;
+        // controls-9 (Dec 4, Steve: "holding a key does like a really
+        // fast repeat, not waiting to the end of the sample"): the smart
+        // sustain looped a ~0.1 s slice just after the attack, which on
+        // a voice is a stutter, and the rest never played. Held keys now
+        // play the sound once, to its end, like a tap.
+        voice.held = kKidHeldKeysLoop && voice.oneshot && src != &default_tone_;
         voice.wrapped = false;
         voice.sus = false;
         voice.sus_keep = false;

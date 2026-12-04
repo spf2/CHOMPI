@@ -258,6 +258,17 @@ namespace chompi
                     chompi_held_ = true;
                     chompi_hold_recorded_ = false;
                     chompi_press_time_ = now;
+                    // Tap CHOMPI, then hold it (controls-9, Dec 4,
+                    // Steve): with a blue sound waiting, the hold throws
+                    // it away after ~2 s (CHOMPI blinks white). With
+                    // nothing waiting it records, like any hold. Let go
+                    // quickly, it's just the next tap (two taps, three).
+                    chompi_clear_press_ = chompi_taps_ >= 1
+                        && now - last_chompi_tap_time_ <= kDoubleTapMs
+                        && engine_->TempWaiting();
+                    chompi_clear_done_ = false;
+                    if(chompi_clear_press_)
+                        return true; // no pre-roll: this can't record
                     // Start capturing now: if this becomes a hold, the
                     // recording begins at the press, not 1 s later.
                     if(!engine_->IsRecording() && !engine_->IsLoopRecording()
@@ -267,6 +278,18 @@ namespace chompi
                 else if(released)
                 {
                     chompi_held_ = false;
+                    if(chompi_clear_press_)
+                    {
+                        chompi_clear_press_ = false;
+                        // Thrown away (TickHolds), or let go once the
+                        // white blink began but before the 2 s: done,
+                        // nothing more. A quick release is a tap.
+                        if(chompi_clear_done_ || now - chompi_press_time_ >= kHoldShowMs)
+                        {
+                            chompi_clear_done_ = false;
+                            return true;
+                        }
+                    }
                     if(engine_->IsRecording())
                     {
                         // Release stops a temp recording — held or
@@ -282,13 +305,11 @@ namespace chompi
                     else if(now - chompi_press_time_ < kChompiHoldMs)
                     {
                         // A tap (Dec 4, option B): one tap = pick a key
-                        // next, two = throw the waiting sound away, three
+                        // next (for 5 s), a second ends the pick, three
                         // = arm hands-free. Taps count when each comes
-                        // within kDoubleTapMs of the last; TickHolds
-                        // settles two taps once the window has passed, so
-                        // a third can still make it hands-free. One tap
-                        // arms the key pick at once (a quick tap, then a
-                        // key, works), but its lights wait for the window.
+                        // within kDoubleTapMs of the last. One tap arms
+                        // the key pick at once (a quick tap, then a key,
+                        // works), but its lights wait for the window.
                         if(chompi_taps_ > 0 && now - last_chompi_tap_time_ <= kDoubleTapMs)
                             chompi_taps_++;
                         else
@@ -480,35 +501,22 @@ namespace chompi
             // ---- knob pushes ----
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_3_SW))
             {
-                // Knob 4 (FX) push: a press cycles the FX page; hold ~3 s
-                // resets all FX (in TickHolds), like the other knobs.
-                // The ~1 s bypass hold is gone (Dec 3, Steve: "too
-                // confusing"). Hold-and-rotate (turn while held) adjusts
-                // the echo delay time / filter resonance / warble depth
-                // instead — it suppresses the cycle and the reset for
-                // that hold.
+                // Knob 4 (FX) push: a tap steps to the next effect; a
+                // ~1 s hold resets all FX, like the other knobs.
+                // Hold-and-rotate (turn while held) adjusts the echo
+                // delay time / filter resonance / warble depth instead —
+                // it suppresses the step and the reset for that hold.
                 if(pressed)
-                {
-                    knob_hold_[3].held = true;
-                    knob_hold_[3].time = now;
-                    knob_hold_[3].turned = false;
-                    knob_hold_[3].reset_done = false;
-                }
+                    KnobPress(3, now);
                 else if(released)
                 {
-                    knob_hold_[3].held = false;
-                    if(!knob_hold_[3].turned)
+                    if(KnobRelease(3, now))
                     {
-                        // A double tap resets all FX (option B): the first
-                        // tap's page step is undone, then the reset.
-                        const bool dbl = KnobDoubleTap(3, now);
-                        fx_page_ = (fx_page_ + (dbl ? 3 : 1)) % 4;
+                        fx_page_ = (fx_page_ + 1) % 4;
                         engine_->SetFxPage(fx_page_);
                         // Each page remembers its own amount: the knob
                         // follows the new page.
                         enc_values_[3] = fx_amount_pos_[fx_page_];
-                        if(dbl)
-                            ResetKnob(3);
                     }
                 }
                 return true;
@@ -524,24 +532,18 @@ namespace chompi
                 // back to master, so the knob can never get stuck in
                 // the wrong mode. The knob syncs to the new target's
                 // value on press and back to master on release, so it
-                // never jumps the volume. A ~3 s hold without turning
+                // never jumps the volume. A ~1 s hold without turning
                 // resets ALL THREE volume targets (master .7, loop .8,
                 // sample 1.0); a turn while held cancels the reset, as
                 // for every knob.
                 if(pressed)
                 {
-                    knob_hold_[5].held = true;
-                    knob_hold_[5].time = now;
-                    knob_hold_[5].turned = false;
-                    knob_hold_[5].reset_done = false;
+                    KnobPress(5, now);
                     SyncVolumeKnob();
                 }
                 else if(released)
                 {
-                    knob_hold_[5].held = false;
-                    // A double tap resets the three volumes (option B).
-                    if(!knob_hold_[5].turned && KnobDoubleTap(5, now))
-                        ResetKnob(5);
+                    KnobRelease(5, now);
                     SyncVolumeKnob();
                 }
                 return true;
@@ -552,10 +554,9 @@ namespace chompi
             // attack/decay knobs): tap (short press) toggles the pair's
             // page — trim (start/end) vs envelope (attack/decay). Both
             // knobs switch together. The toggle is on release, not
-            // press, so a ~3 s hold resets the knob instead of toggling
-            // the page first. Sync the knobs to the new page's values
-            // for its target, so the toggle never jumps the value it
-            // lands on.
+            // press, so a ~1 s hold resets the knob instead of toggling
+            // the page. Sync the knobs to the new page's values for its
+            // target, so the toggle never jumps the value it lands on.
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_1_SW)
                || buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_2_SW))
             {
@@ -563,25 +564,15 @@ namespace chompi
                                == static_cast<uint16_t>(Hardware::SwId::ENC_1_SW))
                                   ? 1 : 2;
                 if(pressed)
-                {
-                    knob_hold_[k].held = true;
-                    knob_hold_[k].time = now;
-                    knob_hold_[k].turned = false;
-                    knob_hold_[k].reset_done = false;
-                }
+                    KnobPress(k, now);
                 else if(released)
                 {
-                    knob_hold_[k].held = false;
-                    if(!knob_hold_[k].turned && !knob_hold_[k].reset_done
-                       && now - knob_hold_[k].time < kKnobTapMs)
+                    // A tap flips the page; a ~1 s hold resets the knob.
+                    if(KnobRelease(k, now))
                     {
-                        // A double tap resets the knob (option B): the
-                        // first tap's page flip is flipped back first, so
-                        // the reset lands on the page he was on.
-                        const bool dbl = KnobDoubleTap(k, now);
                         // On the synth, knobs 2/3 are wobble and ring:
                         // there's no fade page to flip to.
-                        if(!SynthPicked() && !(dbl && !knob_flipped_[k]))
+                        if(!SynthPicked())
                         {
                             trim_is_envelope_ = !trim_is_envelope_;
                             fade_page_touch_ms_ = now;
@@ -589,20 +580,15 @@ namespace chompi
                             else SyncTrimKnobs(true);
                             ApplyKnob(1);
                             ApplyKnob(2);
-                            knob_flipped_[k] = !dbl;
                         }
-                        else
-                            knob_flipped_[k] = false;
-                        if(dbl)
-                            ResetKnob(k);
                     }
                 }
                 return true;
             }
 
             // Knob 1 / knob 5 pushes (ENC_4_SW / ENC_5_SW): no tap
-            // action — they only exist for the ~3 s hold-to-reset
-            // gesture (tracked here so TickHolds can fire it).
+            // action — a ~1 s hold resets the knob, and hold-and-turn
+            // is the knob's second setting.
             // NOTE: ENC_5_SW is a macro (= 4, the big purple knob's push
             // comes from the encoder itself, not the shift register),
             // so it is used bare here, not as Hardware::SwId::ENC_5_SW.
@@ -613,21 +599,9 @@ namespace chompi
                                == static_cast<uint16_t>(Hardware::SwId::ENC_4_SW))
                                   ? 0 : 4;
                 if(pressed)
-                {
-                    knob_hold_[k].held = true;
-                    knob_hold_[k].time = now;
-                    knob_hold_[k].turned = false;
-                    knob_hold_[k].reset_done = false;
-                }
+                    KnobPress(k, now);
                 else if(released)
-                {
-                    knob_hold_[k].held = false;
-                    // A double tap resets the knob (option B).
-                    if(!knob_hold_[k].turned
-                       && now - knob_hold_[k].time < kKnobTapMs
-                       && KnobDoubleTap(k, now))
-                        ResetKnob(k);
-                }
+                    KnobRelease(k, now);
                 return true;
             }
 
@@ -644,7 +618,7 @@ namespace chompi
             if(encoderID > 5)
                 return true;
             // A turn while the knob is held means "adjusting", not
-            // "resetting": it suppresses the ~3 s reset for this hold
+            // "resetting": it suppresses the ~1 s reset for this hold
             // (and, for knob 4, the page cycle and the bypass — the
             // hold-and-rotate gesture).
             if(knob_hold_[encoderID].held)
@@ -1379,7 +1353,21 @@ namespace chompi
             // One recording per hold: when the 7 s buffer fills with
             // CHOMPI still held, the recording stops and is kept; it
             // used to start a new one at once, erasing it (Dec 3, Steve).
-            if(chompi_held_ && !chompi_hold_recorded_
+            // ---- tap, then hold CHOMPI 2 s -> throw the waiting sound away ----
+            // From 300 ms (the white blink) it's no longer a tap: the key
+            // pick the first tap started ends, and the taps stop counting.
+            if(chompi_held_ && chompi_clear_press_ && now - chompi_press_time_ >= kHoldShowMs)
+            {
+                select_armed_until_ = 0;
+                chompi_taps_ = 0;
+            }
+            if(chompi_held_ && chompi_clear_press_ && !chompi_clear_done_
+               && now - chompi_press_time_ >= kClearHoldMs)
+            {
+                chompi_clear_done_ = true;
+                DiscardWaiting();
+            }
+            if(chompi_held_ && !chompi_clear_press_ && !chompi_hold_recorded_
                && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
             {
@@ -1394,13 +1382,9 @@ namespace chompi
             if(engine_->TakeHandsFreeStarted())
                 record_latched_ = true;
 
-            // ---- two CHOMPI taps: throw the waiting sound away ----
+            // CHOMPI taps in a row end with the tap window.
             if(chompi_taps_ > 0 && now - last_chompi_tap_time_ > kDoubleTapMs)
-            {
-                if(chompi_taps_ == 2)
-                    DiscardWaiting();
                 chompi_taps_ = 0;
-            }
 
             // ---- CHOMPI, then hold a key (option B) ----
             // A sound waiting: hold 1 s to keep it there (over what's
@@ -2923,6 +2907,15 @@ namespace chompi
                     f = 1.f;
                 SetPthLedFloat(kPthChompi, .2f + .8f * f, 0.f, 0.f);
             }
+            else if(chompi_held_ && chompi_clear_press_ && !chompi_clear_done_
+                    && now_ - chompi_press_time_ >= kHoldShowMs)
+            {
+                // Tap, then hold CHOMPI with a sound waiting (controls-9):
+                // white blinks until the sound is thrown away at 2 s,
+                // then CHOMPI goes dark (nothing waits any more).
+                if(((now_ - chompi_press_time_ - kHoldShowMs) / 250) % 2 == 0)
+                    SetPthLedFloat(kPthChompi, 1.f, 1.f, 1.f);
+            }
             else if(store_failed)
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
             else if(hold_blink == 1)
@@ -3220,15 +3213,14 @@ namespace chompi
         // ---- hold timings (all ms) ----
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
         static const uint32_t kDoubleTapMs = 400;     // two CHOMPI taps -> latch record
-        static const uint32_t kClearHoldMs = 2000;    // CHOMPI, then hold a key with a sound (nothing waiting) -> clear it
+        static const uint32_t kClearHoldMs = 2000;    // 2 s holds that clear: CHOMPI then a key with a sound; tap then hold CHOMPI
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a key (sound waiting) -> keep it there
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kResetHoldMs = 3000;    // hold any control -> reset
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
-        static const uint32_t kSelectWindowMs = 2000; // CHOMPI tap -> key window
+        static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
-        static const uint32_t kKnobResetMs = 3000;    // hold any knob -> reset it
-        static const uint32_t kKnobTapMs = 1000;      // a tap is a press < 1 s
+        static const uint32_t kKnobResetMs = 1000;    // hold a knob ~1 s -> reset it (controls-9)
         // Sample trim step per turn unit (ui.h sends 3 units per detent,
         // so ~1.2% of the recording per click — a 7 s recording moves
         // ~85 ms a click). Was .01 (3% a click, ~210 ms): too coarse to
@@ -3381,6 +3373,8 @@ namespace chompi
         // CHOMPI hold-to-record / tap-to-select / double-tap to latch.
         bool chompi_held_ = false;
         bool chompi_hold_recorded_ = false; // this hold already recorded
+        bool chompi_clear_press_ = false;   // tap, then this hold: clear the waiting sound
+        bool chompi_clear_done_ = false;    // ...and it's been cleared
         bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;
         uint32_t select_armed_until_ = 0;
@@ -3432,23 +3426,33 @@ namespace chompi
             bool held = false;
             uint32_t time = 0;
             bool turned = false;
-            bool reset_done = false;
         };
-        KnobHold knob_hold_[6];
-        uint32_t knob_tap_ms_[6] = {0, 0, 0, 0, 0, 0}; // last tap's release
-        bool knob_flipped_[6] = {false, false, false, false, false, false};
-        // A knob tap: true if it's the second of a double tap (option B:
-        // a double tap resets the knob, replacing the 3 s hold).
-        bool KnobDoubleTap(int k, uint32_t now)
+        // A knob push: start timing the hold.
+        void KnobPress(int k, uint32_t now)
         {
-            if(knob_tap_ms_[k] != 0 && now - knob_tap_ms_[k] <= kDoubleTapMs)
-            {
-                knob_tap_ms_[k] = 0;
-                return true;
-            }
-            knob_tap_ms_[k] = now;
-            return false;
+            knob_hold_[k].held = true;
+            knob_hold_[k].time = now;
+            knob_hold_[k].turned = false;
         }
+        // A knob push let go (controls-9, Dec 4, Steve): held ~1 s
+        // without a turn, the knob resets. It fires on the release, not
+        // at 1 s, so pressing, pausing and then turning (the knob's
+        // second setting: quantize, sample volume, FX setting, scrub)
+        // never resets it first. True for a tap: shorter, no turn.
+        bool KnobRelease(int k, uint32_t now)
+        {
+            KnobHold& h = knob_hold_[k];
+            h.held = false;
+            if(h.turned)
+                return false;
+            if(now - h.time >= kKnobResetMs)
+            {
+                ResetKnob(k);
+                return false;
+            }
+            return true;
+        }
+        KnobHold knob_hold_[6];
         // Knob 4 (FX) push: short = cycle page, long = bypass.
 
         // Pitch quantize (hold-and-rotate on knob 1 / knob 5): every 4
