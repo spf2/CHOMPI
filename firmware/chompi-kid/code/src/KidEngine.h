@@ -2885,7 +2885,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-1";
+    static constexpr const char* kKidFwTag = "controls-2";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3047,8 +3047,14 @@ public:
         }
         f_close(&f);
         // Publish: the checked file replaces the old one.
-        f_unlink("kid_meta.bin");
-        fr = f_rename("kid_meta.tmp", "kid_meta.bin");
+        // kid_meta.dat, never .bin: the bootloader flashes the first
+        // *.bin in the card's top folder, so an old kid_meta.bin listed
+        // before CHOMPI.bin blocked every firmware update (Dec 4: white
+        // eyes after flashing). The old name is removed once saved.
+        f_unlink("kid_meta.dat");
+        fr = f_rename("kid_meta.tmp", "kid_meta.dat");
+        if(fr == FR_OK)
+            f_unlink("kid_meta.bin");
         if(fr != FR_OK)
             return MetaSaveFailed("rename", fr);
         meta_fail_until_ = 0;
@@ -3097,9 +3103,11 @@ public:
         char line[96];
         snprintf(line, sizeof(line), "--- boot, firmware %s ---\r\n", kKidFwTag);
         AppendLog(line);
-        if(LoadSlotMetaFrom("kid_meta.bin"))
+        if(LoadSlotMetaFrom("kid_meta.dat"))
             return true;
-        return LoadSlotMetaFrom("kid_meta.tmp");
+        if(LoadSlotMetaFrom("kid_meta.tmp"))
+            return true;
+        return LoadSlotMetaFrom("kid_meta.bin"); // the old name
     }
     // One line per load attempt: what the file held and what was used.
     bool MetaLoadResult(const char* name, const char* what, long a, long b, bool ok)

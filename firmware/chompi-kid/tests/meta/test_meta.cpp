@@ -37,7 +37,7 @@ int main(){
   in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
   eng->PollAutoTrim(); Run(10);
   eng->RequestBeginStore(5); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
-  Check(memfs().count("kid_06.wav") && memfs().count("kid_meta.bin"), "storing writes the WAV and kid_meta.bin");
+  Check(memfs().count("kid_06.wav") && memfs().count("kid_meta.dat"), "storing writes the WAV and kid_meta.dat");
   eng->SelectSlot(5); Run(4);
   // edit everything a slot keeps
   eng->SetSlotTrim(5, .1f, .2f);
@@ -67,11 +67,11 @@ int main(){
   // a failed save: the card refuses writes. The good file stays, the
   // failure shows, a line goes to kid_log.txt, and a retry saves it.
   {
-    const std::vector<uint8_t> good = memfs()["kid_meta.bin"];
+    const std::vector<uint8_t> good = memfs()["kid_meta.dat"];
     KidSoundSettings st2 = eng->GetSlotSettings(5); st2.speed_knob=.3f; eng->SetSlotSettings(5, st2);
     fail_writes()=true; daisy::System::Now()=10000;
     eng->RequestSaveSlotMeta(); eng->PollSaveMeta();
-    Check(memfs()["kid_meta.bin"]==good, "a failed save leaves the old kid_meta.bin as it was");
+    Check(memfs()["kid_meta.dat"]==good, "a failed save leaves the old kid_meta.dat as it was");
     Check(eng->MetaSaveFailedRecently(daisy::System::Now()), "a failed save shows (CHOMPI red)");
     fail_writes()=false;
     const std::string log(memfs()["kid_log.txt"].begin(), memfs()["kid_log.txt"].end());
@@ -85,9 +85,22 @@ int main(){
   // a cut between removing the old file and renaming the new: the checked
   // tmp file is used
   {
-    memfs()["kid_meta.tmp"]=memfs()["kid_meta.bin"]; memfs().erase("kid_meta.bin");
+    memfs()["kid_meta.tmp"]=memfs()["kid_meta.dat"]; memfs().erase("kid_meta.dat");
     Boot();
     Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "an interrupted publish still loads (from kid_meta.tmp)");
+  }
+  // The old name: a card with kid_meta.bin (it blocked firmware updates,
+  // since the bootloader flashes the first .bin) still loads, and the
+  // next save writes kid_meta.dat and removes kid_meta.bin.
+  {
+    memfs()["kid_meta.bin"]=memfs().count("kid_meta.tmp")? memfs()["kid_meta.tmp"] : memfs()["kid_meta.dat"];
+    memfs().erase("kid_meta.tmp"); memfs().erase("kid_meta.dat");
+    Boot();
+    Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "an old kid_meta.bin still loads");
+    eng->RequestSaveSlotMeta("test"); eng->PollSaveMeta();
+    Check(memfs().count("kid_meta.dat") && !memfs().count("kid_meta.bin"), "the next save writes kid_meta.dat and removes kid_meta.bin");
+    bool any_bin=false; for(auto& kv: memfs()) if(kv.first.size()>4 && kv.first.substr(kv.first.size()-4)==".bin") any_bin=true;
+    Check(!any_bin, "the firmware leaves no .bin file on the card");
   }
   // Per-key mode: CHOMPI + key picks a sound to edit (Steve, option 1)
   {

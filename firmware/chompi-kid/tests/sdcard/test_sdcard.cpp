@@ -1,7 +1,7 @@
-// Settings save on a real FatFS volume (Dec 4, Steve: kid_meta.bin is 0
+// Settings save on a real FatFS volume (Dec 4, Steve: kid_meta.dat is 0
 // bytes on the card; "test the code first"). Same ff.c as the firmware,
 // over a RAM card that fails any transfer the Daisy's SD DMA can't do.
-// Starts from Steve's card: a 0-byte kid_meta.bin left by older firmware.
+// Starts from Steve's card: a 0-byte kid_meta.dat left by older firmware.
 #include "KidEngine.h"
 #include <cstdio>
 #include <vector>
@@ -48,8 +48,8 @@ static std::string ReadText(const char* n){
 int main(){
   Check(f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work) == FR_OK, "format a FAT32 card");
   Mount();
-  { static FIL f; f_open(&f, "kid_meta.bin", FA_CREATE_ALWAYS|FA_WRITE); f_close(&f); }
-  Check(FileSize("kid_meta.bin")==0, "start like Steve's card: kid_meta.bin is 0 bytes");
+  { static FIL f; f_open(&f, "kid_meta.dat", FA_CREATE_ALWAYS|FA_WRITE); f_close(&f); }
+  Check(FileSize("kid_meta.dat")==0, "start like Steve's card: kid_meta.dat is 0 bytes");
   Boot();
   Check(!eng->IsLoadingSlots(), "boot finishes loading the slots");
   std::string log = ReadText("kid_log.txt");
@@ -60,9 +60,9 @@ int main(){
   in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(1500); eng->StopTempRecord(); in_amp=0;
   for(int i=0;i<5;i++){ MainLoopPass(); Run(2); }
   eng->RequestBeginStore(5); for(int i=0;i<400 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
-  printf("  kid_06.wav %ld bytes, kid_meta.bin %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.bin"));
+  printf("  kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
   Check(FileSize("kid_06.wav") > 44, "the store writes the WAV");
-  Check(FileSize("kid_meta.bin") > 0, "the store writes kid_meta.bin (not 0 bytes)");
+  Check(FileSize("kid_meta.dat") > 0, "the store writes kid_meta.dat (not 0 bytes)");
   // change settings the way the page does (RAM now, save requested)
   eng->SelectSlot(5); Run(4);
   eng->SetSlotTrim(5, .1f, .2f);

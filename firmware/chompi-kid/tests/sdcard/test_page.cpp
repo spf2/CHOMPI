@@ -71,14 +71,14 @@ static void Scenario(bool perkey){
   memset(g_card.data(), 0, g_card.size());
   Check(f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work) == FR_OK, "format a FAT32 card");
   f_mount(&fs, "", 1);
-  { static FIL f; f_open(&f, "kid_meta.bin", FA_CREATE_ALWAYS|FA_WRITE); f_close(&f); } // Steve's 0-byte file
+  { static FIL f; f_open(&f, "kid_meta.dat", FA_CREATE_ALWAYS|FA_WRITE); f_close(&f); } // Steve's 0-byte file
   PowerOn(perkey);
   const int slot = 5;
   // Record (hold CHOMPI), then keep it on key 6: tap CHOMPI, hold the key.
   in_amp=.3f; Press(Sw(Hardware::SwId::KEY_26)); Wait(1800); Release(Sw(Hardware::SwId::KEY_26)); in_amp=0; Wait(300);
   Tap(Sw(Hardware::SwId::KEY_26));
   Press(KeyForSlot(slot)); Wait(1300); Release(KeyForSlot(slot)); Wait(2500);
-  printf("  after store: kid_06.wav %ld bytes, kid_meta.bin %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.bin"));
+  printf("  after store: kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
   Check(eng->SlotHasRecording(slot), "the recording is kept on key 6");
   // Steve's steps: power on, tap CHOMPI then the key, change speed and trim, wait 2 s, power off.
   PowerOn(perkey);
@@ -100,10 +100,10 @@ static void Scenario(bool perkey){
   Check(since.find(": ok,") != std::string::npos, "a settings save ran and logged ok within 2 s");
   PowerOn(perkey);
   const KidSlotMeta after = eng->GetSlotMeta(slot);
-  printf("  after power cycle: speed %.3f start %.3f, kid_meta.bin %ld bytes\n", after.settings.speed_knob, after.start_trim, FileSize("kid_meta.bin"));
+  printf("  after power cycle: speed %.3f start %.3f, kid_meta.dat %ld bytes\n", after.settings.speed_knob, after.start_trim, FileSize("kid_meta.dat"));
   Check(fabsf(after.settings.speed_knob - changed.settings.speed_knob) < 1e-4f, "the speed survives the power cycle");
   Check(fabsf(after.start_trim - changed.start_trim) < 1e-4f, "the start trim survives the power cycle");
-  Check(FileSize("kid_meta.bin") > 0, "kid_meta.bin is not 0 bytes");
+  Check(FileSize("kid_meta.dat") > 0, "kid_meta.dat is not 0 bytes");
 }
 // Right after power-on, during the smile: the first CHOMPI tap ends the
 // smile (and does nothing else); then tap CHOMPI, tap the key, turn a knob.
