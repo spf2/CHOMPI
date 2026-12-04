@@ -291,7 +291,7 @@ namespace chompi
                         // = arm hands-free. Taps count when each comes
                         // within kDoubleTapMs of the last. One tap arms
                         // the key pick at once (a quick tap, then a key,
-                        // works), but its lights wait for the window.
+                        // works), and its lights are already on.
                         if(chompi_taps_ > 0 && now - last_chompi_tap_time_ <= kDoubleTapMs)
                             chompi_taps_++;
                         else
@@ -300,7 +300,7 @@ namespace chompi
                         if(chompi_taps_ == 1)
                         {
                             select_armed_until_ = now + kSelectWindowMs;
-                            select_shown_at_ = now + kDoubleTapMs;
+                            select_shown_at_ = now; // lit at once (controls-18)
                             // The wave on the white keys goes away, so the
                             // keys show only lit = full, dark = empty
                             // (Dec 4, Steve: "why black only??"). A trim
@@ -1357,17 +1357,24 @@ namespace chompi
                 const uint32_t until = now + kPitchGuideHoldMs;
                 if(pitch_guide_until_ < until)
                     pitch_guide_until_ = until;
-                // Knob 1 has no press-and-turn setting, so its reset
-                // needn't wait for the release: at 1 s the sound snaps
-                // back in tune, notes already playing included, while the
-                // knob is still down (Dec 4, Steve: "the pitch should
-                // reset in real time"). A turn after that bends from the
-                // tuned spot.
-                KnobHold& h = knob_hold_[0];
-                if(!h.turned && !h.fired && now - h.time >= kKnobResetMs)
+            }
+
+            // ---- hold a knob 1 s -> reset it ----
+            // Every knob the same (Dec 4, Steve: "reset flashes should just
+            // last a second, and happen the same for every knob"): at 1 s
+            // held without a turn the knob resets, while still down, and
+            // its light flashes white for 1 s. Notes already playing
+            // follow at once (Steve: "the pitch should reset in real
+            // time"). A turn after that works from the reset value, and
+            // the release does nothing more.
+            for(int k = 0; k < 6; k++)
+            {
+                KnobHold& h = knob_hold_[k];
+                if(h.held && !h.turned && !h.fired && now - h.time >= kKnobResetMs)
                 {
                     h.fired = true;
-                    ResetKnob(0);
+                    ResetKnob(k);
+                    reset_flash_until_[k] = now + kResetFlashMs;
                 }
             }
 
@@ -2442,6 +2449,12 @@ namespace chompi
             // Reverse: mirror the whole picture, so the keys show the
             // sound in the order it plays — start point (knob 2) on the
             // left, playhead running left to right — matching the knobs.
+            // The tape head shows only on a sound that takes longer than
+            // 1 s to play (Dec 4, Steve: on a short one it races across
+            // the keys and reads as flicker). Loops always show it.
+            if(timing_target_ != KidEngine::DisplayTarget::LOOP
+               && engine_->GetDisplayPlaySeconds(timing_target_, timing_slot_) < kTapeHeadMinSec)
+                playhead = -1.f;
             const bool mirror = DisplayReversed();
             if(mirror)
             {
@@ -2452,7 +2465,7 @@ namespace chompi
                     playhead = 1.f - playhead;
             }
             // Keys holding the window's start and end points (the
-            // yellow / orange brackets).
+            // yellow brackets).
             int start_key = (int)(start_frac * 15.f);
             int end_key = (int)ceilf(end_frac * 15.f) - 1;
             if(start_key < 0) start_key = 0;
@@ -2462,8 +2475,7 @@ namespace chompi
             // Continuous key index of the playhead. The playhead is 0..1
             // inside the trim window, and it runs only on the keys
             // BETWEEN the brackets (Steve Dec 3: "the tape head shouldn't
-            // hit the brackets") — the brackets always stay yellow and
-            // orange. Key s is lit fully at head_k == s and shares with
+            // hit the brackets") — the brackets always stay yellow. Key s is lit fully at head_k == s and shares with
             // s + 1 in between, so the head glides from the first inner
             // key to the last. With no key between the brackets there is
             // nowhere to draw it, so it hides.
@@ -2502,28 +2514,16 @@ namespace chompi
                         SetSmtLedFloat(led_map[sw], 0.f, hb, 0.3f * hb);
                     continue;
                 }
-                // Window edges (Dec 3): the key holding the start point
-                // glows yellow and the key holding the end point orange
-                // — the colours of knob 2's and knob 3's rings — so the
-                // trim window is visible even where the recording is
-                // quiet (a silent edge used to draw nothing at all, so
-                // turning a trim knob showed no change on the keys).
-                if(s == start_key && s == end_key)
-                {
-                    SetSmtLedFloat(led_map[sw], timing_brightness_,
-                                   .5f * timing_brightness_, 0.f);
-                    continue;
-                }
-                if(s == start_key)
+                // Window edges: the keys holding the start and end points
+                // glow yellow, the same colour for both (Dec 4, Steve:
+                // "both start and end of brackets ... same color"; was
+                // yellow and orange), like knob 2's and knob 3's rings,
+                // so the trim window shows even where the recording is
+                // quiet.
+                if(s == start_key || s == end_key)
                 {
                     SetSmtLedFloat(led_map[sw], timing_brightness_,
                                    .7f * timing_brightness_, 0.f);
-                    continue;
-                }
-                if(s == end_key)
-                {
-                    SetSmtLedFloat(led_map[sw], timing_brightness_,
-                                   .3f * timing_brightness_, 0.f);
                     continue;
                 }
                 // Inside the window: the waveform (louder = brighter),
@@ -2786,7 +2786,16 @@ namespace chompi
             // hold a sound.
             // The pick lights wait out the CHOMPI tap window, so two or
             // three taps never flash them.
-            const bool armed = (now_ < select_armed_until_) && now_ >= select_shown_at_;
+            // The pick lights show the moment CHOMPI goes down (Dec 4,
+            // Steve: "keys with samples should light up instantly when you
+            // hit the chompi key"), and stay after a tap. A hold that
+            // turns into a recording takes them away at 1 s; two taps end
+            // the pick and put them out.
+            const bool chompi_press_lights = chompi_held_ && !chompi_clear_press_
+                && !engine_->IsRecording() && !engine_->IsHandsFreeArmed()
+                && now_ - chompi_press_time_ < kChompiHoldMs;
+            const bool armed = ((now_ < select_armed_until_) && now_ >= select_shown_at_)
+                || chompi_press_lights;
             // Per-key: every pad with a sound is lit all the time, and a
             // pad without one stays dark (Dec 4, Steve: "in per-key mode,
             // all the keys with samples should be lit").
@@ -3092,7 +3101,7 @@ namespace chompi
                 SetPthLedFloat(1, r, g, b);
             }
 
-            // Knobs 2/3: trim page is yellow/orange (red past the
+            // Knobs 2/3: trim page is yellow, both (red past the
             // detected sound boundary); envelope page is cyan, brightness
             // = attack/decay. The colours never collide: cyan is not
             // used on any other knob ring.
@@ -3173,7 +3182,7 @@ namespace chompi
                         // Brightness = how much is cut from the end.
                         const float cut = 1.f - enc_values_[2];
                         SetPthLedFloat(3, .15f + .85f * cut,
-                                       .1f + .4f * cut, 0.f);
+                                       .15f + .7f * cut, 0.f); // yellow, like knob 2
                     }
                 }
             }
@@ -3247,10 +3256,10 @@ namespace chompi
             // on the tuned note). A turn while held cancels it, as before.
             for(int k = 0; k < 6; k++)
             {
-                const KnobHold& h = knob_hold_[k];
-                if(!h.held || h.turned || now_ - h.time < kKnobResetMs)
+                if(now_ >= reset_flash_until_[k])
                     continue;
-                const float w = ((now_ - h.time) / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
+                const uint32_t el = now_ + kResetFlashMs - reset_flash_until_[k];
+                const float w = (el / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
                 if(k == 4)
                 {
                     SetPthLedFloat(5, w, w, w);
@@ -3302,8 +3311,11 @@ namespace chompi
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
+        static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
         static const uint32_t kKnobResetMs = 1000;    // hold a knob ~1 s -> reset it (controls-9)
-        static const uint32_t kResetBlinkMs = 80;     // reset ready: the knob's light blinks white
+        static const uint32_t kResetBlinkMs = 80;     // reset: the knob's light blinks white...
+        static const uint32_t kResetFlashMs = 1000;   // ...for 1 s, every knob alike
+        uint32_t reset_flash_until_[6] = {0, 0, 0, 0, 0, 0};
         // Sample trim step per turn unit (ui.h sends 3 units per detent,
         // so ~1.2% of the recording per click — a 7 s recording moves
         // ~85 ms a click). Was .01 (3% a click, ~210 ms): too coarse to
@@ -3503,22 +3515,14 @@ namespace chompi
             knob_hold_[k].turned = false;
             knob_hold_[k].fired = false;
         }
-        // A knob push let go (controls-9, Dec 4, Steve): held ~1 s
-        // without a turn, the knob resets. It fires on the release, not
-        // at 1 s, so pressing, pausing and then turning (the knob's
-        // second setting: quantize, sample volume, FX setting, scrub)
-        // never resets it first. True for a tap: shorter, no turn.
+        // A knob push let go. The 1 s reset already fired while held
+        // (TickHolds, controls-18). True for a tap: shorter, no turn.
         bool KnobRelease(int k, uint32_t now)
         {
             KnobHold& h = knob_hold_[k];
             h.held = false;
-            if(h.turned || h.fired)
+            if(h.turned || h.fired || now - h.time >= kKnobResetMs)
                 return false;
-            if(now - h.time >= kKnobResetMs)
-            {
-                ResetKnob(k);
-                return false;
-            }
             return true;
         }
         KnobHold knob_hold_[6];

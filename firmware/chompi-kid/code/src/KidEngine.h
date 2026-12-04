@@ -140,9 +140,9 @@ static constexpr bool   kKidHeldKeysLoop  = true;
 static constexpr bool   kKidSmartSustain  = true;
 static constexpr bool   kKidSusUnpitched  = false; // no pitch: whole-sound loop
 static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
-static constexpr float  kKidSusLoopSec    = 1.f;   // pitched loop, up to 1 s
+static constexpr float  kKidSusLoopFrac   = .95f;  // pitched loop: most of the steady part
 static constexpr float  kKidSusXfadeSec   = .03f;  // pitched loop crossfade
-static constexpr float  kKidSusMinLoopSec = .15f;  // shorter: whole-sound loop instead
+static constexpr float  kKidSusMinLoopSec = .3f;   // shorter: whole-sound loop instead
 static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
@@ -1606,20 +1606,14 @@ public:
         if(key.f0 >= 40.f && key.f0 <= 4000.f)
         {
             const float P = sr_ / key.f0;
-            float want = kKidSusLoopSec * sr_;
-            // A fading sound (a pluck) loops only as far as it fades
-            // 1.5 dB, so the level doesn't swell back up at each pass; a
-            // steady sung note gets the whole second. Never under 0.1 s.
-            if(lnk < 0.f)
-            {
-                const float fade_cap = .1727f / -lnk; // ln(10^(1.5/20))
-                if(want > fade_cap)
-                    want = fade_cap;
-                if(want < .1f * sr_)
-                    want = .1f * sr_;
-            }
-            if(want > avail * .8f)
-                want = avail * .8f;
+            // Loop the longest steady stretch: from the end of the attack
+            // to where the sound has faded (Dec 4, Steve: "it seems to
+            // just repeat a very short slice"; "shouldn't it repeat a
+            // longer part of the audio to gather more detail?"). A
+            // fading sound no longer gets a short loop to stop it
+            // swelling at each pass: the voice evens out the recording's
+            // own fade inside the loop instead (see sus_lnk).
+            float want = avail * kKidSusLoopFrac;
             // Too short a steady part (a word that dies away fast, like
             // "key"): a short loop is a stutter, so the held key loops
             // the whole sound instead.
@@ -3387,6 +3381,31 @@ public:
         return daisysp::fclamp(p, 0.f, 1.f);
     }
 
+    // How long the newest voice playing a temp / slot target takes to play
+    // its trimmed window at its speed, in seconds (0 when none plays). The
+    // tape head shows only on sounds longer than 1 s (Dec 4, Steve).
+    float GetDisplayPlaySeconds(DisplayTarget target, int slot) const
+    {
+        if(target == DisplayTarget::LOOP)
+            return 0.f;
+        const KidVoice* best = nullptr;
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            const KidVoice& v = voices_[i];
+            if(!v.active || v.sine || v.env_target <= 0.f) continue;
+            const bool match =
+                (target == DisplayTarget::TEMP && v.is_temp)
+                || (target == DisplayTarget::SLOT && !v.is_temp && v.slot == slot);
+            if(!match) continue;
+            if(best == nullptr || v.seq > best->seq)
+                best = &v;
+        }
+        if(best == nullptr || best->end_frame <= best->start_frame)
+            return 0.f;
+        const float sp = fabsf(best->speed) > .01f ? fabsf(best->speed) : .01f;
+        return (best->end_frame - best->start_frame) / (sr_ * sp);
+    }
+
     // ---- the audio callback ---------------------------------------------------
     // Signal flow (per block):
     //   voices -> mix (dry) ; loop playback -> loopmix (dry, overdub writes
@@ -4026,11 +4045,30 @@ private:
             }
             float al, ar;
             ReadSrcFrame(voice.src, voice.pos, &al, &ar);
+            // The loop is long (most of the steady part), so a fading
+            // recording would swell back up at each pass. Once round, each
+            // frame is evened out to the level of the loop's end:
+            // exp(lnk * (le - p)) cancels the fade the recording has
+            // between p and le. sus_gain then fades the whole at the
+            // recording's own rate.
+            const bool even = voice.sus_lnk < 0.f;
+            if(even && voice.wrapped)
+            {
+                const float g = expf(voice.sus_lnk * (float)(voice.sus_le - voice.pos));
+                al *= g;
+                ar *= g;
+            }
             const double xs = (double)(voice.sus_le - voice.sus_xf);
             if(voice.pos > xs && voice.sus_xf > 0.f)
             {
                 float bl, br;
                 ReadSrcFrame(voice.src, voice.pos - L, &bl, &br);
+                if(even)
+                {
+                    const float g = expf(voice.sus_lnk * (float)(voice.sus_le - voice.pos + L));
+                    bl *= g;
+                    br *= g;
+                }
                 const float t = (float)((voice.pos - xs) / (double)voice.sus_xf);
                 al += (bl - al) * t;
                 ar += (br - ar) * t;
