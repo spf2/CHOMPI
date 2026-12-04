@@ -1970,6 +1970,12 @@ public:
     void StartLoopRecord()
     {
         loop_.Clear();
+        // A loop still being written to a key may be the first level's
+        // buffer: record the new loop into another one (every level is
+        // free once the old loop is gone), so the file isn't overwritten.
+        if(store_active_ && store_kind_ == StoreKind::LOOP
+           && loop_store_view_.mem == lvl_mem_[0])
+            std::swap(lvl_mem_[0], lvl_mem_[1]);
         ResetLoopLevels(); // a new loop: the old one and its layers are gone
         loop_decay_ = 0.f; loop_decay_gain_ = 1.f; // decay resets on a new loop
         loop_pos_ = 0.f;
@@ -2697,7 +2703,11 @@ public:
             // back to the previously selected slot.
             selected_slot_ = slot; // per-key too: it's now the picked sound
             picked_ = true;
-            store_src_ = &temp_;
+            // Write from the slot's own copy, not the temp: a new
+            // recording can start while this one is still being written
+            // (the temp is cleared, or swapped with the pre-roll), and
+            // the file then held the new sound after a power cycle.
+            store_src_ = &dst;
             store_src_offset_ = 0;
             store_total_frames_ = frames;
         }

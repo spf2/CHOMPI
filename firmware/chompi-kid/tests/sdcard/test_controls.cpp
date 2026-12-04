@@ -392,6 +392,13 @@ static void Layers(){
   // The big knob alone is unchanged: it sets the loop speed.
   { const float v = page->enc_values_[4]; Turn(4, 5);
     Check(page->enc_values_[4] != v && eng->GetLoopLayersOn() == 1, "the big knob alone still sets the speed"); }
+  // A new loop started while the first loop is still being written to a
+  // key mustn't record over the audio being written (Dec 4 review).
+  eng->RequestKeep(10); eng->PollBeginStore();
+  Check(eng->StorePending() && eng->loop_store_view_.mem == eng->GetLoopLevelMem(0), "keeping the first loop writes from its level");
+  eng->StepLoopLayers(-1); eng->StartLoopRecord();
+  Check(eng->loop_.mem != eng->loop_store_view_.mem, "a new loop during that write records somewhere else");
+  Wait(3000);
 }
 
 static void Knobs(){

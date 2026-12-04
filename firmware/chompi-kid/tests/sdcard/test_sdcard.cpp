@@ -78,6 +78,23 @@ int main(){
         "trim and speed survive a power cycle");
   printf("  transfers: %d writes, %d from the stack, %d unaligned\n", g_writes, g_stack_xfers, g_unaligned_xfers);
   Check(g_stack_xfers==0 && g_unaligned_xfers==0, "no SD transfer the Daisy's DMA can't do");
+  // A new recording while a kept sound is still being written (Dec 4
+  // review): the file must hold the sound that was kept, not the new one.
+  {
+    in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(1500); eng->StopTempRecord(); in_amp=0;
+    for(int i=0;i<5;i++){ MainLoopPass(); Run(2); }
+    eng->RequestKeep(7); MainLoopPass(); Run(2);
+    Check(eng->StorePending(), "a 1.5 s sound takes more than one pass to write");
+    eng->BeginPreroll(KidRecordSource::MIC); Run(50); eng->StartTempRecord(KidRecordSource::MIC); Run(100);
+    for(int i=0;i<400 && eng->StorePending();i++){ MainLoopPass(); Run(2); }
+    eng->StopTempRecord(); for(int i=0;i<5;i++){ MainLoopPass(); Run(2); }
+    const size_t n = 30000; // frames well past the first chunk
+    std::vector<int16_t> kept(slots.begin()+7*kKidSlotFrames*2, slots.begin()+7*kKidSlotFrames*2+n*2);
+    Boot();
+    bool same = eng->SlotHasRecording(7);
+    for(size_t i=0;i<n*2 && same;i++) same = slots[7*kKidSlotFrames*2+i]==kept[i];
+    Check(same, "after a power cycle the key has the sound that was kept, not the next recording");
+  }
   printf("  kid_log.txt at the end:\n%s", ReadText("kid_log.txt").c_str());
   printf(fails? "%d FAILED\n" : "all passed\n", fails);
   return fails?1:0;
