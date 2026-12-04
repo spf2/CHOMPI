@@ -429,8 +429,9 @@ namespace chompi
                 else if(released)
                 {
                     play_held_ = false;
-                    // A tap plays / pauses; a hold does nothing.
-                    if(now - play_press_time_ < kTapMaxMs)
+                    // A tap plays / pauses; a hold does nothing. A loop
+                    // peeled to silence is no loop (controls-21).
+                    if(now - play_press_time_ < kTapMaxMs && !engine_->IsLoopSilent())
                         engine_->ToggleLoopPlay();
                 }
                 return true;
@@ -445,6 +446,7 @@ namespace chompi
                     loop_press_time_ = now;
                     loop_turned_ = false;
                     loop_peeled_ = false;
+                    peel_acc_ = 0;
                     // CHOMPI, then yellow: pick the loop for the knobs.
                     loop_pick_press_ = now < select_armed_until_;
                     if(loop_pick_press_)
@@ -617,7 +619,7 @@ namespace chompi
             // hold yellow + knob 4 (one flip a hold).
             {
                 const bool steps = (encoderID == 4 && (loop_held_
-                                    || (knob_hold_[4].held && engine_->IsLoopPlaying())))
+                                    || (knob_hold_[4].held && LoopHeard())))
                                    || (encoderID == 3 && loop_held_);
                 const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
                 if(!steps)
@@ -765,12 +767,27 @@ namespace chompi
                 // Steve): peel loop layers. Left turns off the newest
                 // layer still on, one per detent, down to the first loop
                 // and then silence; right turns them back on in order.
-                engine_->StepLoopLayers((int)turns);
+                // controls-21 (Steve: "knob spin is too sensitive"):
+                // kPeelClicks detents per layer. Turning back the other
+                // way starts the count over, so a wobble never peels.
+                if((turns > 0) != (peel_acc_ > 0))
+                    peel_acc_ = 0;
+                peel_acc_ += turns;
+                while(peel_acc_ >= kPeelClicks)
+                {
+                    engine_->StepLoopLayers(1);
+                    peel_acc_ -= kPeelClicks;
+                }
+                while(peel_acc_ <= -kPeelClicks)
+                {
+                    engine_->StepLoopLayers(-1);
+                    peel_acc_ += kPeelClicks;
+                }
                 loop_peeled_ = true;
                 loop_pick_press_ = false; // the turn, not a pick
                 return true;
             }
-            if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused())
+            if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
             {
                 // Hold-and-rotate while the loop is paused: loop decay,
                 // continuous 0..100% (~1% per detent). Each cycle the
@@ -785,7 +802,7 @@ namespace chompi
                 decay_show_until_ = daisy::System::GetNow() + kDecayShowMs;
                 return true;
             }
-            if(encoderID == 4 && engine_->IsLoopPaused())
+            if(encoderID == 4 && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
             {
                 // Scrub while paused (like TAPE): the playhead follows the
                 // knob turns; the stored speed is untouched, so resuming
@@ -793,7 +810,7 @@ namespace chompi
                 engine_->ScrubLoop((float)turns);
                 return true;
             }
-            if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPlaying())
+            if(encoderID == 4 && knob_hold_[4].held && LoopHeard())
             {
                 // Hold-and-rotate while the loop is playing: quantized
                 // loop speed steps (5ths / octaves), like TAPE
@@ -1323,13 +1340,21 @@ namespace chompi
             }
         }
 
+        // A loop peeled to silence (every layer off) acts as no loop at
+        // all (controls-21, Steve Dec 4: "when it goes to zero ... we're
+        // not in loop state anymore"). Its layers are still kept, so
+        // hold yellow + turn right brings them back, until the next
+        // recording replaces them.
+        bool LoopHeard() const { return engine_->IsLoopPlaying() && !engine_->IsLoopSilent(); }
+        bool LoopKept() const { return !engine_->IsLoopEmpty() && !engine_->IsLoopSilent(); }
+
         // Record source is automatic, the same for a hold and for
         // hands-free: a playing loop -> resample (master output); else
         // line-in if a cable is plugged in (jack detect); else the mic.
         // No mode, no selector.
         KidRecordSource PickRecordSource()
         {
-            if(engine_->IsLoopPlaying())
+            if(LoopHeard()) // a loop peeled to silence isn't there (controls-21)
                 return KidRecordSource::RESAMPLE;
             if(hw_->jack_detect.Read())
                 return KidRecordSource::LINE_IN;
@@ -2558,10 +2583,13 @@ namespace chompi
                     head_w = head_frac;
                 if(head_w > 0.f)
                 {
-                    // Green for a sound and the loop alike (controls-20,
-                    // Steve Dec 4: "green tape head for sample").
+                    // Blue on a sound, green on the loop (controls-21,
+                    // Steve Dec 4: "samples blue, loops green").
                     const float hb = head_w * timing_brightness_;
-                    SetSmtLedFloat(led_map[sw], kLoopR * hb, kLoopG * hb, kLoopB * hb);
+                    if(timing_target_ == KidEngine::DisplayTarget::LOOP)
+                        SetSmtLedFloat(led_map[sw], kLoopR * hb, kLoopG * hb, kLoopB * hb);
+                    else
+                        SetSmtLedFloat(led_map[sw], kSampleR * hb, kSampleG * hb, kSampleB * hb);
                     continue;
                 }
                 // Window edges: the keys holding the start and end points
@@ -2952,7 +2980,7 @@ namespace chompi
             if(storing)
             {
                 if(store_blink_on)
-                    SetSmtLedFloat(led_map[store_blink_key_], 0.f, .4f, 1.f);
+                    SetSmtLedFloat(led_map[store_blink_key_], kSampleR, kSampleG, kSampleB);
                 else
                     SetSmtLedFloat(led_map[store_blink_key_], 0.f, 0.f, 0.f);
             }
@@ -2962,7 +2990,7 @@ namespace chompi
                     store_solid_until_ = now_ + kKeepSolidMs;
                 const int ks = (int)key_map[store_blink_key_] - 48;
                 if(now_ < store_solid_until_ && engine_->SlotHasRecording(ks))
-                    SetSmtLedFloat(led_map[store_blink_key_], 0.f, .4f, 1.f);
+                    SetSmtLedFloat(led_map[store_blink_key_], kSampleR, kSampleG, kSampleB);
                 else if(now_ >= store_solid_until_)
                 {
                     store_blink_key_ = -1;
@@ -3042,7 +3070,7 @@ namespace chompi
             else if(hold_blink == 1)
             {
                 if(hold_blink_on)
-                    SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
+                    SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             }
             else if(hold_blink == 2)
             {
@@ -3052,15 +3080,15 @@ namespace chompi
             else if(storing)
             {
                 if(store_blink_on)
-                    SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
+                    SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             }
             else if(armed)
             {
                 if(blink)
-                    SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
+                    SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             }
             else if(engine_->TempWaiting())
-                SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
+                SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             else if(loop_picked_)
             {
                 // Green: the knobs edit the loop (controls-20). It used
@@ -3070,9 +3098,10 @@ namespace chompi
             }
 
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
-            if(engine_->IsLoopPlaying())
+            // A loop peeled to silence shows as no loop (controls-21).
+            if(LoopHeard())
                 SetPthLedFloat(kPthPlay, kLoopR, kLoopG, kLoopB);
-            else if(!engine_->IsLoopEmpty())
+            else if(LoopKept())
                 SetPthLedFloat(kPthPlay, .2f * kLoopR, .2f * kLoopG, .2f * kLoopB);
 
             // ---- loop LED (PTH 8) ----
@@ -3113,7 +3142,7 @@ namespace chompi
                 else
                     SetPthLedFloat(kPthLoop, .2f * kLoopR, .2f * kLoopG, .2f * kLoopB); // post: dim green
             }
-            else if(!engine_->IsLoopEmpty())
+            else if(LoopKept())
             {
                 // Loop exists: dim red — or dim amber if this loop is
                 // pre-mode (its FX is baked in and it bypasses the
@@ -3265,7 +3294,7 @@ namespace chompi
                 SetPthLedFloat(5, .15f + .85f * d, .15f + .7f * d, 0.f);
                 SetPthLedFloat(6, .15f + .85f * d, .15f + .7f * d, 0.f);
             }
-            else if(engine_->IsLoopPlaying())
+            else if(LoopHeard())
             {
                 const bool left = ((now_ / 250) % 2) == 0;
                 SetPthLedFloat(5, left ? r : 0.f, left ? g : 0.f, left ? b : 0.f);
@@ -3373,12 +3402,13 @@ namespace chompi
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
+        static const int kPeelClicks = 3;             // big knob detents per loop layer (controls-21)
         static const uint32_t kKnobResetMs = 2000;    // hold a knob 2 s -> reset it (controls-19, Steve: "let's say 2s")
         // One colour for loops and one for sounds, everywhere (controls-19,
         // Dec 4, Steve: "we should use green for loops and blue for samples
         // consistently").
         static constexpr float kLoopR = 0.f, kLoopG = 1.f, kLoopB = .3f;       // green
-        static constexpr float kSampleR = 0.f, kSampleG = .4f, kSampleB = 1.f; // blue
+        static constexpr float kSampleR = 0.f, kSampleG = .1f, kSampleB = 1.f; // blue (controls-21: was .4 green, read teal on the device)
         // A full key that isn't the active sound: dim white, so the active
         // one (blue) stands out by colour (controls-20, Steve Dec 4: dim
         // and bright blue "look the same. yeah white for inactive
@@ -3559,6 +3589,7 @@ namespace chompi
         // for that hold (turning = adjusting, not holding), like a knob's
         // `turned` flag suppresses its reset.
         bool loop_turned_ = false;
+        int peel_acc_ = 0;            // detents toward the next layer step (controls-21)
         bool loop_peeled_ = false; // hold yellow + turn the big knob: layers
         bool loop_pick_press_ = false;  // this yellow press picks the loop
         bool loop_picked_ = false;      // the knobs edit the loop

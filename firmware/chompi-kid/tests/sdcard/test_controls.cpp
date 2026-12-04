@@ -57,6 +57,7 @@ static void Release(uint16_t id){ page->OnButton(id, 0, false); }
 static void Tap(uint16_t id){ Press(id); Wait(60); Release(id); Wait(60); }
 static void Hold(uint16_t id, int ms){ Press(id); Wait(ms); Release(id); Wait(60); }
 static void Spin(int knob, int steps, int ms){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(ms); } }
+#define PEEL (KidPage::kPeelClicks)
 static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(30); } }
 // Option B: CHOMPI, then hold a key 1 s keeps the waiting sound there.
 static void KeepOn(int slot){ Tap(CHOMPI); Hold(Key(slot), 1200); }
@@ -317,6 +318,89 @@ static float Sung(uint64_t n){ const float t=(float)n/48000.f; static float ph=0
   nrng=nrng*1664525u+1013904223u; const float nz=(float)(nrng>>8)/8388608.f-1.f;
   const float att = t<.08f ? 1.f+3.f*(1.f-t/.08f) : 1.f;
   return .08f*att*(sinf(ph)+.5f*sinf(2*ph)+.25f*sinf(3*ph)) + (t<.08f ? .2f*nz*(1.f-t/.08f) : 0.f); }
+
+// Realistic held-note signals (controls-21, Steve: "sustain still broken
+// for notes with audio on them ... detect the attack and long tail, trim
+// off attack, and blend the long tail").
+static uint32_t rrng=11; static float rnd(){ rrng=rrng*1664525u+1013904223u; return (float)(rrng>>8)/8388608.f-1.f; }
+// A real sung "ahh": room noise, a consonant-ish breathy onset, a swell to
+// its loudest part well after the start, slow wobble in level, vibrato
+// that drifts, then the singer stops and the room is quiet again.
+static float SungReal(uint64_t n){ const float t=(float)n/48000.f; static double ph=0; static float lp=0;
+  const float t0=1.1f, t1=3.0f; float a=0;
+  if(t>t0 && t<t1+.2f){ const float u=t-t0;
+    a = u<.04f ? u/.04f : 1.f;                       // onset
+    a *= .55f + .45f*fminf(u/.6f,1.f);               // swell to full at .6 s
+    a *= 1.f + .15f*sinf(2*(float)M_PI*.7f*u) + .07f*sinf(2*(float)M_PI*2.3f*u+1.f); // wobble
+    if(t>t1) a *= 1.f-(t-t1)/.2f; }                  // singer stops
+  const float f = 262.f*(1.f+.012f*sinf(2*(float)M_PI*5.2f*t)+.004f*sinf(2*(float)M_PI*.4f*t));
+  ph += 2*M_PI*f/48000.0; if(ph>2*M_PI) ph-=2*M_PI;
+  lp += .2f*(rnd()-lp);
+  const float tone = sinf((float)ph)+.6f*sinf(2*(float)ph+.3f)+.35f*sinf(3*(float)ph+.9f)+.2f*sinf(4*(float)ph)+.1f*sinf(5*(float)ph);
+  const float breath = (t>t0 && t<t0+.12f) ? .5f*(1.f-(t-t0)/.12f)*rnd() : 0.f;
+  return .07f*a*tone + .1f*a*breath*0 + breath*.15f + .003f*lp; }
+// A piano-ish note: a hard strike, then partials dying away at their own
+// rates; it keeps ringing (quieter and quieter) to the end of the take.
+static float PianoReal(uint64_t n){ const float t=(float)n/48000.f; static double ph=0;
+  const float t0=1.1f; if(t<t0) return .003f*rnd(); const float u=t-t0;
+  ph += 2*M_PI*196.0/48000.0; if(ph>2*M_PI) ph-=2*M_PI; const float p=(float)ph;
+  const float strike = u<.01f ? .6f*rnd()*(1.f-u/.01f) : 0.f;
+  return .35f*(expf(-u/1.4f)*sinf(p)+.5f*expf(-u/.7f)*sinf(2*p+.4f)+.3f*expf(-u/.4f)*sinf(3*p+1.f)+.15f*expf(-u/.25f)*sinf(5*p))*fminf(u/.002f,1.f)
+         + strike + .003f*rnd(); }
+// A held probe: what the sustain loop came out as, and how the held key plays.
+struct HeldResult { bool ok, pitched, alive, sus; int wraps, into_attack; float loop_ms, ls_ms, win_ms, att_ms, seam_jump; };
+static HeldResult ProbeHeld(int slot, float att_end_s){
+  HeldResult r{}; for(int i=0;i<60;i++) Wait(20);
+  const KidSustain& su=eng->GetSustain(slot);
+  r.ok=su.ok; r.pitched=su.pitched; r.loop_ms=(su.le-su.ls)/48.f; r.ls_ms=(su.ls-su.s)/48.f; r.win_ms=(su.e-su.s)/48.f;
+  Press(Key(slot)); Wait(5);
+  int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==slot){ vi=(int)i; break; }
+  double last=-1; r.alive=true; std::vector<float> out; cap=&out; std::vector<int> wrap_ms;
+  for(int ms=0; ms<8000; ms++){ Wait(1);
+    if(vi<0){ r.alive=false; break; } auto& v=eng->voices_[vi];
+    if(!v.active || v.slot!=slot || v.env_target<=0.f){ r.alive=false; break; }
+    if(v.sus) r.sus=true;
+    if(last>=0 && v.pos<last-1.0){ r.wraps++; wrap_ms.push_back(ms); if(v.pos < su.s + att_end_s*48000.f) r.into_attack++; }
+    last=v.pos; }
+  cap=nullptr;
+  // Level in 10 ms windows; at each wrap (and the blend just before it),
+  // the biggest step from one window to the next, against the biggest
+  // step anywhere else in the held part.
+  std::vector<float> lv; for(size_t i=0;i+480<=out.size();i+=480){ double a=0; for(size_t j=0;j<480;j++) a+=out[i+j]*out[i+j]; lv.push_back(sqrtf((float)(a/480))+1e-6f); }
+  float seam=0, other=0;
+  for(size_t k=30;k+1<lv.size();k++){ const float st=fabsf(20*log10f(lv[k+1]/lv[k])); bool near=false;
+    for(int w: wrap_ms) if((int)k*10 >= w-110 && (int)k*10 <= w+20) near=true;
+    if(near) seam=fmaxf(seam,st); else other=fmaxf(other,st); }
+  r.seam_jump=seam; r.att_ms=other;
+  Release(Key(slot)); Wait(500);
+  return r; }
+static void IdleTap(){
+  printf("--- the first tap after a while idle sounds like any other ---\n");
+  PowerOn(false); Record(1300); KeepOn(3); Wait(3000);
+  Tap(CHOMPI); Tap(Key(3)); Wait(6000);
+  auto tapE=[](){ std::vector<float> o; cap=&o; Press(Key(5)); Wait(80); Release(Key(5)); Wait(400); cap=nullptr; double a=0; for(float v:o) a+=v*v; return (float)sqrt(a/o.size()); };
+  const float a=tapE(); Wait(1000); tapE();
+  std::vector<float> idle; cap=&idle; Wait(60000); cap=nullptr;
+  int zeros=0; float mx=0; for(size_t i=idle.size()/2;i<idle.size();i++){ if(idle[i]==0.f) zeros++; mx=fmaxf(mx,fabsf(idle[i])); }
+  const float c=tapE();
+  printf("  tap %.4f, first tap after 60 s idle %.4f; idle floor max %.1e, exact zeros %d\n", a, c, mx, zeros);
+  Check(fabsf(c-a) < .002f, "the first tap after a minute idle is as loud as any other");
+  Check(zeros < 50 && mx < 3e-5f, "idle output is never exact digital silence, and the floor is far below hearing");
+}
+static void SustainReal(){
+  printf("--- held notes from real-style recordings: skip the attack, blend a long tail ---\n");
+  struct { const char* name; float (*g)(uint64_t); int ms; } cases[] = { {"sung (swells, wobbles, stops)", SungReal, 3600}, {"piano-like (rings out)", PianoReal, 4500} };
+  for(int ci=0; ci<2; ci++){ auto& c=cases[ci]; PowerOn(false); RecordWith(c.g, c.ms); KeepOn(4); Wait(3000);
+    const auto& m=eng->slot_meta_[4];
+    HeldResult r=ProbeHeld(4, .15f);
+    printf("  %s: pitch %.1f Hz, window %.0f ms, loop %.0f ms from %.0f ms; held: wraps %d, into attack %d, level step at seams %.1f dB (elsewhere %.1f dB)\n",
+      c.name, m.pitch_freq, r.win_ms, r.loop_ms, r.ls_ms, r.wraps, r.into_attack, r.seam_jump, r.att_ms);
+    Check(m.has_pitch && r.ok && r.pitched && r.sus, ci==0? "a real sung note gets the tail loop (it used to fall back to repeating the whole sound)" : "a piano-like note gets the tail loop");
+    Check(r.ls_ms >= 140.f && r.into_attack == 0, "the loop starts after the attack and never plays it again");
+    Check(r.loop_ms >= .45f*(r.win_ms - r.ls_ms), "the loop is a long stretch of the tail, not a slice");
+    Check(r.wraps >= 1 && r.seam_jump <= r.att_ms + 1.f, "the join is blended: no level jump bigger than the sound's own wobble");
+    if(ci==0) Check(r.alive, "a held sung note keeps going"); }
+}
 static void HeldKey(){
   printf("--- holding a piano key: a sung note sustains, a sound with no pitch loops whole ---\n");
   PowerOn(false);
@@ -374,26 +458,30 @@ static void Layers(){
   Press(LOOP); Wait(400);
   { int green=0, other=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[1] > .5f && c[0] == 0.f) green++; else if(c[0]+c[1]+c[2] > 0.f) other++; }
     Check(green == 4 && other == 0, "holding yellow shows one green key per playing layer: 4"); }
+  Turn(4, -(PEEL-1)); Wait(40);
+  Check(eng->GetLoopLayersOn() == 4, "a click or two left doesn't peel yet (controls-21: less sensitive)");
+  Turn(4, 1); Turn(4, -(PEEL-1)); Wait(40);
+  Check(eng->GetLoopLayersOn() == 4, "turning back starts the count over, so a wobble never peels");
   Turn(4, -1); Wait(40);
-  Check(eng->GetLoopLayersOn() == 3 && eng->GetLoopLayerCount() == 4, "one detent left turns off the newest layer");
+  Check(eng->GetLoopLayersOn() == 3 && eng->GetLoopLayerCount() == 4, "a few clicks left turn off the newest layer");
   { int green=0, other=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[1] > .5f && c[0] == 0.f) green++; else if(c[0]+c[1]+c[2] > 0.f) other++; }
     Check(green == 3 && other == 0, "a layer turned off: 3 green keys, the 4th goes dark"); }
-  Turn(4, -2); Wait(40);
+  Turn(4, -2*PEEL); Wait(40);
   Check(eng->GetLoopLayersOn() == 1, "turning on peels down to the first loop");
-  Turn(4, -1); Wait(40);
-  Check(eng->GetLoopLayersOn() == 0 && eng->IsLoopSilent(), "one more turns the first loop off too");
-  Turn(4, -3); Wait(40);
+  Turn(4, -PEEL); Wait(40);
+  Check(eng->GetLoopLayersOn() == 0 && eng->IsLoopSilent(), "one more step turns the first loop off too");
+  Turn(4, -3*PEEL); Wait(40);
   Check(eng->GetLoopLayersOn() == 0, "and it stops at empty");
   Release(LOOP); Wait(60);
   Check(eng->GetLoopState() == KidLoopState::PLAYING, "letting go after a turn doesn't start a layer");
   Check(!LoopHeard(), "with every level off the loop is silent");
-  Press(LOOP); Turn(4, 2); Release(LOOP); Wait(60);
+  Press(LOOP); Turn(4, 2*PEEL); Release(LOOP); Wait(60);
   Check(eng->GetLoopLayersOn() == 2 && eng->GetLoopLayerCount() == 4, "right turns bring them back in order");
   Check(LoopHeard(), "and the loop is heard again");
   // A turn while layering finishes that layer first.
   Tap(LOOP); Wait(300);
   Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->GetLoopLayerCount() == 3, "a new layer drops the ones turned off, for good");
-  Press(LOOP); Turn(4, -1); Release(LOOP); Wait(60);
+  Press(LOOP); Turn(4, -PEEL); Release(LOOP); Wait(60);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayersOn() == 2, "turning while layering ends the layer, then peels it");
   // Holding yellow alone does nothing.
   { const int n = eng->GetLoopLayerCount(), on = eng->GetLoopLayersOn();
@@ -412,15 +500,15 @@ static void Layers(){
     Check(eng->IsLoopPaused() && fabsf(eng->GetLoopPosition() - p) < 1e-4f, "holding blue does nothing (no rewind)"); }
   Tap(PLAY); Wait(800);
   // Keeping the loop saves what's heard.
-  Press(LOOP); Turn(4, -1); Release(LOOP); Wait(60);
+  Press(LOOP); Turn(4, -PEEL); Release(LOOP); Wait(60);
   Check(eng->GetLoopLayersOn() == 1, "peeled to the first loop");
   Tap(CHOMPI); Tap(LOOP); Wait(500); KeepOn(5); Wait(3000);
   Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && eng->store_src_ == &eng->loop_store_view_
         && eng->loop_store_view_.mem == eng->GetLoopLevelMem(0), "keeping the loop saves what's heard (the first loop only)");
-  Press(LOOP); Turn(4, -1); Release(LOOP); Wait(60);
+  Press(LOOP); Turn(4, -PEEL); Release(LOOP); Wait(60);
   Tap(CHOMPI); Tap(LOOP); Wait(500); KeepOn(6); Wait(3000);
   Check(!eng->SlotHasRecording(6), "with every level off there's nothing to keep");
-  Press(LOOP); Turn(4, 1); Release(LOOP); Wait(60);
+  Press(LOOP); Turn(4, PEEL); Release(LOOP); Wait(60);
   // Nine levels at most: the oldest layer merges into the first loop.
   while(eng->GetLoopLayerCount() < 9){ Tap(LOOP); Wait(500); Tap(LOOP); Wait(100); }
   Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopLayersOn() == 9, "the first loop + 8 layers");
@@ -428,7 +516,7 @@ static void Layers(){
   Tap(LOOP); Wait(500); Tap(LOOP); Wait(100);
   Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopLevelMem(0) == second, "a 9th layer merges the oldest into the first loop");
   // At empty, yellow starts a new loop and the old one is gone.
-  Press(LOOP); Turn(4, -9); Release(LOOP); Wait(60);
+  Press(LOOP); Turn(4, -9*PEEL); Release(LOOP); Wait(60);
   Check(eng->IsLoopSilent(), "peeled to empty");
   Tap(LOOP); Wait(100);
   Check(eng->IsLoopArmed() && eng->GetLoopLayerCount() == 0, "yellow at empty arms a new loop; the old one is gone");
@@ -871,15 +959,15 @@ static void SpeedKnobs(){
   Spin(2, -10, 8); const float fast_t = e1 - page->enc_values_[2];
   printf("  end trim: 10 slow clicks %.3f, 10 fast clicks %.3f\n", slow_t, fast_t);
   Check(fast_t > slow_t * 2.f, "the end trim speeds up when spun");
-  // peeling layers stays one a click, however fast
+  // peeling layers stays one step per PEEL clicks, however fast
   PowerOn(false);
   Turn(2, -100); // the synth short
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
   Press(LOOP); Wait(400);
-  Spin(4, -3, 8); Wait(40);
-  printf("  layers on after 3 fast clicks: %d of %d\n", eng->GetLoopLayersOn(), eng->GetLoopLayerCount());
-  Check(eng->GetLoopLayersOn() == 1 && eng->GetLoopLayerCount() == 4, "peeling layers stays one a click, even spun fast");
+  Spin(4, -3*PEEL, 8); Wait(40);
+  printf("  layers on after %d fast clicks: %d of %d\n", 3*PEEL, eng->GetLoopLayersOn(), eng->GetLoopLayerCount());
+  Check(eng->GetLoopLayersOn() == 1 && eng->GetLoopLayerCount() == 4, "peeling layers stays one step per few clicks, even spun fast");
   Release(LOOP); Wait(60);
 }
 
@@ -903,11 +991,11 @@ static void PressLights(){
 static void TrimLights(){
   printf("--- trim brackets and the tape head ---\n");
   PowerOn(false);
-  // Brackets yellow, tape head green (controls-20, Steve: "green tape
-  // head for sample, keep yellow/amber limits").
+  // Brackets yellow, tape head blue on a sound (controls-21, Steve:
+  // "samples blue, loops green"; it read green/teal before).
   auto scan=[](int* yel, int* green, float* y0, float* y1){ *yel=0; *green=0; for(int i=0;i<15;i++){ const float* c=led_smt[KidPage::led_map[page->white_swid_[i]]];
       if(c[0]>.5f && c[2]<.05f && c[1]>.1f){ if(*yel==0){ y0[0]=c[0]; y0[1]=c[1]; } else { y1[0]=c[0]; y1[1]=c[1]; } (*yel)++; }
-      if(c[1]>.05f && c[0]<.01f && c[1]>c[2]) (*green)++; } };
+      if(c[2]>.05f && c[0]<.01f && c[2]>5*c[1]) (*green)++; } }; // controls-21: a clean blue head on a sound
   // A long sound (3 s): turn knob 2 a click, play a key.
   Record(3000); Turn(1, 1); Wait(50);
   int yel, blue; float y0[2]={0,0}, y1[2]={0,0}; scan(&yel,&blue,y0,y1);
@@ -915,7 +1003,7 @@ static void TrimLights(){
   Check(yel==2 && fabsf(y0[1]/y0[0]-y1[1]/y1[0])<.02f, "the start and end brackets are the same colour, yellow");
   Check(fabsf(led_pth[2][1]/led_pth[2][0] - led_pth[3][1]/led_pth[3][0]) < .05f || led_pth[3][0]<.2f, "knob 2's and knob 3's rings match too");
   Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>0) seen++; } Release(Key(7)); Wait(2000);
-  Check(seen>100, "a long sound shows the tape head, green");
+  Check(seen>100, "a long sound shows the tape head, clean blue");
   // A short sound (0.6 s): no tape head.
   ClearWaiting(); Wait(500); Record(600); Turn(1, 1); Wait(50);
   Press(Key(7)); seen=0; for(int i=0;i<700;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>0) seen++; } Release(Key(7)); Wait(500);
@@ -1105,7 +1193,7 @@ static void SilentLoop(){
   Tap(CHOMPI); Tap(LOOP); Wait(300);
   int slot=-1;
   Check(page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::LOOP, "the loop picked: the trim knobs edit it");
-  Press(LOOP); Wait(100); Turn(4,-3); Wait(100);
+  Press(LOOP); Wait(100); Turn(4,-3*PEEL); Wait(100);
   Check(eng->IsLoopSilent(), "peeled down to silence");
   Release(LOOP); Wait(300);
   Check(!page->loop_picked_ && page->GetTrimTarget(&slot)!=KidPage::TrimTarget::LOOP, "the pick drops with nothing of the loop heard");
@@ -1125,7 +1213,30 @@ static void SilentLoop(){
   Release(Key(7)); Wait(300);
   Check(eng->GetSlotTrimStart(3) > s0 && vs > 0.f, "trim then moves the sound the keys play");
   // Turning a layer back on brings the loop back, to be picked again.
-  Press(LOOP); Wait(100); Turn(4,1); Wait(100); Release(LOOP); Wait(300);
+  // controls-21: at zero it's no loop at all.
+  {
+    const float* pl = led_pth[KidPage::kPthPlay];
+    const float* lp = led_pth[KidPage::kPthLoop];
+    const float* c = led_pth[KidPage::kPthChompi];
+    Wait(100);
+    Check(pl[0]+pl[1]+pl[2] == 0.f && lp[0]+lp[1]+lp[2] == 0.f, "the play and loop lights go dark");
+    Check(c[1] < .05f || c[2] > c[1], "CHOMPI isn't green");
+    const float* r5 = led_pth[5]; const float* r6 = led_pth[6];
+    const float a5 = r5[0]+r5[1]+r5[2], a6 = r6[0]+r6[1]+r6[2];
+    Wait(260);
+    Check(fabsf((r5[0]+r5[1]+r5[2]) - a5) < .01f && fabsf((r6[0]+r6[1]+r6[2]) - a6) < .01f, "the big knob's ring stops going round");
+    const KidLoopState st = eng->GetLoopState();
+    Tap(PLAY); Wait(100);
+    Check(eng->GetLoopState() == st, "blue does nothing");
+    Check(page->PickRecordSource() != KidRecordSource::RESAMPLE, "a new recording takes the mic, not the silent loop");
+    const float sp = page->enc_values_[4]; const float lsp = eng->GetLoopPosition();
+    Press(KNOB5_SW); Wait(50); Turn(4, 2); Wait(50); Release(KNOB5_SW); Wait(100);
+    (void)lsp;
+    Check(page->enc_values_[4] != sp, "the big knob just sets the speed, no loop gestures");
+  }
+  // Restore still works until a new recording: hold yellow, turn right.
+  Press(LOOP); Wait(100); Turn(4,PEEL); Wait(100); Release(LOOP); Wait(300);
+  Check(eng->GetLoopLayersOn() == 1 && LoopHeard() && led_pth[KidPage::kPthPlay][1] > .5f, "a layer turned back on: the loop is back, lights and all");
   Tap(CHOMPI); Tap(LOOP); Wait(300);
   Check(!eng->IsLoopSilent() && page->loop_picked_, "a layer back on can be picked again");
 }
@@ -1168,8 +1279,29 @@ static void LoopOrSound(){
   Check(!page->loop_picked_ && c[2] > .5f && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a new recording: back to blue, the knobs edit it");
 }
 
+static void HoldFull(){
+  printf("--- holding CHOMPI past 7 s keeps the 7 s, like letting go ---\n");
+  for(int sc=0; sc<2; sc++){
+    PowerOn(false);
+    if(sc==1){ Record(1300); KeepOn(3); Wait(2500); Tap(LOOP); Tap(Key(3)); Wait(1500); Tap(LOOP); Wait(2000);
+               Press(LOOP); Turn(4, -3*PEEL); Release(LOOP); Wait(300); } // a loop peeled to silence
+    Record(1500); const KidSlotMeta let_go = eng->GetTempMeta();
+    in_amp=.3f; Press(CHOMPI); Wait(9000);
+    const float* c = led_pth[KidPage::kPthChompi];
+    Check(!eng->IsRecording() && eng->TempWaiting() && eng->GetTempSeconds() > 6.9f, sc? "with a silent loop too: 7 s kept, still held" : "7 s kept while CHOMPI is still held");
+    Check(c[2] > .5f && c[0] < .05f, "CHOMPI turns blue, as when letting go");
+    Release(CHOMPI); in_amp=0; Wait(500);
+    double e=0; const size_t n=eng->temp_.Length(); for(size_t i=0;i<n;i++){ const float v=eng->temp_.mem[2*i]/32768.f; e+=v*v; }
+    Check(eng->TempWaiting() && !eng->IsRecording() && !eng->IsHandsFreeArmed() && page->select_armed_until_ <= daisy::System::GetNow()
+          && sqrt(e/n) > .1f, "letting go after that changes nothing: the sound is there, no tap, no new take");
+    Check(eng->GetTempMeta().sound_end > .9f && let_go.sound_end > .9f && eng->TempPitchReady(), "trimmed and tuned like a take that was let go");
+    KeepOn(5); Wait(4000);
+    Check(eng->SlotHasRecording(5), "and it keeps on a key");
+  }
+}
+
 int main(){
-  if(getenv("ONLY")){ LoopOrSound(); ActiveKeyBlue(); SilentLoop(); Discard(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ SustainReal(); IdleTap(); HoldFull(); LoopOrSound(); ActiveKeyBlue(); SilentLoop(); Discard(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1181,6 +1313,7 @@ int main(){
   WaitingSound();
   Discard();
   SilentLoop();
+  HoldFull();
   ActiveKeyBlue();
   LoopOrSound();
   KeepLights();
@@ -1189,6 +1322,8 @@ int main(){
   Synth();
   Bleed();
   HeldKey();
+  SustainReal();
+  IdleTap();
   LateStart();
   Loops();
   Layers();

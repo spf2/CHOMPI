@@ -94,6 +94,7 @@
 #include "Warble.h"
 #include "KidYin.h"
 #include <atomic>
+#include <algorithm>
 
 namespace chompi
 {
@@ -140,8 +141,7 @@ static constexpr bool   kKidHeldKeysLoop  = true;
 static constexpr bool   kKidSmartSustain  = true;
 static constexpr bool   kKidSusUnpitched  = false; // no pitch: whole-sound loop
 static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
-static constexpr float  kKidSusLoopFrac   = .95f;  // pitched loop: most of the steady part
-static constexpr float  kKidSusXfadeSec   = .03f;  // pitched loop crossfade
+static constexpr float  kKidSusXfadeSec   = .08f;  // pitched loop crossfade (controls-21: was 30 ms)
 static constexpr float  kKidSusMinLoopSec = .3f;   // shorter: whole-sound loop instead
 static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
@@ -161,6 +161,7 @@ static constexpr size_t kKidWaveSlices    = 15; // timing-display slices (white 
 static constexpr float kKidMasterGainCap = 0.7f;
 static constexpr float kKidHpGain        = 0.2f; // headphone out gain
 static constexpr float kKidLineGain      = 0.3f; // master/line out gain
+static constexpr float kKidAwakeFloor    = 4e-5f; // never exact silence (+-2e-5, about -94 dBFS)
 static constexpr float kKidMicGain       = 3.0f; // mic preamp gain for recording
 static constexpr float kKidMicMonitor    = 0.25f; // mic level in headphones while recording
 static constexpr float kKidLineGainRec   = 1.0f; // line-in record gain
@@ -316,7 +317,7 @@ struct KidVoice
     bool held = false;    // one-shot whose key is still down: loops (Dec 3)
     bool wrapped = false; // a held one-shot has looped at least once
     bool sus = false;     // held: loop the tail slice below (smart sustain)
-    float sus_ls = 0.f, sus_le = 0.f, sus_xf = 0.f, sus_lnk = 0.f;
+    float sus_ls = 0.f, sus_le = 0.f, sus_xf = 0.f, sus_lnk = 0.f, sus_lev = 0.f;
     float sus_gain = 1.f; // the held tail's slow fade
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
     bool looping = false; // loop-sourced slot: loops; re-press stops it
@@ -357,6 +358,7 @@ struct KidSustain
     float    ls = 0.f, le = 0.f; // loop start / end, source frames
     float    xf = 0.f;           // crossfade before le, source frames
     float    lnk = 0.f;          // ln(gain) per source frame while held (<= 0)
+    float    lev = 0.f;          // ln(level) slope across the loop: evens it out (any sign)
 };
 
 struct KidKeyRequest
@@ -1544,102 +1546,159 @@ public:
         const int32_t nb = (e - s) / B;
         if(nb < 8 || nb > (int32_t)kKidSusMaxBlocks)
             return;
-        // Level per block (peak), and the loudest block.
-        int32_t pk = 0;
+        // controls-21 (Dec 4, Steve: "sustain still broken for notes with
+        // audio on them. now it's repeating the whole thing again. i want
+        // you to detect the attack and long tail, trim off attack, and
+        // blend the long tail"). The old version took the loudest moment
+        // of the whole sound as the attack. A real sung note is often
+        // loudest late (it swells), so the "attack" landed near the end,
+        // nothing was left to loop and the key fell back to repeating
+        // the whole sound. Now the attack is found from the start of the
+        // sound, by how fast the level changes, and the tail runs until
+        // the sound really ends (or has faded well down).
+        //
+        // Level per block: RMS, smoothed over ~30 ms so a vibrato or one
+        // loud cycle doesn't look like an edge.
+        float top = 0.f;
         for(int32_t k = 0; k < nb; k++)
         {
-            float lv = 0.f;
+            double acc = 0.0;
             const int32_t a = s + k * B;
             for(int32_t i = a; i < a + B; i++)
             {
-                const float v = fabsf(x(i));
-                if(v > lv)
-                    lv = v;
+                const float v = x(i);
+                acc += (double)v * v;
             }
-            sus_lvl_[k] = lv;
-            if(lv > sus_lvl_[pk])
-                pk = k;
+            sus_lvl_[k] = sqrtf((float)(acc / B));
         }
-        const float peak = sus_lvl_[pk];
-        if(peak < 100.f) // silence
+        {
+            const int32_t sm = 3; // +-3 blocks, ~35 ms
+            for(int32_t k = 0; k < nb; k++)
+            {
+                float sum = 0.f;
+                int32_t cnt = 0;
+                for(int32_t j = k - sm; j <= k + sm; j++)
+                    if(j >= 0 && j < nb)
+                    {
+                        sum += sus_lvl_[j];
+                        cnt++;
+                    }
+                sus_env_[k] = sum / (float)cnt;
+                if(sus_env_[k] > top)
+                    top = sus_env_[k];
+            }
+        }
+        if(top < 60.f) // silence
             return;
-        // The attack ends where the level has settled to 70% of the peak
-        // AND has stopped falling (within 15% of the level 100 ms on, so
-        // a sung note's louder, breathy start isn't in the loop): at
-        // least 20 ms after the peak, at most 250 ms.
-        const int32_t bmin = pk + (int32_t)(.02f * sr_ / B + .5f);
-        const int32_t bmax = pk + (int32_t)(.25f * sr_ / B + .5f);
-        const int32_t ahead = (int32_t)(.1f * sr_ / B + .5f);
-        int32_t t0b = bmin;
-        while(t0b < bmax && t0b < nb
-              && (sus_lvl_[t0b] > .7f * peak
-                  || (t0b + ahead < nb && sus_lvl_[t0b] > 1.15f * sus_lvl_[t0b + ahead])))
+        const float bps = sr_ / (float)B; // blocks per second
+        // Onset: the first block at a quarter of the loudest level.
+        int32_t kon = 0;
+        while(kon < nb && sus_env_[kon] < .25f * top)
+            kon++;
+        // The attack is over once the level has stopped jumping: within
+        // ~10% of the level 40 ms on (rising slowly, steady or fading
+        // slowly all count). At least 150 ms after the onset, so a
+        // consonant or breath at the start of a word is never in the
+        // loop; at most 600 ms.
+        const int32_t ahead = (int32_t)(.04f * bps + .5f);
+        const int32_t amin = kon + (int32_t)(.15f * bps + .5f);
+        const int32_t amax = kon + (int32_t)(.6f * bps + .5f);
+        int32_t t0b = amin;
+        while(t0b < amax && t0b + ahead < nb)
+        {
+            const float r = sus_env_[t0b + ahead] / (sus_env_[t0b] + 1.f);
+            if(r > .9f && r < 1.12f)
+                break;
             t0b++;
-        if(t0b >= nb - 2)
+        }
+        if(t0b >= nb - 4)
             return; // no tail to loop
-        // The usable tail runs until the level falls under 30% of the peak.
-        int32_t t1b = t0b;
-        while(t1b < nb && sus_lvl_[t1b] >= .3f * peak)
-            t1b++;
+        // The body level: the median level from there on.
+        float body;
+        {
+            const int32_t n = nb - t0b;
+            for(int32_t k = 0; k < n; k++)
+                sus_tmp_[k] = sus_env_[t0b + k];
+            std::nth_element(sus_tmp_, sus_tmp_ + n / 2, sus_tmp_ + n);
+            body = sus_tmp_[n / 2];
+        }
+        // The tail ends where the sound has stopped (a singer stops, a
+        // word ends) or faded well down: the last block still at 60% of
+        // the body level, less 30 ms, so the loop never reaches the
+        // release.
+        int32_t t1b = nb - 1;
+        while(t1b > t0b && sus_env_[t1b] < .6f * body)
+            t1b--;
+        t1b -= (int32_t)(.03f * bps + .5f);
+        if(t1b <= t0b)
+            return;
         const float T0 = (float)(s + t0b * B);
         const float T1 = (float)(s + t1b * B);
-        // The recording's own fade over that tail, per source frame.
-        float lnk = 0.f;
+        // How the level moves across the tail: a straight line through
+        // ln(level), so a slow swell or wobble doesn't throw it off.
+        // lev evens the loop out (any direction), so where it wraps the
+        // level matches; lnk (fades only) lets a ringing sound die away
+        // at its own rate while held.
+        float lev = 0.f;
         {
-            const int32_t a0 = t0b, a1 = (t1b - 1 > t0b) ? t1b - 1 : t0b;
-            if(a1 - a0 >= 4)
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            int32_t n = 0;
+            for(int32_t k = t0b; k <= t1b; k++)
             {
-                const float la = .5f * (sus_lvl_[a0] + sus_lvl_[a0 + 1]);
-                const float lz = .5f * (sus_lvl_[a1] + sus_lvl_[a1 - 1]);
-                if(la > 0.f && lz > 0.f)
-                    lnk = logf(lz / la) / (float)((a1 - a0) * B);
+                if(sus_env_[k] <= 1.f)
+                    continue;
+                const double xk = (double)(k - t0b), yk = log((double)sus_env_[k]);
+                sx += xk; sy += yk; sxx += xk * xk; sxy += xk * yk;
+                n++;
             }
-            const float lnk_min = -kKidSusMaxFadeDbS * 0.11512925f / sr_;
-            if(lnk > 0.f)
-                lnk = 0.f;
-            if(lnk < lnk_min)
-                lnk = lnk_min;
+            const double den = (double)n * sxx - sx * sx;
+            if(n >= 4 && den > 0.0)
+                lev = (float)(((double)n * sxy - sx * sy) / den) / (float)B;
+            const float lev_max = kKidSusMaxFadeDbS * 0.11512925f / sr_;
+            if(lev > lev_max) lev = lev_max;
+            if(lev < -lev_max) lev = -lev_max;
         }
+        float lnk = lev < 0.f ? lev : 0.f;
         out->lnk = lnk;
+        out->lev = lev;
         const float avail = T1 - T0;
         // Pitched: whole periods, cut where the waveform matches.
         if(key.f0 >= 40.f && key.f0 <= 4000.f)
         {
             const float P = sr_ / key.f0;
-            // Loop the longest steady stretch: from the end of the attack
-            // to where the sound has faded (Dec 4, Steve: "it seems to
-            // just repeat a very short slice"; "shouldn't it repeat a
-            // longer part of the audio to gather more detail?"). A
-            // fading sound no longer gets a short loop to stop it
-            // swelling at each pass: the voice evens out the recording's
-            // own fade inside the loop instead (see sus_lnk).
-            float want = avail * kKidSusLoopFrac;
             // Too short a steady part (a word that dies away fast, like
             // "key"): a short loop is a stutter, so the held key loops
             // the whole sound instead.
-            if(want < kKidSusMinLoopSec * sr_)
+            if(avail < kKidSusMinLoopSec * sr_)
                 return;
-            int N = (int)(want / P + .5f);
-            if(N < 1 && P <= avail * .9f)
-                N = 1;
-            if(N >= 1)
+            // Start on a rising zero crossing just after the attack.
+            int32_t ls = (int32_t)T0;
+            for(int32_t i = (int32_t)T0 + 1; i < (int32_t)(T0 + P) && i < e; i++)
+                if(x(i - 1) < 0.f && x(i) >= 0.f)
+                {
+                    ls = i;
+                    break;
+                }
+            // Where to cut back to ls: a whole number of periods on, as
+            // long as the tail allows (70-100% of it), at the spot whose
+            // last ~15 ms sound most like the 15 ms before ls, so the
+            // blend joins two stretches of the same shape (a vibrato or
+            // a slow wobble lines up too, not just one cycle).
+            const int32_t W = 32;
+            const int32_t half = (int32_t)(P * .5f) + 1;
+            const int32_t LW = (int32_t)(.015f * sr_);
+            int32_t best = -1;
+            float best_score = 0.f;
+            const int32_t nmax = (int32_t)(avail / P);
+            const int32_t nmin = (int32_t)(nmax * .7f);
+            for(int32_t N = (nmax > 1 ? nmax : 1); N >= (nmin > 1 ? nmin : 1); N--)
             {
-                // Start on a rising zero crossing just after the attack.
-                int32_t ls = (int32_t)T0;
-                for(int32_t i = (int32_t)T0 + 1; i < (int32_t)(T0 + P) && i < e; i++)
-                    if(x(i - 1) < 0.f && x(i) >= 0.f)
-                    {
-                        ls = i;
-                        break;
-                    }
-                const int32_t W = 32;
-                const int32_t half = (int32_t)(P * .5f) + 1;
                 const int32_t c0 = ls + (int32_t)(N * P + .5f);
-                int32_t best = -1;
-                float best_err = 0.f;
+                int32_t cb = -1;
+                float ce = 0.f;
                 for(int32_t c = c0 - half; c <= c0 + half; c++)
                 {
-                    if(c - W < ls + 1 || c + W >= e)
+                    if(c - W < ls + 1 || c + W >= e || c > (int32_t)T1 + half)
                         continue;
                     float err = 0.f;
                     for(int32_t w = -W; w < W; w++)
@@ -1647,29 +1706,47 @@ public:
                         const float d = x(ls + w) - x(c + w);
                         err += d * d;
                     }
-                    if(best < 0 || err < best_err)
+                    if(cb < 0 || err < ce)
                     {
-                        best = c;
-                        best_err = err;
+                        cb = c;
+                        ce = err;
                     }
                 }
-                if(best > ls && ls - W > s)
+                if(cb < 0 || ls - LW <= s || cb - LW <= ls)
+                    continue;
+                // Longer look: normalised difference of the 15 ms before
+                // each point.
+                float d2 = 0.f, p2 = 0.f;
+                for(int32_t w = 1; w <= LW; w++)
                 {
-                    const float L = (float)(best - ls);
-                    float xf = kKidSusXfadeSec * sr_;
-                    if(xf < P)
-                        xf = P;
-                    if(xf > L * .5f)
-                        xf = L * .5f;
-                    if(xf > (float)(ls - s))
-                        xf = (float)(ls - s);
-                    out->ls = (float)ls;
-                    out->le = (float)best;
-                    out->xf = xf;
-                    out->pitched = true;
-                    out->ok = true;
-                    return;
+                    const float a = x(ls - w), c = x(cb - w);
+                    d2 += (a - c) * (a - c);
+                    p2 += a * a + c * c;
                 }
+                const float score = d2 / (p2 + 1.f);
+                if(best < 0 || score < best_score)
+                {
+                    best = cb;
+                    best_score = score;
+                }
+            }
+            if(best > ls)
+            {
+                const float L = (float)(best - ls);
+                // Blend the join over ~80 ms (was 30 ms).
+                float xf = kKidSusXfadeSec * sr_;
+                if(xf < P)
+                    xf = P;
+                if(xf > L * .5f)
+                    xf = L * .5f;
+                if(xf > (float)(ls - s))
+                    xf = (float)(ls - s);
+                out->ls = (float)ls;
+                out->le = (float)best;
+                out->xf = xf;
+                out->pitched = true;
+                out->ok = true;
+                return;
             }
         }
         // No pitch (or no room for one period): the held key loops the
@@ -2874,7 +2951,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-20";
+    static constexpr const char* kKidFwTag = "controls-21";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3510,6 +3587,7 @@ public:
                         voice.sus_le = c.le;
                         voice.sus_xf = c.xf;
                         voice.sus_lnk = c.lnk;
+                        voice.sus_lev = c.lev;
                     }
                 }
             }
@@ -3849,10 +3927,22 @@ public:
             float r = mix_r[i] * master_vol_;
             l = lim_l_.Process(l);
             r = lim_r_.Process(r);
-            out[0][i] = l * kKidHpGain;
-            out[1][i] = r * kKidHpGain;
-            out[2][i] = l * kKidLineGain;
-            out[3][i] = r * kKidLineGain;
+            // Keep-awake floor (controls-21, Dec 4, Steve: "after some
+            // inactivity the first tap on the keyboard seems to not quite
+            // land, like you caught it with volume down"). With nothing
+            // playing the output was exactly zero, sample after sample;
+            // a converter or amp that mutes itself on digital silence
+            // then needs a moment to wake, and eats the start of the
+            // first note. A dither far below hearing (about -94 dB)
+            // means the output is never exact silence.
+            dith_ = dith_ * 1664525u + 1013904223u;
+            const float d = ((float)(dith_ >> 9) * (1.f / 8388608.f) - .5f) * kKidAwakeFloor;
+            dith_ = dith_ * 1664525u + 1013904223u;
+            const float d2 = ((float)(dith_ >> 9) * (1.f / 8388608.f) - .5f) * kKidAwakeFloor;
+            out[0][i] = l * kKidHpGain + d;
+            out[1][i] = r * kKidHpGain + d2;
+            out[2][i] = l * kKidLineGain + d;
+            out[3][i] = r * kKidLineGain + d2;
         }
 
         // Loop click (Dec 4 controls): while the first take of a loop
@@ -4051,10 +4141,10 @@ private:
             // exp(lnk * (le - p)) cancels the fade the recording has
             // between p and le. sus_gain then fades the whole at the
             // recording's own rate.
-            const bool even = voice.sus_lnk < 0.f;
+            const bool even = voice.sus_lev != 0.f;
             if(even && voice.wrapped)
             {
-                const float g = expf(voice.sus_lnk * (float)(voice.sus_le - voice.pos));
+                const float g = expf(voice.sus_lev * (float)(voice.sus_le - voice.pos));
                 al *= g;
                 ar *= g;
             }
@@ -4065,7 +4155,7 @@ private:
                 ReadSrcFrame(voice.src, voice.pos - L, &bl, &br);
                 if(even)
                 {
-                    const float g = expf(voice.sus_lnk * (float)(voice.sus_le - voice.pos + L));
+                    const float g = expf(voice.sus_lev * (float)(voice.sus_le - voice.pos + L));
                     bl *= g;
                     br *= g;
                 }
@@ -4917,6 +5007,8 @@ private:
     KidSustain sus_cache_[kKidNumSlots + 1][2];
     volatile uint8_t sus_active_[kKidNumSlots + 1] = {};
     float sus_lvl_[kKidSusMaxBlocks];
+    float sus_env_[kKidSusMaxBlocks];
+    float sus_tmp_[kKidSusMaxBlocks];
     int sus_next_ = 0;
 
     KidVoice voices_[kKidMaxPoly];
@@ -4970,6 +5062,7 @@ private:
     float loop_scrub_ = 0.f;
     float loop_scrub_turns_ = 0.f;
     float master_vol_ = .7f, master_vol_target_ = .7f;
+    uint32_t dith_ = 22222u; // keep-awake floor's noise
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
     // Loop decay (main loop writes, ISR reads): each time the loop
     // wraps, its playback gain is multiplied by (1 - loop_decay_), so
