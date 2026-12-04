@@ -1618,6 +1618,23 @@ namespace chompi
             if(engine_->IsLoopEmpty() || engine_->IsLoopArmed() || engine_->IsLoopSilent()
                || engine_->GetLoopState() == KidLoopState::RECORDING)
                 return;
+            // One thing at a time for the knobs, named by CHOMPI's colour
+            // (controls-20, Steve Dec 4: "i feel like there's some
+            // collision between active sample and active loop"): picking
+            // the loop throws a waiting sound away, as picking a lit key
+            // does, so CHOMPI goes green and the knobs, the trim display
+            // and what changes are all the loop. The keys go back to the
+            // sound picked before.
+            if(engine_->TempWaiting())
+            {
+                engine_->DiscardTemp();
+                const int sel = engine_->GetSelectedSlot();
+                if(engine_->SlotHasRecording(sel)
+                   && (!engine_->GetPerKeyMode() || engine_->HasPick()))
+                    ApplySoundSettings(engine_->GetSlotSettings(sel));
+                else
+                    SetKeysSpeedKnob(.5f);
+            }
             loop_picked_ = true;
             ResetCommonPageState();
             RecallTimingDisplay();
@@ -3044,8 +3061,13 @@ namespace chompi
             }
             else if(engine_->TempWaiting())
                 SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
-            else if(engine_->IsLoopPlaying())
+            else if(loop_picked_)
+            {
+                // Green: the knobs edit the loop (controls-20). It used
+                // to be green whenever the loop played, even with a key's
+                // sound under the knobs; the play light shows playing.
                 SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
+            }
 
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
             if(engine_->IsLoopPlaying())

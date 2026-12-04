@@ -1145,8 +1145,31 @@ static void ActiveKeyBlue(){
   Wait(6000);
 }
 
+static void LoopOrSound(){
+  printf("--- loop or sound: CHOMPI's colour names what the knobs edit ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(3); Wait(2500);
+  Tap(LOOP); Tap(Key(3)); Wait(1500); Tap(LOOP); Wait(2000);
+  const float* c = led_pth[KidPage::kPthChompi];
+  int slot=-1;
+  Check(eng->IsLoopPlaying() && c[1] < .05f && page->GetTrimTarget(&slot)==KidPage::TrimTarget::SLOT, "a loop playing, not picked: CHOMPI isn't green and the knobs edit the key's sound");
+  Record(1300);
+  Check(c[2] > .5f && c[1] < .5f && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound waiting: CHOMPI blue, the knobs edit it");
+  Turn(1,3); Wait(100);
+  Check(page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::TEMP, "and the trim display shows it");
+  Tap(CHOMPI); Tap(LOOP); Wait(300);
+  Check(!eng->TempWaiting() && page->loop_picked_, "picking the loop throws the waiting sound away");
+  Check(c[1] > .5f && c[0] < .05f, "CHOMPI goes green");
+  const float ls0 = eng->GetLoopTrimStartFrac();
+  Turn(1,8); Wait(100);
+  Check(page->GetTrimTarget(&slot)==KidPage::TrimTarget::LOOP && eng->GetLoopTrimStartFrac() > ls0
+        && page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::LOOP, "trim moves the loop that plays, and shows the loop");
+  Record(1300);
+  Check(!page->loop_picked_ && c[2] > .5f && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a new recording: back to blue, the knobs edit it");
+}
+
 int main(){
-  if(getenv("ONLY")){ ActiveKeyBlue(); SilentLoop(); Discard(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LoopOrSound(); ActiveKeyBlue(); SilentLoop(); Discard(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1159,6 +1182,7 @@ int main(){
   Discard();
   SilentLoop();
   ActiveKeyBlue();
+  LoopOrSound();
   KeepLights();
   KnobTaps();
   HandsFree();
