@@ -123,12 +123,16 @@ static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
                                                    // bounds the summed mix.
 static constexpr size_t kKidDelayFrames   = 48000; // 1 s stereo delay line
 static constexpr float  kKidLoopSeamSec   = .003f; // held-key loop seam fade
+// Held keys loop the whole trimmed sound, start to end, while the key is
+// down (controls-10, Dec 4, Steve: "held key loops whole sound", as TAPE
+// does with its auto-loop and sustain on). A quick tap plays it once.
+static constexpr bool   kKidHeldKeysLoop  = true;
 // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held key
-// plays the attack once, then loops a slice of the ringing tail. Off
-// since controls-9 (held keys play once, to their end); the code stays
-// behind kKidHeldKeysLoop in case a held-key loop comes back.
+// played the attack once, then looped a ~0.1 s slice of the ringing tail.
+// On a voice that's a stutter (Dec 4), so it's off; the code stays behind
+// kKidSmartSustain in case it's wanted for plucks.
+static constexpr bool   kKidSmartSustain  = false;
 static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
-static constexpr bool   kKidHeldKeysLoop  = false; // controls-9: held keys play once
 static constexpr float  kKidSusLoopSec    = .10f;  // pitched loop ~100 ms
 static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
@@ -1367,7 +1371,7 @@ public:
     {
         // Held keys play once (controls-9): nothing reads the tail loop,
         // so don't spend main-loop time working it out.
-        if(!kKidHeldKeysLoop || IsLoadingSlots() || store_active_)
+        if(!kKidSmartSustain || IsLoadingSlots() || store_active_)
             return;
         for(size_t n = 0; n <= kKidNumSlots; n++)
         {
@@ -3337,7 +3341,7 @@ public:
             // worked out for this sound's current trims (if it's ready
             // and the voice plays forward); after release keep the last
             // one, so letting go never jumps.
-            if(voice.held && voice.oneshot && voice.src != nullptr)
+            if(kKidSmartSustain && voice.held && voice.oneshot && voice.src != nullptr)
             {
                 voice.sus = false;
                 const int idx = voice.is_temp ? (int)kKidNumSlots : voice.slot;
@@ -4186,8 +4190,8 @@ private:
         // controls-9 (Dec 4, Steve: "holding a key does like a really
         // fast repeat, not waiting to the end of the sample"): the smart
         // sustain looped a ~0.1 s slice just after the attack, which on
-        // a voice is a stutter, and the rest never played. Held keys now
-        // play the sound once, to its end, like a tap.
+        // a voice is a stutter. controls-10 (Steve: "held key loops whole
+        // sound"): a held key loops the whole trimmed sound instead.
         voice.held = kKidHeldKeysLoop && voice.oneshot;
         voice.wrapped = false;
         voice.sus = false;

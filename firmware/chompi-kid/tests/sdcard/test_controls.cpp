@@ -292,30 +292,33 @@ static bool LoopHeard(){ // the loop playing on its own, keys up
   out_peak=0; Wait(1500); return out_peak > .01f; }
 // controls-9: holding a piano key plays the sound once, to its end
 // (Dec 4, Steve: "holding a key does like a really fast repeat, not
-// waiting to the end of the sample").
+// waiting to the end of the sample"; then "held key loops whole sound").
 static void HeldKey(){
-  printf("--- holding a piano key plays the sound through once ---\n");
+  printf("--- holding a piano key loops the whole sound, not a slice of it ---\n");
   PowerOn(false);
-  // A sound that rings and fades, so the sustain finder has a tail to loop.
+  // A sound that rings and fades: the old smart sustain looped a short
+  // slice of its tail, which on a voice was a stutter.
   in_amp=.5f; Press(CHOMPI); Wait(1100);
   for(int i=0;i<900;i++){ in_amp*=.997f; Wait(1); }
   Release(CHOMPI); in_amp=0; Wait(300);
   KeepOn(2); Wait(2500);
   Check(eng->SlotHasRecording(2), "a ringing sound is kept on a key");
-  Wait(1500); // the sustain is worked out in the background
+  Wait(1500);
   Press(Key(2)); Wait(5);
   int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==2){ vi=(int)i; break; }
-  bool jumped=false, wrapped=false; double last=-1; bool ended=false; int ms=0;
-  for(; ms<4000; ms++){ Wait(1);
-    if(vi<0) break; auto& v = eng->voices_[vi];
-    if(!v.active || v.slot!=2 || v.env_target<=0.f){ ended=true; break; }
-    if(last>=0 && v.pos < last - 1.0) jumped=true;
-    if(v.wrapped || v.sus) wrapped=true;
+  int wraps=0, bad=0, ms=0; bool sus=false, alive=true; double last=-1;
+  for(; ms<9500; ms++){ Wait(1);
+    if(vi<0){ alive=false; break; } auto& v = eng->voices_[vi];
+    if(!v.active || v.slot!=2 || v.env_target<=0.f){ alive=false; break; }
+    if(v.sus) sus=true;
+    if(last>=0 && v.pos < last - 1.0){ wraps++;
+      if(last < v.end_frame - 200.f || v.pos > v.start_frame + 200.f) bad++; }
     last = v.pos; }
-  printf("  held voice: jumped back %d, looped %d, ended after %d ms with the key down\n", (int)jumped, (int)wrapped, ms);
+  if(vi>=0) printf("  window %.0f..%.0f frames, speed %.3f\n", eng->voices_[vi].start_frame, eng->voices_[vi].end_frame, eng->voices_[vi].speed);
+  printf("  held 9.5 s: %d passes, %d not end-to-start, slice loop %d, still sounding %d\n", wraps, bad, (int)sus, (int)alive);
   Release(Key(2)); Wait(500);
-  Check(vi>=0 && !jumped && !wrapped, "holding the key never jumps back or repeats");
-  Check(ended, "the sound ends at its end, even with the key still down");
+  Check(vi>=0 && alive && wraps>=2, "holding the key keeps the sound going, pass after pass");
+  Check(bad==0 && !sus, "each pass is the whole sound, end back to start, never a slice of the tail");
 }
 
 static void Layers(){
@@ -611,25 +614,44 @@ static void LateStart(){
   const float start=eng->slot_meta_[4].start_trim*len, end=len-eng->slot_meta_[4].end_trim*len;
   printf("  %d turns: start at frame %.0f (\"mon\" ends at %.0f), end at %.0f\n", turns, start, mon_end, end);
   Check(start>=mon_end && end-start>10000.f, "knob 2 moves the start past \"mon\", leaving \"key\"");
-  Wait(1500); // the background sustain work settles
-  std::vector<float> v; cap=&v;
-  Press(Key(4)); Wait(5);
-  int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==4){ vi=(int)i; break; }
-  double lo=1e9, last=-1; bool back=false;
-  for(int ms=0; ms<1500 && vi>=0 && eng->voices_[vi].active && eng->voices_[vi].slot==4; ms++){
-    const double p=eng->voices_[vi].pos; if(p<lo) lo=p; if(last>=0 && p<last-1.0) back=true; last=p; Wait(1); }
-  Release(Key(4)); Wait(300); cap=nullptr;
-  // Level per 10 ms: once it has peaked and fallen, it never comes back.
-  std::vector<float> lv; for(size_t i=0;i+480<=v.size();i+=480){ float m=0; for(size_t j=i;j<i+480;j++) m=fmaxf(m,fabsf(v[j])); lv.push_back(m); }
-  // (After the loudest point the "ey" only fades; a repeat would bring it back.)
-  size_t pk=0; for(size_t i=0;i<lv.size();i++) if(lv[i]>lv[pk]) pk=i;
-  const float peak=lv.empty()?0.f:lv[pk]; float low=peak; bool again=false;
-  for(size_t i=pk;i<lv.size();i++){ if(lv[i]<low) low=lv[i]; if(lv[i]>low*1.5f && lv[i]>.1f*peak) again=true; }
-  size_t sounding=0; for(float x:lv) if(x>.02f*peak) sounding++;
-  printf("  played from frame %.0f, %zu ms sounding (window %.0f ms), comes back %d, jumps back %d\n", lo, sounding*10, (end-start)/48.f, (int)again, (int)back);
-  Check(vi>=0 && lo>=start-1.f, "the key plays from the late start, never the \"mon\" before it");
-  Check(!again && !back, "the slice plays once through, no stutter or repeat");
-  Check(sounding*10 <= (end-start)/48.f + 60.f, "it stops at the end of the slice");
+  Wait(1500);
+  // A tap plays the slice once; holding loops the whole slice (controls-10,
+  // Steve Dec 4: "held key loops whole sound"), each pass from the late
+  // start to the end, never a short stutter and never "mon".
+  auto find_voice=[&](){ for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==4) return (int)i; return -1; };
+  {
+    std::vector<float> v; cap=&v;
+    Press(Key(4)); Wait(5); Release(Key(4));
+    int vi=find_voice(); double lo=1e9, last=-1; bool back=false;
+    for(int ms=0; ms<2500 && vi>=0 && eng->voices_[vi].active && eng->voices_[vi].slot==4; ms++){
+      const double p=eng->voices_[vi].pos; if(p<lo) lo=p; if(last>=0 && p<last-1.0) back=true; last=p; Wait(1); }
+    Wait(300); cap=nullptr;
+    std::vector<float> lv; for(size_t i=0;i+480<=v.size();i+=480){ float m=0; for(size_t j=i;j<i+480;j++) m=fmaxf(m,fabsf(v[j])); lv.push_back(m); }
+    float peak=0; for(float x:lv) peak=fmaxf(peak,x);
+    size_t sounding=0; for(float x:lv) if(x>.02f*peak) sounding++;
+    printf("  tap: played from frame %.0f, %zu ms sounding (window %.0f ms), jumps back %d\n", lo, sounding*10, (end-start)/48.f, (int)back);
+    Check(vi>=0 && lo>=start-1.f, "a tap plays from the late start, never the \"mon\" before it");
+    Check(!back && sounding*10 <= (end-start)/48.f + 60.f, "a tap plays the slice once and stops at its end");
+  }
+  {
+    const float win_ms=(end-start)/48.f;
+    const int hold_ms=(int)(win_ms*3.5f);
+    Press(Key(4)); Wait(5);
+    int vi=find_voice(); double lo=1e9, last=-1; int wraps=0, last_wrap=-1, min_gap=1<<30; bool bad_wrap=false;
+    for(int ms=0; ms<hold_ms && vi>=0 && eng->voices_[vi].active; ms++){
+      const double p=eng->voices_[vi].pos; if(p<lo) lo=p;
+      if(last>=0 && p<last-1.0){ wraps++; if(last<end-200.f || p>start+200.f) bad_wrap=true;
+        if(last_wrap>=0) min_gap=std::min(min_gap, ms-last_wrap); last_wrap=ms; }
+      last=p; Wait(1); }
+    const bool still=vi>=0 && eng->voices_[vi].active;
+    Release(Key(4));
+    int gone_ms=0; while(vi>=0 && eng->voices_[vi].active && eng->voices_[vi].slot==4 && gone_ms<5000){ Wait(1); gone_ms++; }
+    printf("  held %d ms: %d passes, shortest pass %d ms (window %.0f ms), lowest frame %.0f; let go, gone after %d ms\n",
+           hold_ms, wraps, min_gap, win_ms, lo, gone_ms);
+    Check(still && wraps>=2 && !bad_wrap && lo>=start-1.f, "holding loops the whole slice, end back to the late start");
+    Check(min_gap>=(int)(win_ms*.9f), "each pass is the whole slice, not a short stutter");
+    Check(gone_ms <= (int)win_ms + 100, "letting go ends the loop");
+  }
 }
 int main(){
   Keeping();

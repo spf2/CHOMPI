@@ -161,8 +161,8 @@ int main(){
     printf("  a note through the open filter page %.4f, with no FX %.4f\n", fpk, dpk);
     Check(fabsf(fpk-dpk)<.02f*dpk+1e-4f, "FX: the filter page at its start sounds the same as no FX");
   }
-  // Held keys play once, like a tap (controls-9, Dec 4, Steve: "holding a
-  // key does like a really fast repeat"). Dec 3 they looped while held.
+  // Held keys loop the whole sound while held (controls-10, Dec 4, Steve:
+  // "held key loops whole sound"); a tap plays it once.
   {
     Boot(); Run(20);
     in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
@@ -184,8 +184,8 @@ int main(){
   }
   // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held
   // pluck plays its attack once, then rings on, fading at its own rate.
-  // Off while held keys play once (controls-9); kept for if it comes back.
-  if(kKidHeldKeysLoop){
+  // Off since Dec 4 (a stutter on a voice); kept for if it comes back.
+  if(kKidSmartSustain){
     Boot(); Run(20);
     eng->StartTempRecord(KidRecordSource::MIC);
     for(int b=0;b<3000;b++){ in_amp=.5f*expf(-(float)(b*BS)/48000.f/2.f); Run(1); } // pluck, 2 s decay
