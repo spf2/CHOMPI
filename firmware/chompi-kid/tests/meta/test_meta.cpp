@@ -184,7 +184,8 @@ int main(){
   }
   // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held
   // pluck plays its attack once, then rings on, fading at its own rate.
-  // Off since Dec 4 (a stutter on a voice); kept for if it comes back.
+  // Off Dec 4 (a 0.1 s slice was a stutter on a voice); back on for
+  // pitched sounds in controls-16, looping up to 1 s.
   if(kKidSmartSustain){
     Boot(); Run(20);
     eng->StartTempRecord(KidRecordSource::MIC);
@@ -212,14 +213,15 @@ int main(){
     eng->QueueNoteOff(40); Run(3000);
     float rel=0; for(int b=0;b<400;b++){ Run(1); for(size_t i=0;i<BS;i++) rel=fmaxf(rel,fabsf(outb[0][i])); }
     Check(rel<1e-3f, "sustain: letting go fades it out");
-    // No pitch (a drum, a shaker): it loops the tail with a long crossfade
+    // No pitch (a drum, a shaker, a word): no tail loop, the held key
+    // loops the whole sound (controls-16)
     std::vector<int16_t> nm(48000*2); uint32_t rs=12345;
     for(int i=0;i<48000;i++){ rs=rs*1664525u+1013904223u; const float n=((rs>>9)/8388608.f-1.f); const float g=8000.f*expf(-(float)i/48000.f/.4f); nm[i*2]=nm[i*2+1]=(int16_t)(n*g); }
     KidBuffer nb; nb.Init(nm.data(),48000); nb.length_frames=48000;
     KidSustain nk; nk.gen=nb.gen; nk.len=48000; nk.s=0; nk.e=48000; nk.f0=0.f; KidSustain no;
     eng->ComputeSustain(nb,nk,&no);
     printf("  noise: loop %.0f..%.0f, crossfade %.1f ms, fade %.1f dB/s\n", no.ls, no.le, no.xf/48.f, no.lnk*48000.f*8.6858896f);
-    Check(no.ok && !no.pitched && no.xf>=.04f*48000.f && no.ls>=.02f*48000.f, "sustain: a sound with no pitch loops its tail with a long crossfade");
+    Check(!no.ok, "sustain: a sound with no pitch has no tail loop (the held key loops it whole)");
   }
   // CHOMPI pre-roll (Dec 3, Steve: recording "feels a little janky bc key
   // doesn't respond for 1s"): a hold records from the press, and a tap

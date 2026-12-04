@@ -95,7 +95,7 @@ static void Keeping(){
   Record(1300);
   Tap(CHOMPI); Tap(Key(4)); Wait(500);
   Check(eng->slots_[4].Length() == kept, "a tap never overwrites a kept sound");
-  Check(eng->TempWaiting(), "a tap on a lit key keeps the waiting sound (Steve: \"retain the sample\")");
+  Check(!eng->TempWaiting() && eng->GetSelectedSlot() == 4, "a tap on a lit key picks it and drops the waiting sound (controls-16)");
   Record(1300);
   KeepOn(4); Wait(2500);
   Check(eng->slots_[4].Length() == kept && eng->TempWaiting(),
@@ -298,32 +298,60 @@ static bool LoopHeard(){ // the loop playing on its own, keys up
 // controls-9: holding a piano key plays the sound once, to its end
 // (Dec 4, Steve: "holding a key does like a really fast repeat, not
 // waiting to the end of the sample"; then "held key loops whole sound").
+static void RecordWith(float (*g)(uint64_t), int ms);
+static float MiddleCPitch();
+static uint32_t nrng=7; static float nz_amp=0;
+static float DecayNoise(uint64_t){ nrng=nrng*1664525u+1013904223u; const float v=nz_amp*((float)(nrng>>8)/8388608.f-1.f); nz_amp*=.99997f; return v; }
+// A sung note: a breathy, louder start, then a steady voice with vibrato.
+static float Sung(uint64_t n){ const float t=(float)n/48000.f; static float ph=0;
+  ph+=2*(float)M_PI*300.f*(1.f+.006f*sinf(2*(float)M_PI*5.5f*t))/48000.f; if(ph>2*(float)M_PI) ph-=2*(float)M_PI;
+  nrng=nrng*1664525u+1013904223u; const float nz=(float)(nrng>>8)/8388608.f-1.f;
+  const float att = t<.08f ? 1.f+3.f*(1.f-t/.08f) : 1.f;
+  return .08f*att*(sinf(ph)+.5f*sinf(2*ph)+.25f*sinf(3*ph)) + (t<.08f ? .2f*nz*(1.f-t/.08f) : 0.f); }
 static void HeldKey(){
-  printf("--- holding a piano key loops the whole sound, not a slice of it ---\n");
+  printf("--- holding a piano key: a sung note sustains, a sound with no pitch loops whole ---\n");
   PowerOn(false);
-  // A sound that rings and fades: the old smart sustain looped a short
-  // slice of its tail, which on a voice was a stutter.
-  in_amp=.5f; Press(CHOMPI); Wait(1100);
-  for(int i=0;i<900;i++){ in_amp*=.997f; Wait(1); }
-  Release(CHOMPI); in_amp=0; Wait(300);
+  // No pitch (a shaker): the held key loops the whole trimmed sound.
+  nz_amp=.4f; RecordWith(DecayNoise, 1500);
   KeepOn(2); Wait(2500);
-  Check(eng->SlotHasRecording(2), "a ringing sound is kept on a key");
+  Check(eng->SlotHasRecording(2) && !eng->slot_meta_[2].has_pitch, "a sound with no pitch is kept on a key");
   Wait(1500);
   Press(Key(2)); Wait(5);
   int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==2){ vi=(int)i; break; }
   int wraps=0, bad=0, ms=0; bool sus=false, alive=true; double last=-1;
-  for(; ms<9500; ms++){ Wait(1);
+  for(; ms<6000; ms++){ Wait(1);
     if(vi<0){ alive=false; break; } auto& v = eng->voices_[vi];
     if(!v.active || v.slot!=2 || v.env_target<=0.f){ alive=false; break; }
     if(v.sus) sus=true;
     if(last>=0 && v.pos < last - 1.0){ wraps++;
       if(last < v.end_frame - 200.f || v.pos > v.start_frame + 200.f) bad++; }
     last = v.pos; }
-  if(vi>=0) printf("  window %.0f..%.0f frames, speed %.3f\n", eng->voices_[vi].start_frame, eng->voices_[vi].end_frame, eng->voices_[vi].speed);
-  printf("  held 9.5 s: %d passes, %d not end-to-start, slice loop %d, still sounding %d\n", wraps, bad, (int)sus, (int)alive);
+  printf("  no pitch, held 6 s: %d passes, %d not end-to-start, slice loop %d, still sounding %d\n", wraps, bad, (int)sus, (int)alive);
   Release(Key(2)); Wait(500);
-  Check(vi>=0 && alive && wraps>=2, "holding the key keeps the sound going, pass after pass");
-  Check(bad==0 && !sus, "each pass is the whole sound, end back to start, never a slice of the tail");
+  Check(vi>=0 && alive && wraps>=2, "no pitch: holding the key keeps the sound going, pass after pass");
+  Check(bad==0 && !sus, "no pitch: each pass is the whole sound, end back to start");
+  // A sung note: the attack once, then a long, steady sustain loop.
+  RecordWith(Sung, 2000);
+  float base=0; const bool pitched=eng->GetGuideBaseMidi(&base);
+  KeepOn(3); Wait(2500);
+  Check(pitched && eng->slot_meta_[3].has_pitch, "a sung note has a pitch");
+  for(int i=0;i<40;i++) Wait(20); // the sustain is worked out in the main loop
+  const KidSustain& su=eng->GetSustain(3);
+  printf("  sung: window %d..%d, loop %.0f..%.0f (%.0f ms), crossfade %.0f ms\n", su.s, su.e, su.ls, su.le, (su.le-su.ls)/48.f, su.xf/48.f);
+  Check(su.ok && su.pitched && su.le-su.ls>=.5f*48000.f, "a sung note loops a long steady part (at least 0.5 s)");
+  Check(su.ls>=su.s+.08f*48000.f, "the loop starts after the attack");
+  Press(Key(3)); Wait(5);
+  vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==3){ vi=(int)i; break; }
+  wraps=0; bad=0; alive=true; last=-1; double lo=1e18;
+  for(ms=0; ms<6000; ms++){ Wait(1);
+    if(vi<0){ alive=false; break; } auto& v = eng->voices_[vi];
+    if(!v.active || v.slot!=3 || v.env_target<=0.f){ alive=false; break; }
+    if(last>=0 && v.pos < last - 1.0){ wraps++; if(v.pos < su.ls - su.xf - 2.f) bad++; if(v.pos<lo) lo=v.pos; }
+    last = v.pos; }
+  printf("  sung, held 6 s: %d passes, %d back into the attack, still sounding %d\n", wraps, bad, (int)alive);
+  Release(Key(3)); Wait(300);
+  Check(vi>=0 && alive && wraps>=2, "holding a sung note keeps it going");
+  Check(bad==0, "and never plays its attack again");
 }
 
 static void Layers(){
@@ -621,9 +649,8 @@ static void LateStart(){
   printf("  %d turns: start at frame %.0f (\"mon\" ends at %.0f), end at %.0f\n", turns, start, mon_end, end);
   Check(start>=mon_end && end-start>10000.f, "knob 2 moves the start past \"mon\", leaving \"key\"");
   Wait(1500);
-  // A tap plays the slice once; holding loops the whole slice (controls-10,
-  // Steve Dec 4: "held key loops whole sound"), each pass from the late
-  // start to the end, never a short stutter and never "mon".
+  // A tap plays the slice once; holding loops the whole slice, each pass
+  // from the late start to the end, never a short stutter and never "mon".
   auto find_voice=[&](){ for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==4) return (int)i; return -1; };
   {
     std::vector<float> v; cap=&v;
@@ -654,14 +681,18 @@ static void LateStart(){
     int gone_ms=0; while(vi>=0 && eng->voices_[vi].active && eng->voices_[vi].slot==4 && gone_ms<5000){ Wait(1); gone_ms++; }
     printf("  held %d ms: %d passes, shortest pass %d ms (window %.0f ms), lowest frame %.0f; let go, gone after %d ms\n",
            hold_ms, wraps, min_gap, win_ms, lo, gone_ms);
+    // "key" dies away too fast for a sustain loop (it would stutter), so
+    // holding loops the whole slice (controls-16 keeps that for these).
     Check(still && wraps>=2 && !bad_wrap && lo>=start-1.f, "holding loops the whole slice, end back to the late start");
     Check(min_gap>=(int)(win_ms*.9f), "each pass is the whole slice, not a short stutter");
     Check(gone_ms <= (int)win_ms + 100, "letting go ends the loop");
   }
 }
-// While a sound waits (Dec 4, Steve): a tap on a lit key flashes it white
-// and keeps the waiting sound; knob 6 press-and-turn sets the waiting
-// sound's volume, not the picked key's, and keeping it keeps that volume.
+// While a sound waits: a tap on a lit key picks that key's sound and
+// throws the waiting one away (controls-16, Dec 4, Steve: "picking a
+// sample just discards the buffer"; it was a white flash that kept it);
+// knob 6 press-and-turn sets the waiting sound's volume, not the picked
+// key's, and keeping it keeps that volume.
 static void WaitingSound(){
   printf("--- a sound waiting: lit-key taps and knob 6 ---\n");
   PowerOn(false);
@@ -671,18 +702,15 @@ static void WaitingSound(){
   Check(eng->GetSelectedSlot() == 3 && !eng->TempWaiting(), "(nothing waiting: a tap on a lit key picks it)");
   const float vol3 = eng->GetSlotVol(3);
   Record(1200);
-  const size_t waiting = eng->temp_.Length();
-  const float* k = led_smt[KidPage::led_map[Key(6)]];
-  Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6));
-  int white = 0, dark = 0; for(int i = 0; i < 480; i++){ Wait(1); if(!(i % 20)){ if(White(k)) white++; else if(Dark(k)) dark++; } }
-  printf("  lit key tapped with a sound waiting: white %d, dark %d (of 24 looks)\n", white, dark);
-  Check(eng->TempWaiting() && eng->temp_.Length() == waiting, "a tap on a lit key keeps the waiting sound");
-  Check(eng->GetSelectedSlot() == 3, "and doesn't pick that key");
-  Check(white >= 6 && dark >= 4, "the key flashes white");
-  Wait(300);
-  Check(!White(k), "then it goes back to how it was");
-  Hold(Key(9), 1200); Wait(2500);
-  Check(eng->SlotHasRecording(9) && !eng->TempWaiting(), "the pick stays open: a hold right after still keeps the sound");
+  const size_t kept6 = eng->slots_[6].Length();
+  Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(100);
+  Check(!eng->TempWaiting(), "a tap on a lit key throws the waiting sound away");
+  Check(eng->GetSelectedSlot() == 6 && eng->slots_[6].Length() == kept6, "and picks that key's sound, as it was");
+  { const float* k = led_smt[KidPage::led_map[Key(6)]]; int white = 0;
+    for(int i = 0; i < 480; i++){ Wait(1); if(!(i % 20) && White(k)) white++; }
+    Check(white == 0, "no white flash any more"); }
+  Tap(CHOMPI); Tap(Key(3)); Wait(50);
+  Check(eng->GetSelectedSlot() == 3, "(back to key 3)");
   // knob 6 press and turn while a sound waits
   Record(1200);
   const float vol3b = eng->GetSlotVol(3);
@@ -754,7 +782,7 @@ static void Autotune(){
     Turn(0, -6); Wait(100);
     Check(IsGreen(Col(60)) && CountGuide() == 1, "back in tune: the C key");
     // below the keyboard: 13 notes down (B2) shows on B3, flashing slow
-    Turn(0, -52); Wait(20);
+    Turn(0, -43); Wait(20); // 9.5 notes to 0.5x a quarter at a time, then a note a click
     int on=0, off=0, flips=0; bool last=false;
     for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsGreen(Col(59)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
     printf("  B2 (below the keys): on %d, off %d, flips %d in 0.8 s\n", on, off, flips);
@@ -846,7 +874,83 @@ static void SpeedKnobs(){
   Release(LOOP); Wait(60);
 }
 
+// controls-16 (Dec 4, Steve): "the theremin tone doesn't stop", "it got
+// stuck once"; "i can't hit any green notes"; "speed dial takes a long time
+// to switch from forward to reverse"; "no visual feedback for holding down
+// speed knob for 1s".
+static void Controls16(){
+  printf("--- controls-16: stuck notes, the note grid, reset lights ---\n");
+  // The note queue: in order, through many wraps, full drops (never
+  // corrupts).
+  { KidSpscQueue<int, 8> q; int out=0, bad=0, n=0;
+    for(int i=0;i<1000;i++){ q.Push(i); if(!q.Pop(&out) || out!=i) bad++; }
+    for(int i=0;i<20;i++) if(q.Push(i)) n++;
+    Check(bad==0 && n==7, "the note queue keeps order through every wrap, and a full queue drops");
+    for(int i=0;i<7;i++){ q.Pop(&out); if(out!=i) bad++; }
+    Check(bad==0 && q.Empty(), "and what it kept comes out in order"); }
+  PowerOn(false);
+  // A lost note-off: the key watch lets the theremin go.
+  Press(Key(7)); Wait(100);
+  page->key_down_[Key(7)] = false; // its release never reached the audio
+  bool before=eng->KeyAwaitsRelease(Key(7)); Wait(200);
+  Check(before && !eng->KeyAwaitsRelease(Key(7)), "a key that is up never leaves the theremin sounding");
+  Wait(2000);
+  // Ringing all the way: gone in a few seconds, not 20.
+  eng->SetSynthRing(1.f);
+  Press(Key(7)); Wait(300); Release(Key(7));
+  int ms=0; for(; ms<20000; ms++){ bool on=false; for(auto& v: eng->voices_) if(v.active && v.sine) on=true; if(!on) break; Wait(1); }
+  printf("  ringing theremin gone %d ms after the key is let go\n", ms);
+  Check(ms>1000 && ms<5000, "a ringing theremin dies away in under 5 s");
+  eng->SetSynthRing(KidEngine::kSynthRingDef);
+  // Many fast presses: nothing left sounding.
+  for(int i=0;i<300;i++){ const uint16_t k=Key(7+(i*7)%18); Press(k); if(i%3) Wait(1); Release(k); }
+  Wait(3000);
+  { int on=0; for(auto& v: eng->voices_) if(v.active) on++; Check(on==0, "mashing keys leaves nothing sounding"); }
+  // The note grid: from a knob that is off the grid, every 4th slow click
+  // is exactly on a note, and a fast spin lands on notes.
+  hz=300.f; RecordWith(ToneAt, 1300);
+  page->SetKeysSpeedKnob(.537f); Wait(300);
+  auto OnNote=[](){ const float m=MiddleCPitch(); return fabsf(m-roundf(m))<.01f; };
+  int on=0; for(int i=0;i<8;i++){ Turn(0,1); Wait(300); if(OnNote()) on++; }
+  printf("  off the grid, 8 slow clicks: %d on a note (middle C %.3f)\n", on, MiddleCPitch());
+  Check(on==2, "slow clicks: every 4th one is exactly on a note");
+  { auto Col=[](int midi){ for(int sw=7; sw<=31; sw++) if(KidPage::key_map[sw]==midi) return (const float*)led_smt[KidPage::led_map[sw]]; return (const float*)nullptr; };
+    Turn(0,-1); Wait(20); // back onto the note it just passed
+    const int m=(int)roundf(MiddleCPitch()); const float* c=Col(m);
+    Check(OnNote() && c && c[1]>.2f && c[0]<.05f, "and that key shows green"); }
+  Spin(0, 1, 300); Wait(300); // a quarter off a note
+  Spin(0, -10, 8); Wait(300);
+  printf("  after a fast spin down: middle C %.3f\n", MiddleCPitch());
+  Check(OnNote(), "a fast spin lands on a note");
+  Spin(0, 10, 8); Wait(300);
+  printf("  and back up: middle C %.3f\n", MiddleCPitch());
+  Check(OnNote(), "up too");
+  // Forward to reverse: far fewer clicks than before.
+  Hold(KNOB1_SW, 1100); Wait(300);
+  int clicks=0; while(!eng->GetReverse() && clicks<400){ Turn(0,-1); clicks++; }
+  printf("  1x to reverse, slow: %d clicks\n", clicks);
+  Check(clicks<=95, "slow turns get from the tuned spot to reverse in under 100 clicks (was about 150)");
+  Hold(KNOB1_SW, 1100); Wait(300);
+  clicks=0; while(!eng->GetReverse() && clicks<400){ Spin(0,-1,6); clicks++; }
+  printf("  1x to reverse, spun: %d clicks\n", clicks);
+  Check(clicks<=30, "a fast spin gets there in about 25");
+  // Reset light: once held 1 s, knob 1's light blinks white until let go.
+  Press(KNOB1_SW); Wait(500);
+  const float* k1=led_pth[1]; int white=0, dark=0;
+  Check(!White(k1), "held under 1 s: no blink yet");
+  Wait(600);
+  for(int i=0;i<400;i++){ Wait(1); if(!(i%20)){ if(White(k1)) white++; else if(Dark(k1)) dark++; } }
+  printf("  knob 1 held past 1 s: white %d, dark %d of 20 looks\n", white, dark);
+  Check(white>=4 && dark>=4, "held 1 s: knob 1's light blinks white (let go to reset)");
+  Release(KNOB1_SW); Wait(50);
+  Check(!White(k1) && !eng->GetReverse() && PcErr(MiddleCPitch())<.05f, "let go: it resets, back in tune");
+  Press(KNOB6_SW); Wait(300); Turn(5, 3); Wait(900);
+  Check(!White(led_pth[KidPage::kPthVol]), "a knob turned while held doesn't blink (no reset)");
+  Release(KNOB6_SW); Wait(50);
+}
+
 int main(){
+  Controls16();
   SpeedKnobs();
   Autotune();
   Keeping();

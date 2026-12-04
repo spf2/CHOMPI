@@ -616,6 +616,7 @@ namespace chompi
                 const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
                 if(!steps)
                     turns = (int16_t)(turns * mult);
+                knob_mult_ = steps ? 1 : mult;
             }
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
@@ -853,6 +854,7 @@ namespace chompi
             int dir = 0;
         };
         KnobSpin knob_spin_[6];
+        int knob_mult_ = 1; // the last turn's speed-up (1..4), for knob 1's note grid
         static const uint32_t kAccelResetMs = 200;
         // Speed knobs (1 and 5): .01 per click, but a third of that in the
         // slow zone (0.01x .. 0.5x, either direction), so the slowest
@@ -884,8 +886,45 @@ namespace chompi
             if(enc_values_[0] == bend_knob_)
                 p = tune_p_;
             const int dir = turns > 0 ? 1 : -1;
-            for(int i = 0; i < (turns > 0 ? turns : -turns); i++)
-                p = KidEngine::BendStep(p, dir);
+            const int n = turns > 0 ? turns : -turns;
+            // controls-16 (Dec 4, Steve: "i can't hit any green notes with
+            // the speed dial tuning"): forward, from 0.5x up, a click
+            // moves along a grid laid on the sound's real notes, not on
+            // the knob. A slow click is a quarter note, so every 4th one
+            // is exactly on a note wherever the knob started (a kept
+            // sound's saved speed, a pitch a little off the autotune);
+            // a quicker turn moves a half note a click, and a fast spin
+            // one or two whole notes, landing on a note every click. Before, a click
+            // was a quarter note from wherever the knob was, so a start a
+            // little off the grid, or a spin's 2-click steps from half
+            // way, could stay between notes on every click.
+            const int mult = knob_mult_ < 1 ? 1 : knob_mult_;
+            const int detents = n / mult > 0 ? n / mult : 1;
+            float q = mult >= 4 ? 2.f : mult == 3 ? 1.f : (mult == 2 ? .5f : .25f);
+            // Below 0.5x a click is at least a whole note (BendStep's
+            // zones), still on the grid down to 0.25x.
+            const float lo_p = KidEngine::TunePathFromSpeed(.25f);
+            const float fine_p = KidEngine::TunePathFromSpeed(KidEngine::kBendFineFrom);
+            const bool below_fine = dir > 0 ? p < fine_p - 1e-3f : p <= fine_p + 1e-3f;
+            if(below_fine && q < 1.f)
+                q = 1.f;
+            if(p >= lo_p - 1e-3f && !(dir < 0 && p <= lo_p + 1e-3f))
+            {
+                float base = 60.f;
+                const bool pitched = engine_->GetGuideBaseMidi(&base);
+                // No pitch: the grid is laid on 1x instead.
+                const float origin = pitched ? base : 60.f;
+                const float f = origin + 12.f * log2f(KidEngine::SpeedFromTunePath(p));
+                float g = f / q;
+                g = dir > 0 ? floorf(g + 1e-3f) + (float)detents
+                            : ceilf(g - 1e-3f) - (float)detents;
+                p = daisysp::fclamp(p + (g * q - f), lo_p, KidEngine::kTuneTop);
+            }
+            else
+            {
+                for(int i = 0; i < n; i++)
+                    p = KidEngine::BendStep(p, dir);
+            }
             tune_p_ = p;
             enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
             ApplyKnob(0);
@@ -1295,6 +1334,20 @@ namespace chompi
         {
             const uint32_t now = now_;
 
+            // ---- key watch (controls-16) ----
+            // A key that is up must never leave a theremin (or a held,
+            // looping recording) sounding. If its note-off was lost on
+            // the way to the audio, send it again (Dec 4, Steve: the
+            // theremin "got stuck once"). Harmless when nothing is stuck:
+            // a released voice no longer counts.
+            if(now - key_watch_ms_ >= kKeyWatchMs)
+            {
+                key_watch_ms_ = now;
+                for(int sw = 7; sw <= 31; sw++)
+                    if(!key_down_[sw] && engine_->KeyAwaitsRelease(sw))
+                        engine_->QueueNoteOff(sw);
+            }
+
             // ---- knob 1 pushed -> the pitch guide ----
             // Shown while knob 1 is down (and on every turn), then held
             // 1 s and faded, so the 1 s hold that puts a sound back in
@@ -1472,17 +1525,12 @@ namespace chompi
         {
             if(slot < 0 || slot >= 25)
                 return;
-            // A sound waiting and a tap on a lit key (Dec 4, Steve: "it
-            // should flash white and retain the sample"): the key flashes
-            // white, the waiting sound stays, and the pick stays open so
-            // a hold on a key can still keep it.
-            if(engine_->TempWaiting() && engine_->SlotHasRecording(slot))
-            {
-                tap_flash_key_ = key;
-                tap_flash_start_ = now_;
-                select_armed_until_ = now_ + kSelectWindowMs;
-                return;
-            }
+            // A sound waiting and a tap on a lit key picks that key's
+            // sound and throws the waiting one away (controls-16, Dec 4,
+            // Steve: "it's hard to pick a sample b/c if the buffer is
+            // full, you have to clear it first ... picking a sample just
+            // discards the buffer"). This replaces controls-10's white
+            // flash that kept the waiting sound. SelectSlot drops it.
             if(!engine_->SlotHasRecording(slot))
             {
                 const bool can_keep = CanKeep();
@@ -2188,6 +2236,7 @@ namespace chompi
         // octave, flashing fast; below, in the bottom octave, flashing
         // slow. No confident pitch, or an empty slot -> nothing lights
         // (do not guess).
+        static constexpr float kOnNote = .1f; // semitones: green on the guide
         static constexpr int kGuideLowMidi = 48;  // C3, the lowest key
         static constexpr int kGuideHighMidi = 72; // C5, the highest key
         static const uint32_t kGuideFastFlashMs = 100; // on/off, above the keys
@@ -2206,7 +2255,9 @@ namespace chompi
             // Reverse doesn't change the pitch, so the sign is irrelevant.
             const float f = base_midi + 12.f * log2f(engine_->GetSpeedMagnitude());
             const float nearest = roundf(f);
-            if(fabsf(f - nearest) <= 0.25f)
+            // Green only ON the note (controls-16): knob 1's grid lands
+            // exactly on notes, so a quarter note off is amber now.
+            if(fabsf(f - nearest) < kOnNote)
             {
                 LightNote((int)nearest, 0.f, bright, 0.3f * bright); // green
                 return;
@@ -2256,7 +2307,7 @@ namespace chompi
             // A pad plays at its own pitch (no key ratio), shifted by knob 1.
             const float f = base_midi + 12.f * log2f(engine_->GetSpeedMagnitude());
             const int led = led_map[slot_swid_[slot]];
-            if(fabsf(f - roundf(f)) <= 0.25f)
+            if(fabsf(f - roundf(f)) < kOnNote)
                 SetSmtLedFloat(led, 0.f, bright, 0.3f * bright);
             else
                 SetSmtLedFloat(led, bright, bright * .65f, 0.f);
@@ -2808,20 +2859,6 @@ namespace chompi
                 }
             }
 
-            // A lit key tapped while a sound waits: two quick white
-            // flashes (the waiting sound stays).
-            if(tap_flash_key_ >= 0)
-            {
-                const uint32_t t = now_ - tap_flash_start_;
-                if(t >= kTapFlashMs)
-                    tap_flash_key_ = -1;
-                else
-                {
-                    const float w = (t / (kTapFlashMs / 4)) % 2 == 0 ? 1.f : 0.f;
-                    SetSmtLedFloat(led_map[tap_flash_key_], w, w, w);
-                }
-            }
-
             // Keeping a sound (Dec 4, Steve: "the key should turn blue, like
             // the blue sample moved. both blink until write is done, then
             // key turn solid"): the key goes blue at once and blinks with
@@ -3187,6 +3224,27 @@ namespace chompi
                 const float br = .15f + .85f * vol;
                 SetPthLedFloat(kPthVol, br, br, br); // white = master
             }
+
+            // Knob reset ready (controls-16, Dec 4, Steve: "there's no
+            // visual feedback for holding down speed knob for 1s"): once a
+            // knob has been held 1 s without a turn, its light blinks
+            // white fast until it's let go, and letting go resets it (the
+            // light then shows the reset value; knob 1's note guide lands
+            // on the tuned note). A turn while held cancels it, as before.
+            for(int k = 0; k < 6; k++)
+            {
+                const KnobHold& h = knob_hold_[k];
+                if(!h.held || h.turned || now_ - h.time < kKnobResetMs)
+                    continue;
+                const float w = ((now_ - h.time) / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
+                if(k == 4)
+                {
+                    SetPthLedFloat(5, w, w, w);
+                    SetPthLedFloat(6, w, w, w);
+                }
+                else
+                    SetPthLedFloat(k == 5 ? kPthVol : k + 1, w, w, w);
+            }
         }
 
         void DrawBattWarning()
@@ -3221,10 +3279,10 @@ namespace chompi
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
-        static const uint32_t kTapFlashMs = 480;      // lit key tapped with a sound waiting: two white flashes
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static const uint32_t kKnobResetMs = 1000;    // hold a knob ~1 s -> reset it (controls-9)
+        static const uint32_t kResetBlinkMs = 80;     // reset ready: the knob's light blinks white
         // Sample trim step per turn unit (ui.h sends 3 units per detent,
         // so ~1.2% of the recording per click — a 7 s recording moves
         // ~85 ms a click). Was .01 (3% a click, ~210 ms): too coarse to
@@ -3394,8 +3452,6 @@ namespace chompi
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;
         int store_blink_key_ = -1; // SwId blinking blue while storing
-        int tap_flash_key_ = -1;     // SwId flashing white: a lit key tapped while a sound waits
-        uint32_t tap_flash_start_ = 0;
         uint32_t store_blink_until_ = 0;
         uint32_t store_blink_start_ = 0; // blink phase starts on (blue)
         uint32_t store_solid_until_ = 0; // solid blue after the write
@@ -3468,6 +3524,8 @@ namespace chompi
         float quant_chunk_ = 0.f;
 
         bool key_down_[40] = {false};
+        uint32_t key_watch_ms_ = 0;
+        static const uint32_t kKeyWatchMs = 50; // key watch: 20 checks a second
 
         // Pitch guide: show until 1 s after the last knob-1 turn.
         uint32_t pitch_guide_until_ = 0;

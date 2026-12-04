@@ -128,12 +128,21 @@ static constexpr float  kKidLoopSeamSec   = .003f; // held-key loop seam fade
 // does with its auto-loop and sustain on). A quick tap plays it once.
 static constexpr bool   kKidHeldKeysLoop  = true;
 // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held key
-// played the attack once, then looped a ~0.1 s slice of the ringing tail.
-// On a voice that's a stutter (Dec 4), so it's off; the code stays behind
-// kKidSmartSustain in case it's wanted for plucks.
-static constexpr bool   kKidSmartSustain  = false;
+// plays the attack once, then loops the steady part after it. Dec 4 it
+// looped a ~0.1 s slice, a stutter on a voice, and was turned off, so a
+// held sung note replayed its attack every pass. controls-16 (Dec 4,
+// Steve: "the sustain for a singing note doesn't work well. you hear the
+// attack too much", "we agreed that if it could detect a note, that it
+// would use some smart sustain logic"): back on for sounds with a pitch,
+// looping up to 1 s of the steady part (whole pitch periods, cut where
+// the waveform matches, 30 ms crossfade), so the note holds without the
+// stutter. Sounds with no pitch keep looping the whole trimmed sound.
+static constexpr bool   kKidSmartSustain  = true;
+static constexpr bool   kKidSusUnpitched  = false; // no pitch: whole-sound loop
 static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
-static constexpr float  kKidSusLoopSec    = .10f;  // pitched loop ~100 ms
+static constexpr float  kKidSusLoopSec    = 1.f;   // pitched loop, up to 1 s
+static constexpr float  kKidSusXfadeSec   = .03f;  // pitched loop crossfade
+static constexpr float  kKidSusMinLoopSec = .15f;  // shorter: whole-sound loop instead
 static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
@@ -360,6 +369,52 @@ struct KidKeyRequest
     KidKeyRequest() {}
     KidKeyRequest(Type t, int k, int n, int s = -1)
         : type_(t), key_(k), midi_note_(n), stream_ch_(s) {}
+};
+
+// The note queue from the main loop (KidPage) to the audio interrupt
+// (controls-16, Dec 4, Steve: the theremin "got stuck once").
+// daisy::FIFO isn't safe across the interrupt: PushBack bumps its write
+// index past the end and only then wraps it, so an audio interrupt that
+// lands between the two sees a write index that the read index can never
+// reach. It then pops stale requests forever (the audio freezes on its
+// last buffer: a stuck tone), and a request can also be read before it
+// is fully written (an old note-on in place of a note-off). This is a
+// single-writer, single-reader ring: the writer fills the slot and only
+// then publishes the new index (release), the reader sees the index
+// before reading the slot (acquire), and neither index is ever out of
+// range. Full: the request is dropped (KidPage's key watch re-sends a
+// lost note-off).
+template <typename T, uint32_t N>
+class KidSpscQueue
+{
+public:
+    bool Push(const T& t)
+    {
+        const uint32_t w = w_.load(std::memory_order_relaxed);
+        const uint32_t next = (w + 1) % N;
+        if(next == r_.load(std::memory_order_acquire))
+            return false;
+        buf_[w] = t;
+        w_.store(next, std::memory_order_release);
+        return true;
+    }
+    bool Pop(T* t)
+    {
+        const uint32_t r = r_.load(std::memory_order_relaxed);
+        if(r == w_.load(std::memory_order_acquire))
+            return false;
+        *t = buf_[r];
+        r_.store((r + 1) % N, std::memory_order_release);
+        return true;
+    }
+    bool Empty() const
+    {
+        return r_.load(std::memory_order_acquire) == w_.load(std::memory_order_acquire);
+    }
+private:
+    T buf_[N];
+    std::atomic<uint32_t> w_{0};
+    std::atomic<uint32_t> r_{0};
 };
 
 enum class KidLoopState { EMPTY, ARMED, RECORDING, PLAYING, PAUSED, OVERDUBBING };
@@ -602,12 +657,20 @@ public:
         return rev ? -sp : sp;
     }
     // controls-14: knob 1 bends freely (no landing on notes), a quarter
-    // semitone a click from 0.25x to 2x (four clicks = one note, an
-    // octave in 48), a semitone below.
+    // semitone a click (four clicks = one note, an octave in 48).
+    // controls-16 (Dec 4, Steve: "speed dial takes a long time to switch
+    // from forward to reverse"): from 1x to reverse was about 150 clicks
+    // (a quarter note a click all the way down to 0.25x). Now a quarter
+    // note a click from 0.5x to 2x (the tuning range, an octave each
+    // way), a note a click from 0.25x to 0.5x, and 4 notes a click below
+    // 0.25x, where it's a growl, not a tune: about 85 slow clicks, and
+    // a fast spin gets there in about 20.
+    static constexpr float kBendFineFrom = .5f;  // quarter notes from here up
     static float BendStep(float p, int dir)
     {
         const float mag = fabsf(SpeedFromTunePath(p));
-        const float step = mag >= .2499f ? .25f : 1.f;
+        const float step = mag >= kBendFineFrom - .0001f ? .25f
+                         : (mag >= .2499f ? 1.f : 4.f);
         return daisysp::fclamp(p + (float)dir * step, -kTuneTop - kTuneRevGap, kTuneTop);
     }
     // Autotune (controls-12, Dec 4, Steve: "autotune the mapping to
@@ -1067,7 +1130,7 @@ public:
     {
         if(!temp_waiting_) return;
         temp_waiting_ = false;
-        request_fifo.PushBack(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
+        request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
     }
     // Select a slot for playback. Discards a waiting temp recording (per brief).
     void SelectSlot(int slot)
@@ -1076,7 +1139,7 @@ public:
         selected_slot_ = slot;
         picked_ = true;
         temp_waiting_ = false;
-        request_fifo.PushBack(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
+        request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
     }
     // The sound the knobs edit, or -1. Chromatic: the selected slot.
     // Per-key: the slot picked with CHOMPI + key (or just stored), so
@@ -1116,15 +1179,30 @@ public:
     // ---- note input (via FIFO; KidPage pushes, Prepare() pops in the ISR) ---
     void QueueNoteOn(int key, int midi_note, int stream_ch = -1)
     {
-        request_fifo.PushBack(KidKeyRequest(KidKeyRequest::Type::START, key, midi_note, stream_ch));
+        request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::START, key, midi_note, stream_ch));
     }
     void QueueNoteOff(int key)
     {
-        request_fifo.PushBack(KidKeyRequest(KidKeyRequest::Type::STOP, key, 0));
+        request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP, key, 0));
     }
     void StopAllVoices()
     {
-        request_fifo.PushBack(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
+        request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
+    }
+    // Key watch (controls-16): true while a voice on this key is still
+    // waiting for its key to be let go: the theremin before its release,
+    // or a held recording that loops until release. KidPage re-sends the
+    // note-off for a key that is up but still has one of these.
+    bool KeyAwaitsRelease(int key) const
+    {
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            const KidVoice& v = voices_[i];
+            if(v.active && v.key == key
+               && ((v.sine && v.env_target > 0.f) || (v.oneshot && v.held)))
+                return true;
+        }
+        return false;
     }
     bool IsKeyPlaying(int key) const
     {
@@ -1159,9 +1237,9 @@ public:
                             * v.ratio;
             }
         }
-        while(!request_fifo.IsEmpty())
+        KidKeyRequest req;
+        while(request_fifo.Pop(&req))
         {
-            KidKeyRequest req = request_fifo.PopFront();
             if(req.type_ == KidKeyRequest::Type::START)
                 StartVoice(req.key_, req.midi_note_, req.stream_ch_);
             else if(req.type_ == KidKeyRequest::Type::STOP)
@@ -1485,12 +1563,17 @@ public:
         const float peak = sus_lvl_[pk];
         if(peak < 100.f) // silence
             return;
-        // The attack ends where the level has settled to 70% of the peak:
-        // at least 20 ms after the peak, at most 150 ms.
+        // The attack ends where the level has settled to 70% of the peak
+        // AND has stopped falling (within 15% of the level 100 ms on, so
+        // a sung note's louder, breathy start isn't in the loop): at
+        // least 20 ms after the peak, at most 250 ms.
         const int32_t bmin = pk + (int32_t)(.02f * sr_ / B + .5f);
-        const int32_t bmax = pk + (int32_t)(.15f * sr_ / B + .5f);
+        const int32_t bmax = pk + (int32_t)(.25f * sr_ / B + .5f);
+        const int32_t ahead = (int32_t)(.1f * sr_ / B + .5f);
         int32_t t0b = bmin;
-        while(t0b < bmax && t0b < nb && sus_lvl_[t0b] > .7f * peak)
+        while(t0b < bmax && t0b < nb
+              && (sus_lvl_[t0b] > .7f * peak
+                  || (t0b + ahead < nb && sus_lvl_[t0b] > 1.15f * sus_lvl_[t0b + ahead])))
             t0b++;
         if(t0b >= nb - 2)
             return; // no tail to loop
@@ -1524,8 +1607,24 @@ public:
         {
             const float P = sr_ / key.f0;
             float want = kKidSusLoopSec * sr_;
+            // A fading sound (a pluck) loops only as far as it fades
+            // 1.5 dB, so the level doesn't swell back up at each pass; a
+            // steady sung note gets the whole second. Never under 0.1 s.
+            if(lnk < 0.f)
+            {
+                const float fade_cap = .1727f / -lnk; // ln(10^(1.5/20))
+                if(want > fade_cap)
+                    want = fade_cap;
+                if(want < .1f * sr_)
+                    want = .1f * sr_;
+            }
             if(want > avail * .8f)
                 want = avail * .8f;
+            // Too short a steady part (a word that dies away fast, like
+            // "key"): a short loop is a stutter, so the held key loops
+            // the whole sound instead.
+            if(want < kKidSusMinLoopSec * sr_)
+                return;
             int N = (int)(want / P + .5f);
             if(N < 1 && P <= avail * .9f)
                 N = 1;
@@ -1563,7 +1662,7 @@ public:
                 if(best > ls && ls - W > s)
                 {
                     const float L = (float)(best - ls);
-                    float xf = .01f * sr_;
+                    float xf = kKidSusXfadeSec * sr_;
                     if(xf < P)
                         xf = P;
                     if(xf > L * .5f)
@@ -1579,8 +1678,12 @@ public:
                 }
             }
         }
-        // No pitch (or no room for one period): loop the tail as it is,
-        // from the end of the attack to where it has faded.
+        // No pitch (or no room for one period): the held key loops the
+        // whole sound (controls-10) unless kKidSusUnpitched.
+        if(!kKidSusUnpitched)
+            return;
+        // Loop the tail as it is, from the end of the attack to where it
+        // has faded.
         float ls = T0, le = T1;
         if(le - ls < .03f * sr_)
             le = (float)e;
@@ -2777,7 +2880,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-15";
+    static constexpr const char* kKidFwTag = "controls-16";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3338,9 +3441,14 @@ public:
             if(voice.sine)
             {
                 // Theremin: a soft swell in, and a release from short
-                // (60 ms) to ringing (about 3 s) on knob 3.
+                // to ringing on knob 3. dec_sec here is the fade's time
+                // constant: the tone is gone (-60 dB) after about 7 of
+                // them. controls-16 (Dec 4, Steve: "the theremin tone
+                // doesn't stop"): it was .06 to 3.06 s, so a ringing
+                // theremin took up to 20 s to die away; now it is gone in
+                // about 0.15 s (short) to 4 s (ringing).
                 atk_sec = .02f + .06f * synth_wobble_;
-                dec_sec = .06f + 3.f * synth_ring_ * synth_ring_;
+                dec_sec = .02f + .55f * synth_ring_ * synth_ring_;
             }
             const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
             const float r = voice.fast_release ? kKidFastReleaseSec : dec_sec;
@@ -4775,7 +4883,7 @@ private:
 
     KidVoice voices_[kKidMaxPoly];
     uint32_t voice_seq_ = 0; // KidVoice::seq counter
-    daisy::FIFO<KidKeyRequest, 32> request_fifo;
+    KidSpscQueue<KidKeyRequest, 64> request_fifo; // main loop -> audio ISR
 
     daisysp::Reverb* reverb_ = nullptr;
     chompi::InterpolatedDelayLine del_;

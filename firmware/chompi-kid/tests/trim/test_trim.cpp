@@ -178,13 +178,19 @@ int main(){
     Check(fabsf(note()-61.5f)<.01f, "and it stays between notes where he leaves it");
     for(int i=0;i<6;i++) turn(-1);
     Check(fabsf(note()-60.f)<.01f, "turning back the same clicks returns exactly");
-    float max_click=0, prev=sp(); bool reached_rev=false;
+    // controls-16: a quarter note a click from 0.5x up, a note from
+    // 0.25x to 0.5x, 4 notes below (a growl, not a tune), so forward to
+    // reverse is about 85 clicks, not 150.
+    float max_click=0, max_low=0, prev=sp(); bool reached_rev=false; int to_rev=0;
     for(int i=0;i<600;i++){ turn(-1); const float now=sp();
-      if(now<0) reached_rev=true;
-      if((now<0)==(prev<0)) max_click=fmaxf(max_click, fabsf(12.f*log2f(fabsf(now)/fabsf(prev))));
+      if(now<0 && !reached_rev){ reached_rev=true; to_rev=i+1; }
+      if((now<0)==(prev<0)){ const float d=fabsf(12.f*log2f(fabsf(now)/fabsf(prev)));
+        if(fminf(fabsf(now),fabsf(prev))>=.4999f) max_click=fmaxf(max_click,d); else max_low=fmaxf(max_low,d); }
       prev=now; }
-    printf("  bend: largest click %.2f semitones\n", max_click);
-    Check(max_click<=1.01f, "every click moves the pitch a semitone or less, anywhere on the knob");
+    printf("  bend: largest click %.2f semitones from 0.5x up, %.2f below; 1x to reverse %d clicks\n", max_click, max_low, to_rev);
+    Check(max_click<=.251f, "from 0.5x up every click is a quarter note");
+    Check(max_low<=4.01f, "below, at most 4 notes a click");
+    Check(to_rev>0 && to_rev<=90, "forward to reverse takes 90 clicks or fewer (was about 150)");
     Check(reached_rev, "turning left all the way plays backwards");
     int n=0; float q=KidEngine::TunePathFromSpeed(1.f); while(KidEngine::SpeedFromTunePath(q)<1.999f){ q=KidEngine::BendStep(q,1); n++; }
     printf("  clicks: 1x to 2x %d\n", n);
