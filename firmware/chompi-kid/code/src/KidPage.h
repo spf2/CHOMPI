@@ -1,81 +1,56 @@
 /** @file KidPage.h
  *  @brief The one and only UI page for the KID firmware.
  *
- *  No menu, no presets, no MIDI — just the gestures in the design brief:
- *    - Toggle switch flips the keyboard mode: chromatic (one slot played
- *      across the keys) vs per-key (each key plays its own slot). Both
- *      modes share the same 25 slots, one per key (black and white).
- *    - Tap CHOMPI, tap a key -> select that slot (chromatic) / arm a store.
- *    - Tap CHOMPI, hold a key ~1 s -> store (temp, else the playing loop
- *      as a mixed-down sample, else clear the slot back to sine).
- *    - Hold CHOMPI ~1 s -> record into the temp buffer. Source is
- *      automatic: a playing loop -> resample (master output); else
- *      line-in if a cable is plugged in (jack detect), else the mic.
- *      Release stops; the recording is auto-trimmed (statistical,
- *      non-destructive) the moment it stops. Double-tap CHOMPI (two
- *      taps within ~400 ms) starts a LATCHED recording instead — it
- *      keeps going with no button held until a tap stops it.
- *    - Yellow loop key: tap to arm-record / close (always-extend snap) /
- *      overdub. The loop starts at the FIRST key press, not the yellow
- *      tap; closing with no notes = no loop. Hold yellow + turn the big
- *      knob (controls-8): left turns layers off, newest first, down to
- *      the first loop and then silence; right turns them back on. The
- *      white keys show the levels while yellow is held. A new layer or
- *      loop drops what was turned off; at silence, yellow starts a new
- *      loop. Holding yellow alone does nothing. Hold yellow + turn knob 4 ->
- *      toggle the FX pre/post setting for the next loop (post = the loop
- *      records dry and plays through the master FX, the default; pre =
- *      the loop bakes in whatever FX is on at record time and plays back
- *      bypassing the master FX). Once per hold; the turn suppresses the
- *      tap / undo / delete-all for that hold. The loop LED shows the
- *      pending mode while held (amber = pre, dim red = post) and the
- *      loop's stored mode once it is playing (dim amber = pre).
- *    - Blue play key: tap to play/pause. Hold while paused -> jump to start.
- *    - Knob 1: speed/pitch normally; TEMPO while recording a loop
- *      (60-140 BPM, default 100). A plain turn slides, then lands on
- *      the closest in-tune note (from the sound's detected pitch) when
- *      the knob stops; press and rotate tunes freely, no landing.
- *      The pitch guide lives on the piano keys (amber between notes,
- *      green on the note).
- *    - Knobs 2/3: trim — the loop (fine, like a sample) when one is playing, the
- *      waiting temp (both modes), or the selected slot (chromatic only).
- *      Push either knob to switch the pair to the envelope page: knob 2
- *      = attack (fade-in, 0..1 s), knob 3 = decay (fade-out, 5 ms..2 s),
- *      per slot, saved. The loop has no envelope. Trim rings are
- *      yellow/orange (red past the sound boundary); envelope rings are
- *      cyan. The timing display (waveform + playhead on the 15 white
- *      keys) follows the trim target: green playhead for loops, blue
- *      for samples. The playhead is interpolated across the two
- *      adjacent keys so it glides smoothly (15 keys is coarse).
- *    - Knob 4 FX: push cycles echo / lo-fi / filter / warble; each keeps
- *      its own amount, all default off (the filter's off is the middle,
- *      open). Hold ~3 s resets all FX. There is no bypass hold any more.
- *      Hold-and-rotate on the echo page adjusts the delay time
- *      (0.1..1 s, default 0.375 s); on the filter page it adjusts the
- *      resonance (0..0.9, default 0.35); on the warble page it adjusts
- *      the tape modulation depth (0..1, default 1 = the full pitch
- *      wobble) — momentary, release returns the knob to FX amount; a
- *      turn while held suppresses the page cycle and the reset for
- *      that hold.
- *    - Knob 5 loop speed, knob 6 volume (momentary press-and-turn:
- *      turn alone = master, turn while pressed = loop / sample).
- *    - Hold any knob ~3 s -> reset that knob to its default (knob 1
- *      speed 1x / tempo 100 BPM; knob 2 start trim -> auto-trim, attack
- *      -> 0; knob 3 end trim -> auto-trim, decay -> 75 ms; knob 4 all FX
- *      off, page echo, delay time / resonance / depth defaults; knob 5 loop speed -> 1x; knob 6
- *      ALL THREE volume targets -> their defaults (master .7, loop .8,
- *      sample 1.0)). The ring fills up as
- *      you hold (brightness ramps 0 -> 1 over the 3 s) so the reset is
- *      visible before it triggers. A turn while held cancels it
- *      (turning = adjusting). Reset-all needs no gesture — a power cycle resets
- *      everything (deterministic boot).
- *    - Boot: a one-shot chaotic rainbow flash across the white
- *      keys only (~1.5 s), resolving into a smiley face (two
- *      eyes + a smile whose teeth show the battery: missing teeth =
- *      lower charge, filling in while charging), then fading to normal
- *      (~0.4 s). Purely visual, the device is playable underneath
- *      it, and a key press ends the animation early (flashing or
- *      smile).
+ *  No menu, no presets, no MIDI. The controls (controls-9, Dec 4; the
+ *  Claude Doc "CHOMPI kid controls, from scratch" is the spec):
+ *    - Toggle switch: chromatic (one sound across the keys) or per-key
+ *      (each key plays its own sound). Both modes share the 25 keys'
+ *      sounds. Lit means full, dark means empty; in per-key mode an
+ *      empty key is silent.
+ *    - CHOMPI hold: record (walkie-talkie) while held, up to 7 s. The
+ *      capture starts at the press (pre-roll), the hold turns it into
+ *      the recording after ~1 s, and letting go stops it. The new sound
+ *      waits (blue) and plays on the keys until it's kept or thrown away.
+ *      Source is automatic: a playing loop -> resample; else line-in if
+ *      a cable is plugged in; else the mic.
+ *    - CHOMPI tap: pick a key next (5 s). Then:
+ *        tap a lit key      -> play that sound (a waiting sound is dropped)
+ *        tap an empty key   -> the theremin (chromatic, nothing waiting)
+ *        hold a key 1 s     -> keep the waiting sound (or the picked loop)
+ *                              there, over what it had; key and CHOMPI
+ *                              blink blue until it's written
+ *        hold a lit key 2 s -> clear it (nothing waiting); blinks white
+ *        tap yellow         -> the knobs edit the loop
+ *      Two taps end the pick. Three taps arm hands-free: CHOMPI blinks
+ *      red, recording starts at the first loud sound and stops on a tap
+ *      or at 7 s; 10 s of quiet disarms it.
+ *    - CHOMPI tap, then hold 2 s with a sound waiting: throw it away
+ *      (CHOMPI blinks white, then goes dark). Nothing waiting: the hold
+ *      records as usual.
+ *    - Yellow tap: arm a loop (it starts at the first key), close it on
+ *      the next whole beat, or start / stop a layer. Hold yellow + turn
+ *      the big knob: left turns layers off (newest first, down to the
+ *      first loop, then silence), right turns them back on; a new layer
+ *      or loop drops what was turned off, and at silence yellow starts a
+ *      new loop. Hold yellow + turn knob 4: FX pre/post for the next
+ *      loop. Holding yellow alone does nothing.
+ *    - Blue tap: play / pause (a tape wind-down / wind-up). A hold does
+ *      nothing.
+ *    - Knob 1: pitch. A turn slides and lands on the nearest in-tune
+ *      note; press and turn is free. Tempo while a loop is armed or
+ *      recording.
+ *    - Knobs 2/3: start / end of the picked loop, the waiting sound, or
+ *      the picked sound. A tap on either flips both to the fades
+ *      (attack / decay) for 5 s. On the theremin: wobble and ring.
+ *    - Knob 4: effect amount; tap for the next effect (echo, lo-fi,
+ *      filter, warble); press and turn for its second setting.
+ *    - Big knob: loop speed; press and turn steps in 5ths and octaves
+ *      while playing;
+ *      scrub while paused, press and turn for the loop's fade-out.
+ *    - Knob 6: volume; press and turn for the loop or the picked sound.
+ *    - Hold any knob ~1 s without turning, then let go: reset it (knob 4
+ *      resets every effect, knob 6 every volume).
+ *    - Boot: a smile (the teeth show the battery); a key ends it.
  *
  *  Hold timing lives here (Draw runs at the canvas rate, ~60 Hz) because
  *  the audio engine must never block on a button. The engine does the
@@ -337,8 +312,7 @@ namespace chompi
                     }
                     // A long hold that did not start a recording (e.g. the
                     // temp buffer filled first) is neither tap nor record.
-                    // A tap's pre-roll is thrown away (a double tap's
-                    // second press became the latched recording above).
+                    // A tap's pre-roll is thrown away.
                     engine_->CancelPreroll();
                 }
                 return true;
@@ -640,7 +614,7 @@ namespace chompi
                 {
                     // Press and rotate: free tuning, the continuous slide
                     // (any pitch in between, the chipmunk glide, reverse).
-                    // The turn already cancelled the ~3 s reset above.
+                    // The turn already cancelled the reset above.
                     enc_values_[0] = StepSpeedKnob(enc_values_[0], turns);
                     ApplyKnob(0);
                     pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
@@ -783,7 +757,7 @@ namespace chompi
                 // While the loop is playing, hold-and-rotate is pitch
                 // quantize (below); while paused the knob is scrub, so
                 // the held turn is free for decay. The turn already
-                // cancelled the ~3 s reset above.
+                // cancelled the reset above.
                 engine_->SetLoopDecay(engine_->GetLoopDecay()
                                       + (float)turns * .01f);
                 decay_show_until_ = daisy::System::GetNow() + kDecayShowMs;
@@ -803,8 +777,8 @@ namespace chompi
                 // loop speed steps (5ths / octaves), like TAPE
                 // quantizing the looper pitch. While paused the knob is
                 // scrub, not quantize. The turn already cancelled the
-                // ~3 s reset above.
-                QuantizeStep(1, turns);
+                // reset above.
+                QuantizeLoopStep(turns);
                 return true;
             }
             if(encoderID == 5)
@@ -920,54 +894,43 @@ namespace chompi
             if(pitch_guide_until_ < until)
                 pitch_guide_until_ = until;
         }
-        // One quantized pitch step on knob 1 (speed, knob 0) or knob 5
-        // (loop speed, knob 1): hold-and-rotate. Accumulates turns;
-        // every 4 turns multiplies the current ratio by a 5th (x1.4983
-        // up / x0.7492 down) or a 4th (x1.3348 up / x0.6674 down),
-        // alternating, so the pitch lands on 5ths and octaves like
-        // TAPE's quantized pitch: up 1x -> 1.5x -> 2x, down 1x -> 0.75x
-        // -> 0.5x and on down. Clamped to 1/16x..2x, like TAPE's
-        // quantized pitch; a step past the end is ignored (the chunk
-        // stays, so the next turn retries it). A reversed speed snaps
-        // forward on the first step. The knob position is synced to the
-        // new ratio so the continuous slide resumes from the quantized
-        // pitch on release. The pitch guide reads
-        // the live speed magnitude, so it shows the quantized pitch.
-        void QuantizeStep(int knob, int16_t turns)
+        // One quantized loop-speed step (hold and turn the big knob while
+        // the loop plays). Accumulates turns; every 4 turns multiplies
+        // the loop speed by a 5th (x1.4983 up / x0.7492 down) or a 4th
+        // (x1.3348 up / x0.6674 down), alternating, so it lands on 5ths
+        // and octaves like TAPE's quantized pitch: up 1x -> 1.5x -> 2x,
+        // down 1x -> 0.75x -> 0.5x and on down. Clamped to 1/16x..2x; a
+        // step past the end is ignored (the chunk stays, so the next turn
+        // retries it). A reversed speed snaps forward on the first step.
+        // The knob position is synced to the new ratio so a plain turn
+        // carries on from there.
+        void QuantizeLoopStep(int16_t turns)
         {
-            const int q = (knob == 0) ? 0 : 1;
-            quant_chunk_[q] += (float)turns * .25f;
-            if(quant_chunk_[q] < 1.f && quant_chunk_[q] > -1.f)
+            quant_chunk_ += (float)turns * .25f;
+            if(quant_chunk_ < 1.f && quant_chunk_ > -1.f)
                 return;
-            quant_chunk_[q] = roundf(quant_chunk_[q]);
-
-            const float cur = (knob == 0)
-                                  ? engine_->GetSpeedMagnitude()
-                                  : engine_->GetLoopSpeedMagnitude();
+            quant_chunk_ = roundf(quant_chunk_);
+            const float cur = engine_->GetLoopSpeedMagnitude();
             float mul;
-            if(quant_fifth_[q])
-                mul = quant_chunk_[q] < 0 ? .667419927085f : 1.33483985417f;
+            if(quant_fifth_)
+                mul = quant_chunk_ < 0 ? .667419927085f : 1.33483985417f;
             else
-                mul = quant_chunk_[q] < 0 ? .749153538438f : 1.49830707688f;
+                mul = quant_chunk_ < 0 ? .749153538438f : 1.49830707688f;
             const float next = cur * mul;
             if(next > 2.f || next < .0625f)
                 return; // past the end: ignore (chunk stays, retried next turn)
-            quant_fifth_[q] = !quant_fifth_[q];
-            quant_chunk_[q] = 0.f;
-
-            // Sync the knob position to the new ratio (the forward part
-            // of the knob curve, KidEngine::SpeedToKnob).
-            const float pos = KidEngine::SpeedToKnob(next);
-            if(knob == 0)
-            {
-                engine_->SetSpeedRatio(next);
-                enc_values_[0] = pos;
-            }
-            else
-            {
-                engine_->SetLoopSpeedRatio(next);
-                enc_values_[4] = pos;
-            }
+            quant_fifth_ = !quant_fifth_;
+            quant_chunk_ = 0.f;
+            engine_->SetLoopSpeedRatio(next);
+            enc_values_[4] = KidEngine::SpeedToKnob(next);
+        }
+        // Knob 1's position for the keys' pitch, applied at once (no
+        // landing on a note pending from an earlier turn).
+        void SetKeysSpeedKnob(float v)
+        {
+            enc_values_[0] = v;
+            engine_->SetSpeedKnob(v);
+            snap_pending_ = false;
         }
 
         // Knob 1 is the tempo knob only while the first take of a loop is
@@ -1114,7 +1077,7 @@ namespace chompi
             }
         }
 
-        // Reset one knob to its default (the ~3 s hold gesture). The
+        // Reset one knob to its default (hold it ~1 s, then let go). The
         // defaults are the boot values: knob 1 speed 1x / tempo 100 BPM;
         // knob 2 start trim -> the auto-trim value, attack -> 0; knob 3
         // end trim -> the auto-trim value, decay -> 75 ms; knob 4 all FX
@@ -1137,14 +1100,7 @@ namespace chompi
                         ApplyKnob(0);
                     }
                     else
-                    {
-                        enc_values_[0] = .5f; // centre = 1x
-                        ApplyKnob(0);
-                    }
-                    // Reset the quantize alternation too, so the next
-                    // hold-and-rotate step from 1x is a 5th.
-                    quant_fifth_[0] = false;
-                    quant_chunk_[0] = 0.f;
+                        SetKeysSpeedKnob(.5f); // centre = 1x
                     break;
                 case 1:
                 case 2:
@@ -1237,12 +1193,12 @@ namespace chompi
                     ApplyKnob(4);
                     // Reset the quantize alternation too, so the next
                     // hold-and-rotate step from 1x is a 5th.
-                    quant_fifth_[1] = false;
-                    quant_chunk_[1] = 0.f;
+                    quant_fifth_ = false;
+                    quant_chunk_ = 0.f;
                     break;
                 case 5:
                 {
-                    // No mode state anymore: a 3 s hold without turning
+                    // No mode state anymore: a ~1 s hold without turning
                     // resets ALL THREE volume targets to their defaults
                     // (master .7, loop .8, sample 1.0). The knob syncs
                     // to the current target's new default (forced — the
@@ -1321,8 +1277,8 @@ namespace chompi
             }
         }
 
-        // Record source is automatic, the same for hold and latched
-        // recording: a playing loop -> resample (master output); else
+        // Record source is automatic, the same for a hold and for
+        // hands-free: a playing loop -> resample (master output); else
         // line-in if a cable is plugged in (jack detect); else the mic.
         // No mode, no selector.
         KidRecordSource PickRecordSource()
@@ -1338,10 +1294,6 @@ namespace chompi
         {
             const uint32_t now = now_;
 
-            // ---- CHOMPI hold (~1 s) -> start a temp recording ----
-            // One recording per hold: when the 7 s buffer fills with
-            // CHOMPI still held, the recording stops and is kept; it
-            // used to start a new one at once, erasing it (Dec 3, Steve).
             // ---- tap, then hold CHOMPI 2 s -> throw the waiting sound away ----
             // From 300 ms (the white blink) it's no longer a tap: the key
             // pick the first tap started ends, and the taps stop counting.
@@ -1356,6 +1308,10 @@ namespace chompi
                 chompi_clear_done_ = true;
                 DiscardWaiting();
             }
+            // ---- CHOMPI hold (~1 s) -> start a temp recording ----
+            // One recording per hold: when the 7 s buffer fills with
+            // CHOMPI still held, the recording stops and is kept; it
+            // used to start a new one at once, erasing it (Dec 3, Steve).
             if(chompi_held_ && !chompi_clear_press_ && !chompi_hold_recorded_
                && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
@@ -1408,8 +1364,6 @@ namespace chompi
                 trim_is_envelope_ = false;
                 SyncTrimKnobs(true);
             }
-
-            // (Knobs reset on a double tap now, in OnButton.)
         }
 
         // ---- clean state for a new recording (Steve Dec 3) ----
@@ -1480,7 +1434,7 @@ namespace chompi
             return engine_->TempWaiting()
                 || (loop_picked_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent());
         }
-        // Two CHOMPI taps (option B): throw the waiting sound away. The
+        // Tap, then hold CHOMPI 2 s: throw the waiting sound away. The
         // keys go back to the sound picked before, with its own speed,
         // or to the theremin if none was.
         void DiscardWaiting()
@@ -1494,13 +1448,7 @@ namespace chompi
             if(had)
                 ApplySoundSettings(engine_->GetSlotSettings(sel));
             else
-            {
-                enc_values_[0] = .5f;
-                engine_->SetSpeedKnob(enc_values_[0]);
-                quant_fifth_[0] = false;
-                quant_chunk_[0] = 0.f;
-                snap_pending_ = false;
-            }
+                SetKeysSpeedKnob(.5f);
             ResetCommonPageState();
             HideTimingDisplay();
         }
@@ -1539,12 +1487,7 @@ namespace chompi
                 if(engine_->SlotHasRecording(slot))
                     ApplySoundSettings(engine_->GetSlotSettings(slot));
                 else
-                {
-                    // The synth: normal pitch to start.
-                    enc_values_[0] = .5f;
-                    engine_->SetSpeedKnob(enc_values_[0]);
-                    snap_pending_ = false;
-                }
+                    SetKeysSpeedKnob(.5f); // the synth: normal pitch to start
                 ResetCommonPageState();
             }
         }
@@ -1582,23 +1525,13 @@ namespace chompi
             engine_->SelectSlot(slot);
             if(switching && engine_->SlotHasRecording(slot))
             {
-                enc_values_[0] = engine_->GetSlotSettings(slot).speed_knob;
-                engine_->SetSpeedKnob(enc_values_[0]);
-                quant_fifth_[0] = false;
-                quant_chunk_[0] = 0.f;
-                snap_pending_ = false;
-                last_settings_ = CurrentSoundSettings();
-                engine_->SetCurrentSettings(last_settings_);
+                ApplySoundSettings(engine_->GetSlotSettings(slot));
                 ResetCommonPageState();
             }
         }
         void ApplySoundSettings(const KidSoundSettings& st)
         {
-            enc_values_[0] = st.speed_knob;
-            engine_->SetSpeedKnob(enc_values_[0]);
-            quant_fifth_[0] = false;
-            quant_chunk_[0] = 0.f;
-            snap_pending_ = false;
+            SetKeysSpeedKnob(st.speed_knob);
             last_settings_ = CurrentSoundSettings();
             engine_->SetCurrentSettings(last_settings_);
         }
@@ -1663,10 +1596,7 @@ namespace chompi
         // itself is reset then (its own position), never the tempo.
         void ResetForNewSample()
         {
-            enc_values_[0] = .5f;
-            engine_->SetSpeedKnob(enc_values_[0]);
-            quant_fifth_[0] = false;
-            quant_chunk_[0] = 0.f;
+            SetKeysSpeedKnob(.5f);
             ResetCommonForNewRecording();
         }
         // New loop: loop speed (knob 5) back to 1x and loop volume back
@@ -2855,7 +2785,7 @@ namespace chompi
             // like the key) > saving (blinking blue, in step with the
             // destination key) > armed (blinking blue) > temp waiting
             // (solid blue) > loop playing (solid green/teal) > off.
-            // A failed settings save (kid_meta.bin) also shows solid red
+            // A failed settings save (kid_meta.dat) also shows solid red
             // for 3 s: otherwise it would be invisible until the next boot.
             if(engine_->MetaSaveFailedRecently(now_))
                 store_failed = true;
@@ -3158,8 +3088,6 @@ namespace chompi
                 const float br = .15f + .85f * vol;
                 SetPthLedFloat(kPthVol, br, br, br); // white = master
             }
-
-            // (Knobs reset on a double tap now: no hold fill.)
         }
 
         void DrawBattWarning()
@@ -3188,7 +3116,7 @@ namespace chompi
 
         // ---- hold timings (all ms) ----
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
-        static const uint32_t kDoubleTapMs = 400;     // two CHOMPI taps -> latch record
+        static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: two end the pick, three arm hands-free
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds that clear: CHOMPI then a key with a sound; tap then hold CHOMPI
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a key (sound waiting) -> keep it there
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
@@ -3322,7 +3250,7 @@ namespace chompi
         int last_env_slot_ = -1;
         // Per-slot trim persistence: the meta file is written 1 s after
         // the knob stops moving, so a fast spin writes once. (Trim turns
-        // used not to persist at all — only env/vol did. The ~3 s reset
+        // used not to persist at all — only env/vol did. The knob reset
         // needs the trim to stick, so trim gets the same treatment.)
         bool trim_dirty_ = false;
         KidSoundSettings last_settings_;
@@ -3346,7 +3274,8 @@ namespace chompi
 
         uint32_t now_ = 0;
 
-        // CHOMPI hold-to-record / tap-to-select / double-tap to latch.
+        // CHOMPI: hold to record, taps to pick a key or arm hands-free,
+        // tap then hold to throw a waiting sound away.
         bool chompi_held_ = false;
         bool chompi_hold_recorded_ = false; // this hold already recorded
         bool chompi_clear_press_ = false;   // tap, then this hold: clear the waiting sound
@@ -3355,7 +3284,7 @@ namespace chompi
         uint32_t chompi_press_time_ = 0;
         uint32_t select_armed_until_ = 0;
         uint32_t select_shown_at_ = 0; // the pick lights wait out the tap window
-        int chompi_taps_ = 0;          // CHOMPI taps in a row (option B)
+        int chompi_taps_ = 0;          // CHOMPI taps in a row
         int gesture_key_ = -1;         // key pressed after a CHOMPI tap, until let go
         uint32_t last_chompi_tap_time_ = 0;
 
@@ -3386,7 +3315,7 @@ namespace chompi
         bool chompi_swallow_ = false;   // this CHOMPI press only disarmed
         uint32_t fade_page_touch_ms_ = 0;
 
-        // Per-knob push-and-hold (for the ~3 s reset gesture). One entry
+        // Per-knob push-and-hold (for the ~1 s reset). One entry
         // per knob (encoder ID 0..5).
         // `turned` means the knob was turned while held: turning is
         // adjusting, not resetting, so it suppresses the reset (and, for
@@ -3424,15 +3353,10 @@ namespace chompi
             return true;
         }
         KnobHold knob_hold_[6];
-        // Knob 4 (FX) push: short = cycle page, long = bypass.
-
-        // Pitch quantize (hold-and-rotate on knob 1 / knob 5): every 4
-        // knob turns steps the pitch by one musical interval,
-        // alternating a 5th and a 4th (TAPE's ladder), so it lands on
-        // 5ths and octaves. [0] = knob 1 (speed), [1] = knob 5 (loop
-        // speed). The chunk accumulates turns (0.25 per turn); the
-        // fifth flag is which interval the next step uses.
-        bool  quant_fifth_[2] = {false, false};
+        // Loop-speed quantize (QuantizeLoopStep): the chunk accumulates
+        // turns (0.25 per turn); the fifth flag is which interval the
+        // next step uses.
+        bool  quant_fifth_ = false;
         // Knob 1 snap: a plain turn waiting to land on its note, when it
         // last turned, and the knob value it left (if the knob changed
         // some other way since, the landing is skipped).
@@ -3447,7 +3371,7 @@ namespace chompi
         // long enough that steady turning slides, short enough that the
         // landing feels like part of letting go.
         static const uint32_t kSnapSettleMs = 200;
-        float quant_chunk_[2] = {0.f, 0.f};
+        float quant_chunk_ = 0.f;
 
         bool key_down_[40] = {false};
 

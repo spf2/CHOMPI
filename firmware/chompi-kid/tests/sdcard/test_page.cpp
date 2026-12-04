@@ -14,7 +14,7 @@ extern int g_stack_xfers, g_unaligned_xfers;
 static const size_t BS = 24;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2), pre(kKidSlotFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
 static KidEngine* eng=nullptr;
@@ -54,7 +54,7 @@ static void PowerOn(bool perkey, int wait_ms = 11000){
   hw.toggle = perkey;
   std::fill(slots.begin(),slots.end(),0); std::fill(tmp.begin(),tmp.end(),0);
   page->Init(eng, &hw); // chompi_main: ui.Init before engine.Init
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),tone.data(),pre.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data());
   eng->BeginSlotLoad();     // first MainLoop pass after booting
   Wait(wait_ms);            // slot loading and (by default) the 10 s boot smile
 }

@@ -11,7 +11,7 @@ static const size_t BS = 24;
 static KidEngine eng;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
 static std::vector<float> cap;
@@ -27,7 +27,7 @@ static void Run(size_t blocks){
 static int fails=0;
 static void Check(bool ok,const char* what){ printf("%s %s\n", ok?"PASS":"FAIL", what); if(!ok) fails++; }
 int main(){
-  eng.Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),tone.data());
+  eng.Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data());
   Run(200);
   in_amp=0.3f; eng.StartTempRecord(KidRecordSource::MIC); Run(4000); eng.StopTempRecord(); in_amp=0; // 2 s
   eng.PollAutoTrim(); Run(10);

@@ -4,21 +4,22 @@
  *  25 RAM slots (one per key, shared across chromatic and per-key modes):
  *   - Mic-sourced slots are RAM-loaded (~7 s each), loaded from
  *     kid_01..kid_25.wav at boot, written back to SD only on an explicit
- *     store. Empty slot = sine wave.
+ *     store. An empty key plays the theremin (chromatic) or nothing
+ *     (per-key).
  *   - Loop-sourced slots are STREAMED from SD (TAPE-style): the file is
  *     read in 8192-frame chunks by the main loop into per-voice ring
  *     buffers, so a stored loop is not capped by the ~7 s RAM slot size.
  *     Which slots are loop-sourced (and their trim/boundaries/waveform/
- *     pitch/volume/attack/decay) is persisted in kid_meta.bin, read at boot.
+ *     pitch/volume/attack/decay) is persisted in kid_meta.dat, read at boot.
  *   - A slot holding a saved loop LOOPS when its key is pressed (press
  *     again to stop); a slot holding a mic recording plays ONCE through
  *     to its end — lifting the key never cuts it off (ring-out); only
- *     the sine (empty slot) stops on release. The temp recording is a
+ *     the theremin (empty key) stops on release. The temp recording is a
  *     one-shot too: it plays once, like the mic slot it will become.
  *     Behaviour follows the sound, not the key.
  *   - Per-slot volume (knob 6, press-and-turn on the selected slot):
  *     each slot has its own volume (0..3, default 1), set on the
- *     selected slot and stored in kid_meta.bin. It scales the voice in
+ *     selected slot and stored in kid_meta.dat. It scales the voice in
  *     the mix, inside the master volume cap. A playing voice follows
  *     the knob live. At store time the volume is set by gentle
  *     auto-balance (see BalanceGainForPeak): only recordings far
@@ -35,26 +36,28 @@
  *     attack (fade-in at the sample start, 0..1 s), knob 3 = decay
  *     (fade-out at the sample end, 5 ms..2 s, default 75 ms). The loop
  *     has no envelope (it is a mix, not a voice). Attack/decay are
- *     stored per slot in kid_meta.bin; the rings turn cyan on the
+ *     stored per slot in kid_meta.dat; the rings turn cyan on the
  *     envelope page (trim page is yellow/orange).
  *   - A temp record buffer (hold CHOMPI): mic, line-in (jack detect), or
  *     the master output when a loop is playing (automatic resample).
  *     Immediately playable. Auto-trimmed (statistical, non-destructive)
  *     the moment recording stops. YIN pitch detection runs at the same
  *     moment (main loop, never the ISR): a confident pitch is stored in
- *     the temp/slot meta, corrects playback to concert pitch
- *     (2^(-cents/1200)), and drives the pitch guide; no confident pitch
- *     (drums, chords, noise) leaves the sample uncorrected and the guide
- *     neutral. Loop-sourced slots never get a pitch (polyphonic).
- *   - A one-button looper with snapshot undo (copy loop -> backup before
- *     each overdub; undo restores the backup). The loop starts at the
- *     FIRST key press (not the yellow tap) and always closes on a whole
- *     beat (always-extend snapping). Tempo 60-140 BPM, default 100.
+ *     the temp/slot meta and drives the pitch guide and knob 1's landing
+ *     on a note. Playback is never retuned: a flat recording plays flat
+ *     until he tunes it. No confident pitch (drums, chords, noise) leaves
+ *     the guide neutral. Loop-sourced slots never get a pitch.
+ *   - A one-button looper with layers: each overdub is a level of its
+ *     own (the loop as heard, copied, with the new layer on top), so
+ *     layers can be turned off and back on (StepLoopLayers); the first
+ *     loop + 8 layers, then the oldest merges into the first loop. The
+ *     loop starts at the FIRST key press (not the yellow tap) and always
+ *     closes on a whole beat (always-extend snapping). Tempo 60-140 BPM,
+ *     default 100.
  *   - FX knob (knob 4) with 4 pages: echo (delay+reverb), lo-fi, filter,
  *     warble. All default to OFF; each remembers its own amount and they
- *     stack. Long press bypasses all FX (amounts preserved).
- *     FX is applied to the master mix (live keys + loop) — what he hears
- *     is what the loop records.
+ *     stack. Post (default): the loop records dry and plays through the
+ *     FX; pre: the loop bakes in the FX at record time.
  *
  *  Threading: the audio ISR calls Prepare() then Process(). The main loop
  *  (KidPage / chompi_main) calls the setters and the file state machines
@@ -75,10 +78,10 @@
  *  even with the volume knob all the way up. A limiter sits on the final
  *  output as a second safety net.
  *
- *  Trim convention: start_trim_/end_trim_ are fractions (0..0.9) of the
- *  FULL recording length — start_frame = start_trim * len,
- *  end_frame = (1 - end_trim) * len. (v1 used half-length fractions;
- *  changed so auto-trim can preset any detected boundary.)
+ *  Trim convention: start_trim / end_trim are fractions of the FULL
+ *  recording length cut from the start and from the end — start_frame =
+ *  start_trim * len, end_frame = (1 - end_trim) * len — and always leave
+ *  at least kKidMinTrimWindow between them (ClampTrimPair).
  */
 #pragma once
 #include "daisy.h"
@@ -100,8 +103,6 @@ static constexpr float  kKidSampleRate    = 48000.f;
 static constexpr size_t kKidNumSlots      = 25;
 static constexpr size_t kKidSlotSec       = 7;  // seconds per RAM slot / temp
 static constexpr size_t kKidSlotFrames    = 48000 * kKidSlotSec;
-static constexpr size_t kKidDefaultToneSec  = 3;  // TAPE default: 3 s C4 tone
-static constexpr size_t kKidDefaultToneFrames = 48000 * kKidDefaultToneSec;
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
 static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
 // Loop layers (Dec 4, Steve: hold yellow + turn the big knob peels them).
@@ -123,7 +124,9 @@ static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
 static constexpr size_t kKidDelayFrames   = 48000; // 1 s stereo delay line
 static constexpr float  kKidLoopSeamSec   = .003f; // held-key loop seam fade
 // Smart sustain (Dec 3, Steve picked the "smart tail loop"): a held key
-// plays the attack once, then loops a slice of the ringing tail.
+// plays the attack once, then loops a slice of the ringing tail. Off
+// since controls-9 (held keys play once, to their end); the code stays
+// behind kKidHeldKeysLoop in case a held-key loop comes back.
 static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
 static constexpr bool   kKidHeldKeysLoop  = false; // controls-9: held keys play once
 static constexpr float  kKidSusLoopSec    = .10f;  // pitched loop ~100 ms
@@ -157,7 +160,7 @@ static constexpr float kKidTempoDefBpm = 100.f;
 
 // Per-slot envelope (knobs 2/3, second page): attack = fade-in at the
 // sample start, decay = fade-out at the sample end. Stored in seconds
-// in the slot meta (kid_meta.bin v4). Knob position maps quadratically
+// in the slot meta (kid_meta.dat v4). Knob position maps quadratically
 // (pos^2) so the useful short times get most of the knob's travel.
 // Attack 0 = immediate (a 2 ms de-click floor); decay defaults to a
 // gentle 75 ms tail — not the abrupt ~5 ms cut the old fixed fade gave.
@@ -215,13 +218,13 @@ enum class KidSlotSource : uint8_t { EMPTY = 0, MIC = 1, LOOP = 2 };
 // sample mode (selected slot, chromatic only) — press-and-turn — and by
 // gentle auto-balance at store time (see BalanceGainForPeak); applied
 // live in the voice mix, so a playing voice follows the knob; persisted
-// in kid_meta.bin.
+// in kid_meta.dat.
 // attack/decay: per-slot envelope, seconds. Attack = fade-in at the
 // sample start (0 = immediate, natural onset); decay = fade-out at the
 // sample end (default 75 ms — a gentle tail). Set by knobs 2/3 on their
 // envelope page (push either knob to switch from trim); applied live to
 // the voice envelope, so a playing voice's tail follows the knob;
-// persisted in kid_meta.bin.
+// persisted in kid_meta.dat.
 // wave_peaks: per-slice peak amplitude (0..1, normalised to the loudest
 // slice) for the timing display; cached so a streamed slot needs no file
 // read to draw its waveform. file_frames: frames in the slot's WAV file
@@ -369,7 +372,6 @@ public:
               int16_t* temp_mem,
               int16_t* loop_mem, // kKidLoopLevels * kKidLoopFrames * 2 int16
               int16_t* stream_mem, // kKidMaxStreams * 2 * kKidStreamChunkFrames * 2
-              int16_t* default_tone_mem, // kKidDefaultToneFrames * 2 int16
               int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
     {
         sr_ = samplerate;
@@ -384,8 +386,6 @@ public:
             lvl_mem_[i] = &loop_mem[(size_t)i * kKidLoopFrames * 2];
         loop_.Init(lvl_mem_[0], kKidLoopFrames);
         ResetLoopLevels();
-        default_tone_.Init(default_tone_mem, kKidDefaultToneFrames);
-        RenderDefaultTone(); // pre-render the TAPE-style C4 tone
         for(size_t c = 0; c < kKidMaxStreams; c++)
         {
             streams_[c].buf[0] = &stream_mem[(c * 2 + 0) * kKidStreamChunkFrames * 2];
@@ -463,63 +463,6 @@ public:
         load_open_ = false;
         store_active_ = false;
         store_kind_ = StoreKind::NONE;
-    }
-
-    // ---- default tone (TAPE-style) --------------------------------------------
-    // TAPE's FillDefaultSample, copied verbatim (DSPEngine.h): a 3 s C4
-    // (523.2511 Hz) TRIANGLE wave — not a cosine — stereo with the left
-    // detuned x1.01, 0.4 amplitude, a 2000-sample fade-in and fade-out,
-    // full volume for the first 0.5 s then an exponential decay. The
-    // triangle's harmonics are what make it sound bright and present;
-    // a cosine is a pure tone with no harmonics, which is why my first
-    // version sounded muffled. (Steve Dec 3: "can't you just copy&paste
-    // the code from tape??" — yes, and I should have from the start.)
-    void RenderDefaultTone()
-    {
-        const float sr = sr_;
-        const size_t frames = (size_t)(kKidDefaultToneSec * sr);
-        if(frames > kKidDefaultToneFrames)
-            return;
-        float rads_l = 1.f;
-        float rads_r = 0.f;
-        const float detune = 1.01f;
-        const float inc_r = .5f * 523.2511f * (TWOPI_F / sr);
-        const float inc_l = .5f * 523.2511f * detune * (TWOPI_F / sr);
-        int16_t* mem = default_tone_.mem;
-        for(size_t i = 0; i < frames; i++)
-        {
-            float envelope;
-            if(i > 24000)
-            {
-                const float decay_rate = 0.00007195578f;
-                envelope = expf(-decay_rate * (float)(i - 24000));
-            }
-            else
-            {
-                envelope = 1.f;
-            }
-
-            const size_t end = (4 * (size_t)sr) - 2000;
-            float gain = 1.f;
-            if(i < 2000)
-                gain = (float)i / 2000.f;
-            else if(i > end)
-                gain = 1.f - (float)(i - end) / 2000.f;
-
-            rads_l += inc_l;
-            if(rads_l >= TWOPI_F)
-                rads_l -= TWOPI_F;
-
-            rads_r += inc_r;
-            if(rads_r >= TWOPI_F)
-                rads_r -= TWOPI_F;
-
-            const float tri_l = 2.0f * fabsf(rads_l / TWOPI_F - 0.5f) - 1.0f;
-            const float tri_r = 2.0f * fabsf(rads_r / TWOPI_F - 0.5f) - 1.0f;
-            mem[i * 2 + 0] = (int16_t)(gain * .4f * tri_l * envelope * 32767.f);
-            mem[i * 2 + 1] = (int16_t)(gain * .4f * tri_r * envelope * 32767.f);
-        }
-        default_tone_.length_frames = frames;
     }
 
     // ---- theremin (empty keys) ----
@@ -682,15 +625,6 @@ public:
     }
     inline float GetSpeedMagnitude() const { return speed_; }
     inline bool  GetReverse() const { return reverse_; }
-    // Set the playback speed directly from a ratio (forward only).
-    // Used by the hold-and-rotate pitch quantize on knob 1: the
-    // quantized ratio (0.5x..2x) is applied as-is, not via the knob
-    // curve. A reversed speed snaps forward on the first step.
-    void SetSpeedRatio(float ratio)
-    {
-        reverse_ = false;
-        speed_ = daisysp::fclamp(ratio, kSpeedMin, 4.f);
-    }
     // Knob 1 while recording a loop: tempo, 60-140 BPM.
     inline void  SetTempoBpm(float bpm)
     {
@@ -769,7 +703,6 @@ public:
             if(!v.active || v.sine) continue;
             if(is_temp ? !v.is_temp : (v.is_temp || v.slot != slot))
                 continue;
-            if(v.src == &default_tone_) continue; // empty slot's tone
             float total = 0.f;
             if(v.stream_ch >= 0)
                 total = (float)streams_[v.stream_ch].total_frames;
@@ -1103,7 +1036,7 @@ public:
             slot_meta_[slot].settings = st;
     }
 
-    // Two CHOMPI taps (option B): throw the waiting sound away. Its notes
+    // Tap, then hold CHOMPI 2 s: throw the waiting sound away. Its notes
     // stop; the keys go back to the picked sound (or the synth).
     void DiscardTemp()
     {
@@ -1256,7 +1189,7 @@ public:
     }
     void CancelPreroll() { prerolling_ = false; hf_armed_ = false; }
 
-    // Hands-free recording (double tap CHOMPI): armed, it keeps a short
+    // Hands-free recording (three CHOMPI taps): armed, it keeps a short
     // pre-roll running and starts the recording at the first loud sound,
     // keeping ~40 ms before it so the attack isn't lost. The 7 s buffer
     // then counts from that sound. Ten seconds of quiet disarms it.
@@ -1388,7 +1321,7 @@ public:
     // stays dark for a sound with no pitch. After the slots load, every
     // recorded (mic) slot without a pitch is checked again, one slot per
     // main-loop pass so the UI stays alive; any new pitch is saved to
-    // kid_meta.bin. Main loop only.
+    // kid_meta.dat. Main loop only.
     void PollPitchBackfill()
     {
         if(IsLoadingSlots() || store_active_)
@@ -1936,7 +1869,7 @@ public:
     //     never silenced. A quiet sound never becomes as loud as a
     //     loud one, so the balance never surprises.
     //   - The gain is the slot's starting volume (stored in the
-    //     existing per-slot volume field, kid_meta.bin v3 — no new
+    //     existing per-slot volume field, kid_meta.dat v3 — no new
     //     field, no version bump). Knob 6 press-and-turn overrides it
     //     any time, on the same 0..3 scale.
     static float BalanceGainForPeak(float peak)
@@ -2138,13 +2071,6 @@ public:
             loop_state_ = KidLoopState::PLAYING;
             loop_speed_target_ = 1.f;
         }
-    }
-    void LoopJumpToStart()
-    {
-        loop_pos_ = (float)loop_start_frame_;
-        // Playback restarts from the beginning: the decayed gain resets
-        // to full volume (the decay amount itself is untouched).
-        loop_decay_gain_ = 1.f;
     }
     // ---- loop layers (hold yellow + turn the big knob) ----
     inline int  GetLoopLayerCount() const { return lvl_count_; } // levels kept (first loop + layers)
@@ -2389,7 +2315,7 @@ private:
 public:
     // ---- slot file I/O (main loop only; chunked so the UI stays alive) ------
     // Load kid_01..kid_25.wav into RAM (mic slots) or register them as
-    // streamed (loop slots, from kid_meta.bin). Call once at boot, then
+    // streamed (loop slots, from kid_meta.dat). Call once at boot, then
     // PollSlotLoad() each main-loop iteration until it returns true.
     void BeginSlotLoad()
     {
@@ -2775,7 +2701,7 @@ public:
             store_request_slot_ = slot;
         }
     }
-    // CHOMPI, then a tap on an empty key: keep the waiting sound there.
+    // CHOMPI, then hold a key 1 s: keep the waiting sound there.
     void RequestKeep(int slot)
     {
         if(slot >= 0 && slot < (int)kKidNumSlots)
@@ -2784,7 +2710,7 @@ public:
             store_request_slot_ = slot;
         }
     }
-    // CHOMPI, then a 3 s hold on a key with a sound: clear it.
+    // CHOMPI, then a 2 s hold on a key with a sound: clear it.
     void RequestClear(int slot)
     {
         if(slot >= 0 && slot < (int)kKidNumSlots)
@@ -2885,7 +2811,7 @@ public:
     }
     inline bool IsLoadingSlots() const { return load_slot_ < (int)kKidNumSlots; }
 
-    // ---- slot metadata file (kid_meta.bin) -----------------------------------
+    // ---- slot metadata file (kid_meta.dat) -----------------------------------
     // Per-slot source, sound boundaries, trims and waveform peaks. Written
     // on every store/clear; read once at boot. A missing/corrupt file means
     // "all slots empty" (v1 cards: existing WAVs load as mic slots).
@@ -2995,12 +2921,12 @@ public:
     // the load at boot then found no valid file, so every slot came back
     // with default trims, volume, envelope, speed, FX and no pitch. The
     // engine lives in AXI SRAM, which the DMA can reach.
-    // Saved the way the slot WAVs are (Dec 3, Steve: kid_meta.bin was
+    // Saved the way the slot WAVs are (Dec 3, Steve: the meta file was
     // 0 bytes on his card): written to kid_meta.tmp in small pieces, so
     // every byte goes through FatFS's own sector buffer (the path the
     // WAV header takes) rather than straight from this struct; synced,
     // closed, read back and compared; only then renamed over
-    // kid_meta.bin. A failed save leaves the old file as it was, is
+    // kid_meta.dat. A failed save leaves the old file as it was, is
     // retried, shows red on CHOMPI, and adds a line to kid_log.txt
     // saying which step failed and FatFS's code. Returns true when the
     // file on the card matches.
@@ -3128,7 +3054,7 @@ public:
         }
         f_close(&f);
     }
-    // kid_meta.bin, or kid_meta.tmp if a save was cut off between
+    // kid_meta.dat, or kid_meta.tmp if a save was cut off between
     // removing the old file and renaming the new one (the tmp was
     // already checked by then).
     bool LoadSlotMeta()
@@ -3411,7 +3337,6 @@ public:
         {
             const KidVoice& v = voices_[i];
             if(!v.active || v.sine || v.env_target <= 0.f) continue;
-            if(v.src == &default_tone_) continue;
             const bool match =
                 (target == DisplayTarget::TEMP && v.is_temp)
                 || (target == DisplayTarget::SLOT && !v.is_temp && v.slot == slot);
@@ -3506,8 +3431,7 @@ public:
             // worked out for this sound's current trims (if it's ready
             // and the voice plays forward); after release keep the last
             // one, so letting go never jumps.
-            if(voice.held && voice.oneshot && voice.src != nullptr
-               && voice.src != &default_tone_)
+            if(voice.held && voice.oneshot && voice.src != nullptr)
             {
                 voice.sus = false;
                 const int idx = voice.is_temp ? (int)kKidNumSlots : voice.slot;
@@ -4358,7 +4282,7 @@ private:
         // sustain looped a ~0.1 s slice just after the attack, which on
         // a voice is a stutter, and the rest never played. Held keys now
         // play the sound once, to its end, like a tap.
-        voice.held = kKidHeldKeysLoop && voice.oneshot && src != &default_tone_;
+        voice.held = kKidHeldKeysLoop && voice.oneshot;
         voice.wrapped = false;
         voice.sus = false;
         voice.sus_keep = false;
@@ -4380,16 +4304,9 @@ private:
             // the pitch guide, so a human can see the pitch and tune it
             // (ukulele pegs or knob 1). The sign (reverse) survives:
             // the speed is signed, the ratio positive.
-            // The default tone is C4 (MIDI 60) — TAPE's FillDefaultSample
-            // uses .5f * 523.2511 Hz = 261.63 Hz, which IS C4, not C5.
-            // `ratio` is relative to C4 too, so no halving: play_ratio
-            // is just ratio. (Steve Dec 3: the tone sounded an octave
-            // lower than TAPE — the earlier * 0.5f was the cause.)
-            // It always pitches to the pressed key — even in per-key
-            // mode, an empty slot has no "natural pitch", so the kid
-            // hears the note he pressed, not a fixed C4.
-            const bool is_default_tone = (src == &default_tone_) || voice.sine;
-            const float play_ratio = is_default_tone
+            // The theremin always pitches to the pressed key: an empty
+            // key has no "natural pitch", so he hears the note he pressed.
+            const float play_ratio = voice.sine
                 ? ratio
                 : (per_key_mode_ ? 1.f : ratio);
             voice.ratio = play_ratio;
@@ -4778,7 +4695,7 @@ private:
         f_write(f, hdr, 44, &bw);
     }
 
-    // ---- slot metadata file (kid_meta.bin) — packed, on-disk layout -----------
+    // ---- slot metadata file (kid_meta.dat) — packed, on-disk layout -----------
     // Version 1: source, sound boundaries, trims, waveform peaks (no pitch).
     // Version 2: the same fields, plus has_pitch / pitch_freq / pitch_cents
     // appended per slot (YIN). Version 3: plus volume per slot (knob 6
@@ -4911,10 +4828,6 @@ private:
         std::atomic_signal_fence(std::memory_order_seq_cst);
         loop_.mem = lvl_mem_[0];
     }
-    KidBuffer default_tone_; // TAPE-style default tone for empty slots:
-                             // pre-rendered 3 s C4 (stereo, left detuned
-                             // x1.01, decay envelope), played back pitched
-                             // by varispeed instead of a real-time sine.
     KidStreamChannel streams_[kKidMaxStreams];
     KidSlotMeta slot_meta_[kKidNumSlots];
     KidSlotMeta temp_meta_;
@@ -4995,7 +4908,7 @@ private:
     // bypassing the master FX, so the baked effect is what you hear with
     // no doubling. Per-loop: a new loop takes fx_pre_next_ at record
     // time (BeginLoopRecord); clearing the loop resets both to post.
-    // Session-only, not stored in kid_meta.bin.
+    // Session-only, not stored in kid_meta.dat.
     bool loop_fx_pre_ = false;
     bool fx_pre_next_ = false;
     int   selected_slot_ = 0;
@@ -5049,7 +4962,7 @@ private:
     uint32_t load_data_bytes_ = 0;
     alignas(32) FIL load_file_; // padded: see KidStreamChannel::file
     KID_FIL_PAD(load_file_pad_);
-    // kid_meta.bin's file object and write buffer: members so they sit in
+    // kid_meta.dat's file object and write buffer: members so they sit in
     // DMA-reachable RAM (see SaveSlotMeta). 32-byte aligned for the SD
     // driver's cache maintenance.
     alignas(32) FIL meta_file_;

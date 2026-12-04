@@ -38,13 +38,12 @@ daisysp::Reverb DSY_DTCMRAM_BSS reverb;
 chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS del_mem[kKidDelayFrames];
 
 // Slot / temp / loop / snapshot / stream audio, all in SDRAM (64 MB total):
-//   25 slots x 7 s + temp (7 s) + loop (12 s) + snapshot (12 s)
-//   + 7 stream channels x 2 chunks x 8192 frames x stereo = ~40 MB.
+//   25 slots x 7 s + temp and pre-roll (7 s each) + 9 loop levels
+//   + the stream channels' chunk buffers.
 int16_t DSY_SDRAM_BSS slot_mem[kKidNumSlots * kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS loop_mem[kKidLoopLevels * kKidLoopFrames * 2]; // first loop + 8 layers
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
-int16_t DSY_SDRAM_BSS default_tone_mem[kKidDefaultToneFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
 
 volatile bool booting = true;
@@ -172,7 +171,6 @@ int main(void)
                 &temp_mem[0],
                 &loop_mem[0],
                 &stream_mem[0],
-                &default_tone_mem[0],
                 &preroll_mem[0]);
 
     now = daisy::System::GetNow();
