@@ -1340,8 +1340,7 @@ namespace chompi
                 if(engine_->SlotHasRecording(store_slot_))
                 {
                     engine_->RequestClear(store_slot_);
-                    store_blink_key_ = store_key_;
-                    store_blink_until_ = now + kStoreBlinkMs;
+                    StartStoreBlink(store_key_, kStoreBlinkMs);
                 }
                 store_pending_ = false;
                 store_key_ = -1;
@@ -1458,6 +1457,14 @@ namespace chompi
         // with its edits; with nothing to keep, pick the synth.
         // A key with a sound: pick it (a waiting sound is dropped). A tap
         // never overwrites a kept sound.
+        // The key blinks blue from this moment, CHOMPI in step with it.
+        void StartStoreBlink(int key, uint32_t min_ms)
+        {
+            store_blink_key_ = key;
+            store_blink_start_ = now_;
+            store_blink_until_ = now_ + min_ms;
+            store_solid_until_ = 0;
+        }
         void KeyTap(int slot, int key)
         {
             if(slot < 0 || slot >= 25)
@@ -1469,8 +1476,7 @@ namespace chompi
                 if(can_keep)
                 {
                     engine_->RequestKeep(slot);
-                    store_blink_key_ = key;
-                    store_blink_until_ = now_ + kStoreBlinkMs;
+                    StartStoreBlink(key, kKeepBlinkMinMs);
                     loop_picked_ = false;
                     return;
                 }
@@ -2716,19 +2722,36 @@ namespace chompi
                     SetSmtLedFloat(led_map[sw], 1.f, 1.f, 1.f);
             }
 
-            // Store blink: the destination key blinks blue for max(2 s,
-            // the save operation). The CHOMPI LED blinks with it, in step
-            // (see the CHOMPI LED section), so the save shows in both
-            // places (Dec 3, Steve).
+            // Keeping a sound (Dec 4, Steve: "the key should turn blue, like
+            // the blue sample moved. both blink until write is done, then
+            // key turn solid"): the key goes blue at once and blinks with
+            // CHOMPI until the card write is done (at least two blinks, so
+            // a short sound still shows it), then holds solid blue for a
+            // moment before it looks like any other key with a sound.
+            // A failed write turns it red instead (below).
             const bool storing = store_blink_key_ >= 0
                 && (now_ < store_blink_until_ || engine_->StorePending());
+            const bool store_blink_on = ((now_ - store_blink_start_) / 250) % 2 == 0;
             bool store_failed = false;
             if(storing)
             {
-                if(blink)
+                if(store_blink_on)
                     SetSmtLedFloat(led_map[store_blink_key_], 0.f, .4f, 1.f);
                 else
                     SetSmtLedFloat(led_map[store_blink_key_], 0.f, 0.f, 0.f);
+            }
+            else if(store_blink_key_ >= 0)
+            {
+                if(store_solid_until_ == 0)
+                    store_solid_until_ = now_ + kKeepSolidMs;
+                const int ks = (int)key_map[store_blink_key_] - 48;
+                if(now_ < store_solid_until_ && engine_->SlotHasRecording(ks))
+                    SetSmtLedFloat(led_map[store_blink_key_], 0.f, .4f, 1.f);
+                else if(now_ >= store_solid_until_)
+                {
+                    store_blink_key_ = -1;
+                    store_solid_until_ = 0;
+                }
             }
 
             // Store result: only failure shows. On success the blue blink
@@ -2792,7 +2815,7 @@ namespace chompi
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
             else if(storing)
             {
-                if(blink)
+                if(store_blink_on)
                     SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
             }
             else if(armed)
@@ -3140,7 +3163,9 @@ namespace chompi
         static constexpr float kTrimStep = .004f;
         // Faint floor for the waveform inside the trim window (keys).
         static constexpr float kWaveFloor = .06f;
-        static const uint32_t kStoreBlinkMs = 2000;   // store blink, min 2 s
+        static const uint32_t kStoreBlinkMs = 2000;   // clear blink, min 2 s
+        static const uint32_t kKeepBlinkMinMs = 1000; // keep: blink until written, at least 2 blinks
+        static const uint32_t kKeepSolidMs = 1500;    // keep: then solid blue this long
         static const uint32_t kPitchGuideHoldMs = 1000; // guide hold after knob 1
         static const uint32_t kPitchGuideFadeMs = 400;  // guide fade-out
         static const uint32_t kDecayShowMs = 1000;      // ring shows decay after knob 5
@@ -3298,6 +3323,8 @@ namespace chompi
         uint32_t store_key_time_ = 0;
         int store_blink_key_ = -1; // SwId blinking blue while storing
         uint32_t store_blink_until_ = 0;
+        uint32_t store_blink_start_ = 0; // blink phase starts on (blue)
+        uint32_t store_solid_until_ = 0; // solid blue after the write
 
         // Play / loop holds.
         bool play_held_ = false;

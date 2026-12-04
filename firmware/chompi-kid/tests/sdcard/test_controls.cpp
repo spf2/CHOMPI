@@ -311,8 +311,58 @@ static void Knobs(){
   Check(sine && page->SynthPicked(), "chromatic: CHOMPI, then an empty key, plays the theremin");
 }
 
+// Steve, Dec 4: "the key should turn blue, like the blue sample moved. both
+// blink until write is done, then key turn solid".
+extern bool g_fail_writes;
+static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
+static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
+static void KeepLights(){
+  printf("--- keeping a sound: the key turns blue, blinks with CHOMPI, then goes solid ---\n");
+  PowerOn(false);
+  Record(2000);
+  Tap(CHOMPI);
+  Press(Key(5)); Wait(60); Release(Key(5)); Wait(18);
+  const float* k = led_smt[KidPage::led_map[Key(5)]];
+  const float* c = led_pth[KidPage::kPthChompi];
+  Check(Blue(k) && Blue(c), "the moment the key is let go, it and CHOMPI are blue");
+  int on = 0, off = 0, apart = 0, ms = 0;
+  bool was_writing = false;
+  while(ms < 8000 && (eng->StorePending() || ms < 1000 || page->store_blink_key_ >= 0)){
+    Wait(1); ms++;
+    if(eng->StorePending()) was_writing = true;
+    if(!(ms % 17) && (eng->StorePending() || ms < 1000)){
+      if(Blue(k)) on++; else if(Dark(k)) off++;
+      if(Blue(k) != Blue(c)) apart++;
+    }
+    if(!eng->StorePending() && ms >= 1000) break;
+  }
+  printf("  while writing (%d ms): key blue %d, dark %d, out of step with CHOMPI %d\n", ms, on, off, apart);
+  printf("  the write was still going after release: %d\n", (int)was_writing);
+  Check(on > 0 && off > 0 && apart <= 2, "both blink blue, in step, until the write is done");
+  Wait(40);
+  Check(Blue(k) && !Blue(c), "then the key is solid blue and CHOMPI goes off");
+  bool solid = true; for(int i = 0; i < 1300; i++){ Wait(1); if(!(i % 17) && !Blue(k)) solid = false; }
+  Check(solid, "the key stays solid, not blinking");
+  Wait(400);
+  Check(!Blue(k) && eng->SlotHasRecording(5), "then it looks like any key with a sound");
+  // Per-key: after the solid blue, the pad stays lit (lit means full).
+  PowerOn(true);
+  Record(1200); Tap(CHOMPI); Tap(Key(9)); Wait(5000);
+  const float* p = led_smt[KidPage::led_map[Key(9)]];
+  Check(eng->SlotHasRecording(9) && !Blue(p) && p[0] > 0.f, "per-key: afterwards the pad stays lit like every full pad");
+  // A failed write still flashes red.
+  PowerOn(false);
+  Record(1200); Tap(CHOMPI);
+  g_fail_writes = true;
+  Tap(Key(6)); Wait(1500);
+  const float* f = led_smt[KidPage::led_map[Key(6)]];
+  Check(f[0] > .5f && f[2] == 0.f && led_pth[KidPage::kPthChompi][0] > .5f, "a failed write turns the key and CHOMPI red, not solid blue");
+  g_fail_writes = false; Wait(3000);
+}
+
 int main(){
   Keeping();
+  KeepLights();
   HandsFree();
   Synth();
   Bleed();
