@@ -957,6 +957,38 @@ public:
         if(loop_pos_ < (float)loop_start_frame_ || loop_pos_ >= (float)loop_end_frame_)
             loop_pos_ = (float)loop_start_frame_;
     }
+    // Hold knob 2 or 3 on the loop (Dec 4, Steve: "reseting trim on loop
+    // should reset to the autoloop / autotime"): that point goes back to
+    // where auto loop put it, exactly, in frames: the start to the top,
+    // the end to the auto-loop length (or auto trim's end, if it cut a
+    // late tap's dead air). The other point stays where he put it.
+    void ResetLoopTrimPoint(bool end)
+    {
+        const size_t len = loop_.Length();
+        if(len == 0) return;
+        size_t min_win = (size_t)(kKidMinTrimWindow * (float)len);
+        if(min_win < kKidMinLoopWindowFrames) min_win = kKidMinLoopWindowFrames;
+        if(min_win > len) min_win = len;
+        if(end)
+        {
+            size_t ef = (loop_auto_end_ > 0 && loop_auto_end_ <= len) ? loop_auto_end_ : len;
+            if(ef < loop_start_frame_ + min_win) ef = loop_start_frame_ + min_win;
+            if(ef > len) ef = len;
+            loop_end_frame_ = ef;
+        }
+        else
+        {
+            size_t sf = 0;
+            if(sf + min_win > loop_end_frame_)
+                sf = loop_end_frame_ > min_win ? loop_end_frame_ - min_win : 0;
+            loop_start_frame_ = sf;
+        }
+        if(loop_pos_ < (float)loop_start_frame_ || loop_pos_ >= (float)loop_end_frame_)
+            loop_pos_ = (float)loop_start_frame_;
+    }
+    inline size_t GetLoopStartFrame() const { return loop_start_frame_; }
+    inline size_t GetLoopEndFrame() const { return loop_end_frame_; }
+    inline size_t GetLoopAutoEndFrame() const { return loop_auto_end_ > 0 ? loop_auto_end_ : loop_.Length(); }
     inline int LoopTotalBeats() const
     {
         const size_t bf = loop_bf_ > 0 ? loop_bf_ : BeatFrames(loop_tempo_bpm_);
@@ -1876,6 +1908,7 @@ public:
             return;
         loop_start_frame_ = 0;
         loop_end_frame_ = end; // exact frames: stays on the beat
+        loop_auto_end_ = end;
         if(loop_pos_ >= (float)loop_end_frame_)
             loop_pos_ = 0.f;
     }
@@ -2398,6 +2431,7 @@ public:
         // Trim window = the whole loop; trims shrink it later (fine, like a sample).
         loop_start_frame_ = 0;
         loop_end_frame_ = loop_.Length();
+        loop_auto_end_ = 0; // the full auto-loop length until auto trim says less
         const size_t bf = loop_bf_;
         loop_start_beat_ = 0;
         loop_end_beat_ = (bf > 0) ? (int)(loop_.Length() / bf) : 0;
@@ -5668,6 +5702,7 @@ private:
     KidLoopState loop_state_ = KidLoopState::EMPTY;
     double loop_pos_ = 0.0; // double: see KidVoice::pos
     size_t loop_start_frame_ = 0, loop_end_frame_ = 0;
+    size_t loop_auto_end_ = 0; // auto trim's end (0 = the whole loop)
     int loop_start_beat_ = 0, loop_end_beat_ = 0;
     size_t click_frame_ = 0; // loop click: frames since beat 1
     static constexpr size_t kClickFrames = 480; // 10 ms tick

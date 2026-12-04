@@ -1210,11 +1210,11 @@ namespace chompi
                             break;
                         if(target == TrimTarget::LOOP)
                         {
-                            // Start back to the loop's start / end back to
-                            // its full length (the other point stays).
-                            if(k == 1) enc_values_[1] = 0.f;
-                            else enc_values_[2] = 1.f;
-                            ApplyKnob(k);
+                            // Back to where auto loop put it (the other
+                            // point stays), exactly, then the knobs follow.
+                            // Reversed, knob 2 holds the loop's end.
+                            engine_->ResetLoopTrimPoint(TrimReversed(target) ? (k == 1) : (k == 2));
+                            SyncTrimKnobs(true);
                             RecallTimingDisplay();
                             break;
                         }

@@ -689,6 +689,27 @@ static void LayersAfterChompi(){
   Check(eng->GetLoopState() == KidLoopState::ARMED || eng->IsLoopRecording(), "with every layer muted, yellow starts a new loop");
 }
 
+static size_t AutoLoopTake(const int* at_ms, int n, int tap_ms, bool long_tail = false);
+static void LoopTrimReset(){
+  printf("--- holding knob 2 or 3 on the loop goes back to the auto loop's points ---\n");
+  const uint16_t KNOB3_SW = (uint16_t)Hardware::SwId::ENC_2_SW;
+  const int even[] = {0, 500, 1000, 1500};
+  for(int late = 0; late < 2; late++){
+    const size_t L = AutoLoopTake(even, 4, late ? 3700 : 2150);
+    const size_t auto_end = eng->GetLoopEndFrame();
+    printf("  %s: length %zu, auto end %zu\n", late ? "late tap" : "on time", L, auto_end);
+    Check(L > 0 && eng->GetLoopStartFrame() == 0 && (late ? auto_end < L : auto_end == L), late ? "a late tap: auto trim cuts the dead air" : "on time: the auto loop is the whole loop");
+    Tap(CHOMPI); Wait(100); Tap(LOOP); Wait(100);
+    Turn(1, 20); Turn(2, -20); Wait(100);
+    Check(eng->GetLoopStartFrame() > 0 && eng->GetLoopEndFrame() < auto_end, "trimmed with knobs 2 and 3");
+    const size_t trimmed_start = eng->GetLoopStartFrame();
+    Hold(KNOB3_SW, 2300); Wait(100);
+    Check(eng->GetLoopEndFrame() == auto_end && eng->GetLoopStartFrame() == trimmed_start, "holding knob 3: the end goes back to the auto loop's end exactly, the start stays");
+    Hold(KNOB2_SW, 2300); Wait(100);
+    Check(eng->GetLoopStartFrame() == 0 && eng->GetLoopEndFrame() == auto_end, "holding knob 2: the start goes back to the top");
+  }
+}
+
 static void PickBlink(){
   printf("--- one-sound mode: a picked sample's key blinks blue briefly ---\n");
   PowerOn(false);
@@ -1474,7 +1495,7 @@ static void PerKeyStraight(){
 
 // controls-23: auto loop. The loop length comes from the beat in the key
 // presses, rounded to whole beats, whatever the tempo knob says.
-static size_t AutoLoopTake(const int* at_ms, int n, int tap_ms, bool long_tail = false){
+static size_t AutoLoopTake(const int* at_ms, int n, int tap_ms, bool long_tail){
   PowerOn(false);
   Turn(2, long_tail ? 100 : -100); // the synth short (or long)
   Tap(LOOP); Wait(200);
@@ -1574,7 +1595,7 @@ static void PerKeyEdit(){
   Check(eng->SlotHasRecording(0), "and undo brings the cleared pad back");
 }
 int main(){
-  if(getenv("ONLY")){ LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1595,6 +1616,7 @@ int main(){
   KeepLights();
   PickBlink();
   LayersAfterChompi();
+  LoopTrimReset();
   KnobTaps();
   HandsFree();
   Synth();
