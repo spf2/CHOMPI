@@ -40,6 +40,8 @@
  *      trimmed sound until you let go.
  *    - Blue tap: play / pause (a tape wind-down / wind-up). A hold does
  *      nothing.
+ *    - Every knob is speed sensitive: a fast spin moves up to 4x as far
+ *      a click (not layer peeling or the big knob's 5ths and 4ths).
  *    - Knob 1: pitch. A turn bends it freely (a quarter note a click,
  *      no landing; left of the middle plays backwards), pushed or not,
  *      and one key shows the note: green on a note, amber between,
@@ -601,6 +603,20 @@ namespace chompi
             // hold-and-rotate gesture).
             if(knob_hold_[encoderID].held)
                 knob_hold_[encoderID].turned = true;
+            // Speed sensitive (controls-15, Dec 4, Steve: "can the
+            // knob(s) be speed sensitive?"): a fast spin moves up to 4x as
+            // far per click. Not for the gestures that count clicks as
+            // steps: hold yellow + big knob (peel a layer a click), big
+            // knob press-and-turn while the loop plays (5ths and 4ths),
+            // hold yellow + knob 4 (one flip a hold).
+            {
+                const bool steps = (encoderID == 4 && (loop_held_
+                                    || (knob_hold_[4].held && engine_->IsLoopPlaying())))
+                                   || (encoderID == 3 && loop_held_);
+                const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
+                if(!steps)
+                    turns = (int16_t)(turns * mult);
+            }
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
             if(encoderID == 0)
@@ -808,6 +824,36 @@ namespace chompi
         }
 
     private:
+        // Knob acceleration (controls-15): how fast this knob is spinning,
+        // from a running average of the time between its clicks. A
+        // normal turn (28 ms or more a click) is 1x; only a real spin
+        // gets more: 2x under 28 ms, 3x under 20 ms, 4x under 14 ms.
+        // Turning the other way, or a pause, starts over at 1x, so
+        // fine adjustment back and forth is never sped up.
+        int KnobAccel(uint16_t id, int16_t turns, uint32_t now)
+        {
+            KnobSpin& k = knob_spin_[id];
+            const int dir = turns > 0 ? 1 : -1;
+            const uint32_t dt = now - k.last_ms;
+            if(dir != k.dir || dt > kAccelResetMs)
+                k.avg_ms = (float)kAccelResetMs;
+            else
+                k.avg_ms = .5f * k.avg_ms + .5f * (float)dt;
+            k.dir = dir;
+            k.last_ms = now;
+            if(k.avg_ms < 14.f) return 4;
+            if(k.avg_ms < 20.f) return 3;
+            if(k.avg_ms < 28.f) return 2;
+            return 1;
+        }
+        struct KnobSpin
+        {
+            uint32_t last_ms = 0;
+            float avg_ms = 200.f;
+            int dir = 0;
+        };
+        KnobSpin knob_spin_[6];
+        static const uint32_t kAccelResetMs = 200;
         // Speed knobs (1 and 5): .01 per click, but a third of that in the
         // slow zone (0.01x .. 0.5x, either direction), so the slowest
         // speeds get many small steps instead of a few big jumps (Steve

@@ -56,6 +56,7 @@ static void Press(uint16_t id){ page->OnButton(id, 1, false); }
 static void Release(uint16_t id){ page->OnButton(id, 0, false); }
 static void Tap(uint16_t id){ Press(id); Wait(60); Release(id); Wait(60); }
 static void Hold(uint16_t id, int ms){ Press(id); Wait(ms); Release(id); Wait(60); }
+static void Spin(int knob, int steps, int ms){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(ms); } }
 static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(30); } }
 // Option B: CHOMPI, then hold a key 1 s keeps the waiting sound there.
 static void KeepOn(int slot){ Tap(CHOMPI); Hold(Key(slot), 1200); }
@@ -808,7 +809,45 @@ static void Autotune(){
     Check(!PadGreen() && !PadAmber(), "per-key: it fades after the turn"); }
 }
 
+static void SpeedKnobs(){
+  printf("--- speed-sensitive knobs ---\n");
+  PowerOn(false);
+  Record(1300); // 220 Hz, autotuned: middle C plays a C
+  const float c0 = MiddleCPitch();
+  Spin(0, 4, 40);
+  const float slow = MiddleCPitch() - c0;
+  Hold(KNOB1_SW, 1100); Wait(300);
+  Spin(0, 12, 8);
+  const float fast = MiddleCPitch() - c0;
+  printf("  knob 1: 4 slow clicks %.2f semitones, 12 fast clicks %.2f semitones\n", slow, fast);
+  Check(fabsf(slow - 1.f) < .05f, "slow clicks: four to a note, as before");
+  Check(fast > 6.f && fast <= 12.05f, "a fast spin goes much further per click");
+  Check(fabsf(fast - roundf(fast*4)/4) < .02f, "and stays on the quarter-note grid");
+  Hold(KNOB1_SW, 1100); Wait(300);
+  Spin(0, 6, 8); Spin(0, -2, 40);
+  Check(fabsf((MiddleCPitch() - c0) - roundf(MiddleCPitch() - c0)) < .55f, "turning back after a spin starts over slow");
+  // a trim: a fast spin moves further than the same clicks slowly
+  Hold(KNOB1_SW, 1100); Wait(300);
+  const float e0 = page->enc_values_[2];
+  Spin(2, -10, 40); const float slow_t = e0 - page->enc_values_[2];
+  const float e1 = page->enc_values_[2];
+  Spin(2, -10, 8); const float fast_t = e1 - page->enc_values_[2];
+  printf("  end trim: 10 slow clicks %.3f, 10 fast clicks %.3f\n", slow_t, fast_t);
+  Check(fast_t > slow_t * 2.f, "the end trim speeds up when spun");
+  // peeling layers stays one a click, however fast
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
+  Press(LOOP); Wait(400);
+  Spin(4, -3, 8); Wait(40);
+  printf("  layers on after 3 fast clicks: %d of %d\n", eng->GetLoopLayersOn(), eng->GetLoopLayerCount());
+  Check(eng->GetLoopLayersOn() == 1 && eng->GetLoopLayerCount() == 4, "peeling layers stays one a click, even spun fast");
+  Release(LOOP); Wait(60);
+}
+
 int main(){
+  SpeedKnobs();
   Autotune();
   Keeping();
   WaitingSound();

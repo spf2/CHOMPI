@@ -4,9 +4,9 @@
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT), cloned to `~/workspace/chompi`.
 **Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
-**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-14)
+**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-15)
 
-## Current state (Dec 4, controls-14)
+## Current state (Dec 4, controls-15)
 
 - **Controls:** the controls were redesigned from scratch on Dec 4. The Claude Doc "CHOMPI kid controls, from scratch" is the current reference for every gesture and light; the gesture descriptions in sections 3, 5 and 9 (hold CHOMPI then hold a key to store, 3 s knob holds, yellow 2 s/3 s holds, both buttons held to clear, smart sustain) are out of date.
 - **Slots and memory:** 25 slots, one per key, 7 s each, plus a 7 s waiting (temp) buffer. The loop is 12 s and keeps up to 8 layers on top of the first loop (9 levels), peeled with hold yellow + turn the big knob. 12 voices (was 7).
@@ -16,8 +16,9 @@
 - **With a sound waiting** (controls-10): a tap on a lit key flashes it white and keeps the waiting sound, and knob 6 press-and-turn sets the waiting sound's volume, which it keeps when it's kept.
 - **Autotune** (controls-12, Steve Dec 4: "autotune the mapping to chromatic keyboard"; this replaces the Nov 30 "no auto-tuning" decision below): on the chromatic keys, a new sound with a detected pitch starts with knob 1 at the speed that makes every key play its labeled note. The shift is folded into half an octave either way, so the key named after the sound's own note plays it at its natural speed with only the cents corrected. Speech is tuned too when YIN finds a pitch. A sound with no pitch (drums, noise, loops) starts at 1x as before, and per-key mode is unchanged. Kept sounds keep their saved knob 1 setting; holding knob 1 ~1 s puts a pitched sound back in tune (1x for one without a pitch), and turns still land on notes.
 - **Knob 1 and the pitch guide** (controls-14, Steve Dec 4: "maybe speed always changes pitch, but it pre-autotunes. long press resets to auto tune"): a new sound starts autotuned; every knob 1 turn, pushed or not, bends the pitch freely, a quarter semitone a click (a semitone a click below 0.25x), with no landing on notes, and left of the middle still plays backwards. Holding knob 1 ~1 s goes back to the autotuned speed. The landing on notes (Dec 3) and the separate press-and-turn free tuning are gone. On every turn, and while knob 1 is pushed, one key shows the note the sound plays at middle C: green on a note, the two nearest keys amber between notes, the closer brighter. A note above the keyboard (C3 to C5) lights its key in the top octave flashing fast; below, in the bottom octave flashing slow. In per-key mode only the picked pad lights, green or amber, so no empty pad ever lights.
+- **Speed-sensitive knobs** (controls-15, Steve Dec 4: "can the knob(s) be speed sensitive?"): every knob moves up to 4x as far per click when spun fast, from a running average of the time between clicks (1x at 28 ms or more a click, 2x under 28, 3x under 20, 4x under 14). Turning the other way or pausing 200 ms starts over at 1x. Knob 1 stays on its quarter-semitone grid. Not sped up: peeling loop layers (hold yellow + big knob), the big knob's press-and-turn 5ths and 4ths, and hold yellow + knob 4.
 - **Built from section 10:** per-key mode on the toggle, loop-length snapping to whole beats, the beat-blink light, loop trim on knobs 2/3, pitch detection and the pitch guide, and the waveform/playhead view are all built, not open.
-- **Debug build:** controls-14 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
+- **Debug build:** controls-15 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
 
 ---
 
