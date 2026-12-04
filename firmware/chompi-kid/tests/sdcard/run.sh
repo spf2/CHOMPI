@@ -23,4 +23,8 @@ rm "$TMP/src/hardware.h" "$TMP/src/temp_led_stuff.h"
 g++ -O2 -std=c++17 -w -I"$HERE/pagestubs" -I"$HERE/stubs" -I"$LD/src/sys" -I"$FF" -I"$HERE/../meta/stubs" -I"$TMP/src" -I"$SP" -I"$SP/Utility" \
     "$HERE/test_page.cpp" "$HERE/ramdisk.cpp" "$TMP"/*.o -o "$TMP/test_page"
 "$TMP/test_page"
+# The Dec 4 controls, through the page.
+g++ -O2 -std=c++17 -w -I"$HERE/pagestubs" -I"$HERE/stubs" -I"$LD/src/sys" -I"$FF" -I"$HERE/../meta/stubs" -I"$TMP/src" -I"$SP" -I"$SP/Utility" \
+    "$HERE/test_controls.cpp" "$HERE/ramdisk.cpp" "$TMP"/*.o -o "$TMP/test_controls"
+"$TMP/test_controls"
 rm -rf "$TMP"

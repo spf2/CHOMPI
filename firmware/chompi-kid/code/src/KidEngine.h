@@ -303,6 +303,11 @@ struct KidVoice
     float own_speed = 1.f;  // per-key: the slot's own saved speed (signed)
     float start_frame = 0.f, end_frame = 0.f;
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
+    float glide = 1.f;      // theremin: frequency x this, easing to 1
+    float vib = 1.f;        // theremin: wobble, as a frequency ratio
+    uint32_t vib_tick = 0;  // theremin: samples, for the 16-sample updates
+    float vib_phase = 0.f;  // theremin: wobble LFO phase
+    float vib_age = 0.f;    // theremin: seconds since the note started
     float env = 0.f;        // amplitude envelope 0..1
     float env_target = 0.f; // 1 = sounding, 0 = releasing
     bool  fast_release = false; // cut short: release in kKidFastReleaseSec
@@ -361,6 +366,7 @@ public:
               int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
     {
         sr_ = samplerate;
+        SetSynthWobble(synth_wobble_);
 
         for(size_t s = 0; s < kKidNumSlots; s++)
             slots_[s].Init(&slot_mem[s * kKidSlotFrames * 2], kKidSlotFrames);
@@ -507,6 +513,20 @@ public:
         }
         default_tone_.length_frames = frames;
     }
+
+    // ---- theremin (empty keys) ----
+    void SetSynthWobble(float v)
+    {
+        synth_wobble_ = daisysp::fclamp(v, 0.f, 1.f);
+        // Glide time: 10 ms (no wobble) to 250 ms (full), per 16 samples.
+        const float tau = .01f + .24f * synth_wobble_;
+        synth_glide_coef16_ = expf(-16.f / (tau * sr_));
+    }
+    void SetSynthRing(float v) { synth_ring_ = daisysp::fclamp(v, 0.f, 1.f); }
+    float GetSynthWobble() const { return synth_wobble_; }
+    float GetSynthRing() const { return synth_ring_; }
+    static constexpr float kSynthWobbleDef = .4f;
+    static constexpr float kSynthRingDef = .3f;
 
     // ---- UI-facing setters (main loop; plain float writes, ISR-safe) --------
     // ---- speed knob curve (knob 1 and the loop's knob 5) ----
@@ -1160,7 +1180,7 @@ public:
             for(size_t i = 0; i < kKidMaxPoly; i++)
             {
                 KidVoice& v = voices_[i];
-                if(v.active && !v.sine)
+                if(v.active)
                     v.speed = (VoiceFollowsKnob(v) ? knob_speed : v.own_speed)
                             * v.ratio;
             }
@@ -1202,7 +1222,36 @@ public:
         rec_env_ = 0.f;
         prerolling_ = true;
     }
-    void CancelPreroll() { prerolling_ = false; }
+    void CancelPreroll() { prerolling_ = false; hf_armed_ = false; }
+
+    // Hands-free recording (double tap CHOMPI): armed, it keeps a short
+    // pre-roll running and starts the recording at the first loud sound,
+    // keeping ~40 ms before it so the attack isn't lost. The 7 s buffer
+    // then counts from that sound. Ten seconds of quiet disarms it.
+    void ArmHandsFree(KidRecordSource source)
+    {
+        if(recording_ || preroll_.mem == nullptr)
+            return;
+        BeginPreroll(source);
+        hf_quiet_frames_ = 0;
+        hf_armed_ = true;
+    }
+    void DisarmHandsFree()
+    {
+        if(hf_armed_)
+        {
+            hf_armed_ = false;
+            prerolling_ = false;
+        }
+    }
+    inline bool IsHandsFreeArmed() const { return hf_armed_; }
+    // True once after a hands-free recording started (main loop reads it).
+    bool TakeHandsFreeStarted()
+    {
+        const bool v = hf_started_;
+        hf_started_ = false;
+        return v;
+    }
     inline bool IsPrerolling() const { return prerolling_; }
 
     void StartTempRecord(KidRecordSource source)
@@ -1918,6 +1967,7 @@ public:
     {
         loop_state_ = KidLoopState::RECORDING;
         record_start_ms_ = daisy::System::GetNow();
+        click_frame_ = 0;
         // The loop takes the current pre/post setting at record time.
         loop_fx_pre_ = fx_pre_next_;
     }
@@ -2473,13 +2523,37 @@ public:
     // Decide what a hold-to-store would save, and start it.
     // Returns false if there is nothing to store (loop is recording — the
     // gesture is ignored rather than clearing the slot by accident).
-    bool BeginStore(int slot)
+    // What the page asked a store to do. AUTO is the old one-gesture
+    // store (kept for the host tests): it works out the kind from the
+    // state. KEEP puts the waiting sound (or the picked loop) on an EMPTY
+    // key and never overwrites one. CLEAR empties a key and leaves any
+    // waiting sound waiting.
+    enum class StoreRequest : uint8_t { AUTO, KEEP, CLEAR };
+    bool BeginStore(int slot, StoreRequest req = StoreRequest::AUTO)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
             return false;
 
         store_slot_ = slot;
-        if(temp_waiting_ && !temp_.Empty())
+        if(req == StoreRequest::KEEP)
+        {
+            // A tap never overwrites a kept sound.
+            if(SlotHasRecording(slot))
+                return false;
+            if(temp_waiting_ && !temp_.Empty())
+                store_kind_ = StoreKind::TEMP;
+            else if(!loop_.Empty() && (IsLoopPlaying() || IsLoopPaused()))
+                store_kind_ = StoreKind::LOOP;
+            else
+                return false;
+        }
+        else if(req == StoreRequest::CLEAR)
+        {
+            if(!SlotHasRecording(slot))
+                return false;
+            store_kind_ = StoreKind::CLEAR;
+        }
+        else if(temp_waiting_ && !temp_.Empty())
             store_kind_ = StoreKind::TEMP;
         else if(IsLoopPlaying() && !loop_.Empty())
             store_kind_ = StoreKind::LOOP;
@@ -2511,7 +2585,9 @@ public:
             char name[16];
             snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
             f_unlink(name);
-            if(selected_slot_ == slot)
+            // The old one-gesture clear also dropped a waiting sound; an
+            // explicit clear keeps it waiting, so it can go on this key.
+            if(req == StoreRequest::AUTO && selected_slot_ == slot)
                 temp_waiting_ = false;
             save_reason_ = "clear";
             const bool saved = SaveSlotMetaOrRetry();
@@ -2661,7 +2737,28 @@ public:
     void RequestBeginStore(int slot)
     {
         if(slot >= 0 && slot < (int)kKidNumSlots)
+        {
+            store_request_kind_ = StoreRequest::AUTO;
             store_request_slot_ = slot;
+        }
+    }
+    // CHOMPI, then a tap on an empty key: keep the waiting sound there.
+    void RequestKeep(int slot)
+    {
+        if(slot >= 0 && slot < (int)kKidNumSlots)
+        {
+            store_request_kind_ = StoreRequest::KEEP;
+            store_request_slot_ = slot;
+        }
+    }
+    // CHOMPI, then a 3 s hold on a key with a sound: clear it.
+    void RequestClear(int slot)
+    {
+        if(slot >= 0 && slot < (int)kKidNumSlots)
+        {
+            store_request_kind_ = StoreRequest::CLEAR;
+            store_request_slot_ = slot;
+        }
     }
     // Main loop only: perform a pending store start. Returns true if a
     // store was started (or if none was pending). Never call this from
@@ -2671,8 +2768,9 @@ public:
         if(store_request_slot_ < 0)
             return true;
         const int slot = store_request_slot_;
+        const StoreRequest req = store_request_kind_;
         store_request_slot_ = -1;
-        return BeginStore(slot);
+        return BeginStore(slot, req);
     }
     // Writes the next chunk of the pending store. Returns true when done
     // (or when no store is pending).
@@ -2787,7 +2885,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "meta-log-9";
+    static constexpr const char* kKidFwTag = "controls-1";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3335,8 +3433,15 @@ public:
             const KidSlotMeta* emeta = (voice.slot >= 0)
                 ? &slot_meta_[voice.slot]
                 : (voice.is_temp ? &temp_meta_ : nullptr);
-            const float atk_sec = emeta ? emeta->attack : 0.f;
-            const float dec_sec = emeta ? emeta->decay : kKidDecayDefSec;
+            float atk_sec = emeta ? emeta->attack : 0.f;
+            float dec_sec = emeta ? emeta->decay : kKidDecayDefSec;
+            if(voice.sine)
+            {
+                // Theremin: a soft swell in, and a release from short
+                // (60 ms) to ringing (about 3 s) on knob 3.
+                atk_sec = .02f + .06f * synth_wobble_;
+                dec_sec = .06f + 3.f * synth_ring_ * synth_ring_;
+            }
             const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
             const float r = voice.fast_release ? kKidFastReleaseSec : dec_sec;
             const float up_coef = 1.f - expf(-1.f / (a * sr_));
@@ -3647,6 +3752,7 @@ public:
             // so the first second or so of every recording swelled in
             // from near-silence instead of the intended ~20 ms de-click.
             const float rec_coef = 1.f - expf(-1.f / (.005f * sr_));
+            float hf_peak = 0.f;
             for(size_t i = 0; i < size; i++)
             {
                 rec_env_ += rec_coef * (rec_env_target_ - rec_env_);
@@ -3688,7 +3794,15 @@ public:
                 rb.mem[w * 2] = l;
                 rb.mem[w * 2 + 1] = r;
                 rb.length_frames = w + 1;
+                if(hf_armed_)
+                {
+                    const float a = fabsf((float)l) > fabsf((float)r)
+                                        ? fabsf((float)l) : fabsf((float)r);
+                    if(a > hf_peak) hf_peak = a;
+                }
             }
+            if(hf_armed_ && prerolling_ && !recording_)
+                HandsFreeBlock(hf_peak * (1.f / 32768.f), size);
         }
 
         // --- final gain (capped) + limiter -> headphone + line out ---
@@ -3713,6 +3827,29 @@ public:
             out[1][i] = r * kKidHpGain;
             out[2][i] = l * kKidLineGain;
             out[3][i] = r * kKidLineGain;
+        }
+
+        // Loop click (Dec 4 controls): while the first take of a loop
+        // records, a soft tick in the headphones on every beat (a little
+        // louder on beat 1 of each bar), so loops land on time. Headphones
+        // only, after the recorder: it's never in the loop or line out.
+        if(loop_state_ == KidLoopState::RECORDING)
+        {
+            const size_t bf = BeatFrames(tempo_bpm_);
+            for(size_t i = 0; i < size && bf > 0; i++)
+            {
+                const size_t ph = click_frame_ % bf;
+                if(ph < kClickFrames)
+                {
+                    const bool bar = ((click_frame_ / bf) % 4) == 0;
+                    const float t = (float)ph;
+                    const float c = (bar ? .06f : .035f) * expf(-t * (1.f / 90.f))
+                                    * sinf(t * (TWOPI_F * 1600.f / 48000.f));
+                    out[0][i] += c;
+                    out[1][i] += c;
+                }
+                click_frame_++;
+            }
         }
 
         // Input monitor into the headphones only, while recording from mic
@@ -3754,19 +3891,84 @@ private:
               + (float)src->mem[i1 * 2 + 1] * f) * (1.f / 32768.f);
     }
 
+    // Sine of x in [0, 2pi), parabolic with one refinement step: about
+    // 0.1% error, a fraction of the cost of sinf.
+    static inline float FastSin(float x)
+    {
+        const float kPi = 3.14159265f;
+        if(x > kPi) x -= 2.f * kPi;
+        const float B = 4.f / kPi, C = -4.f / (kPi * kPi);
+        float y = B * x + C * x * fabsf(x);
+        return .225f * (y * fabsf(y) - y) + y;
+    }
+
+    // Hands-free, per audio block while armed: start at a loud sound,
+    // else keep the pre-roll short, and give up after 10 s of quiet.
+    void HandsFreeBlock(float peak, size_t size)
+    {
+        KidBuffer& pb = preroll_;
+        const bool listening = hf_quiet_frames_ >= kHfIgnoreFrames;
+        if(listening && peak > kHfThreshold)
+        {
+            // Keep the last 40 ms plus this block, then make it the take.
+            const size_t keep = kHfPreFrames + size;
+            const size_t len = pb.Length();
+            if(len > keep)
+            {
+                memmove(pb.mem, pb.mem + (len - keep) * 2, keep * 2 * sizeof(int16_t));
+                pb.length_frames = keep;
+            }
+            hf_armed_ = false;
+            StartTempRecord(preroll_source_);
+            hf_started_ = true;
+            return;
+        }
+        hf_quiet_frames_ += (uint32_t)size;
+        if(hf_quiet_frames_ >= kHfTimeoutFrames)
+        {
+            hf_armed_ = false;
+            prerolling_ = false;
+            return;
+        }
+        if(pb.Length() >= kHfSlideFrames)
+        {
+            const size_t len = pb.Length();
+            memmove(pb.mem, pb.mem + (len - kHfPreFrames) * 2,
+                    kHfPreFrames * 2 * sizeof(int16_t));
+            pb.length_frames = kHfPreFrames;
+        }
+    }
+
     void RenderVoiceSample(KidVoice& voice, float* l, float* r)
     {
         if(voice.sine)
         {
-            const float inc = TWOPI_F * voice.sine_freq * voice.speed / sr_;
-            voice.sine_phase_l += inc * 1.01f;
-            voice.sine_phase_r += inc;
+            // Theremin: glide toward the note (up to ~250 ms with full
+            // wobble), then a vibrato that fades in over 0.3 s, up to
+            // about half a semitone at 5.5 Hz. A touch of the octave
+            // above keeps it audible on a small speaker.
+            // The glide and the wobble move slowly, so they're worked out
+            // every 16 samples; the tone itself uses a fast sine (all 8
+            // voices on the theremin must stay cheap in the audio ISR).
+            if((voice.vib_tick++ & 15u) == 0)
+            {
+                const float w = synth_wobble_;
+                voice.glide = 1.f + (voice.glide - 1.f) * synth_glide_coef16_;
+                voice.vib_age += 16.f / sr_;
+                voice.vib_phase += TWOPI_F * 5.5f * 16.f / sr_;
+                if(voice.vib_phase >= TWOPI_F) voice.vib_phase -= TWOPI_F;
+                const float fade = voice.vib_age < .3f ? voice.vib_age / .3f : 1.f;
+                const float semis = .55f * w * fade * FastSin(voice.vib_phase);
+                voice.vib = 1.f + semis * .0577623f; // 2^(x/12) ~ 1 + x ln2/12
+            }
+            const float hz = voice.sine_freq * fabsf(voice.speed) * voice.glide * voice.vib;
+            voice.sine_phase_l += TWOPI_F * hz / sr_;
             if(voice.sine_phase_l >= TWOPI_F) voice.sine_phase_l -= TWOPI_F;
-            if(voice.sine_phase_l < 0.f) voice.sine_phase_l += TWOPI_F;
-            if(voice.sine_phase_r >= TWOPI_F) voice.sine_phase_r -= TWOPI_F;
-            if(voice.sine_phase_r < 0.f) voice.sine_phase_r += TWOPI_F;
-            *l = sinf(voice.sine_phase_l) * .4f;
-            *r = sinf(voice.sine_phase_r) * .4f;
+            float p2 = 2.f * voice.sine_phase_l;
+            if(p2 >= TWOPI_F) p2 -= TWOPI_F;
+            const float smp = (FastSin(voice.sine_phase_l) + .12f * FastSin(p2)) * .35f;
+            *l = smp;
+            *r = smp;
             return;
         }
 
@@ -4068,12 +4270,12 @@ private:
             }
             else
             {
-                // Empty slot -> the pre-rendered TAPE-style default
-                // tone (C4, detuned, decaying), played once like a
-                // mic recording. (Steve Dec 3: the synthesized tone
-                // instead of the real-time sine.)
-                src = &default_tone_;
-                voice.oneshot = true;
+                // Empty slot -> the theremin (Dec 4, Steve): a smooth,
+                // wobbly sine that glides from the last note and sounds
+                // for as long as the key is held. Knob 2 on the synth
+                // sets the wobble and glide, knob 3 short or ringing.
+                src = nullptr;
+                voice.sine = true;
             }
         }
 
@@ -4100,7 +4302,6 @@ private:
         const bool stream_failed =
             (!use_temp && slot_meta_[voice.slot].source == KidSlotSource::LOOP
              && voice.stream_ch < 0);
-        voice.sine = false;
         if(src != nullptr)
             voice.src_gen = src->gen;
         {
@@ -4119,7 +4320,7 @@ private:
             // It always pitches to the pressed key — even in per-key
             // mode, an empty slot has no "natural pitch", so the kid
             // hears the note he pressed, not a fixed C4.
-            const bool is_default_tone = (src == &default_tone_);
+            const bool is_default_tone = (src == &default_tone_) || voice.sine;
             const float play_ratio = is_default_tone
                 ? ratio
                 : (per_key_mode_ ? 1.f : ratio);
@@ -4137,6 +4338,22 @@ private:
                 if(voice.end_frame <= voice.start_frame)
                     voice.end_frame = total;
                 voice.pos = (voice.speed >= 0.f) ? voice.start_frame : voice.end_frame;
+            }
+            else if(voice.sine)
+            {
+                // Theremin: C4 at 1x. Glide in from the last synth note.
+                voice.sine_freq = 261.6256f;
+                voice.start_frame = 0.f;
+                voice.end_frame = 1.f;
+                const float hz = voice.sine_freq * fabsf(voice.speed);
+                voice.glide = (synth_last_hz_ > 0.f && synth_wobble_ > .02f && hz > 0.f)
+                                  ? synth_last_hz_ / hz : 1.f;
+                voice.vib_phase = 0.f;
+                voice.vib_age = 0.f;
+                voice.vib = 1.f;
+                voice.vib_tick = 0;
+                voice.sine_phase_l = voice.sine_phase_r = 0.f;
+                synth_last_hz_ = hz;
             }
             else
             {
@@ -4573,6 +4790,18 @@ private:
     KidBuffer preroll_; // CHOMPI pre-roll; swaps with temp_ (BeginPreroll)
     KidRecordSource preroll_source_ = KidRecordSource::MIC;
     volatile bool prerolling_ = false;
+    float synth_wobble_ = kSynthWobbleDef;
+    float synth_ring_ = kSynthRingDef;
+    float synth_last_hz_ = 0.f;
+    float synth_glide_coef16_ = 0.f;
+    volatile bool hf_armed_ = false;
+    volatile bool hf_started_ = false;
+    uint32_t hf_quiet_frames_ = 0;
+    static constexpr float  kHfThreshold = .08f;  // "loud": peak after mic gain
+    static constexpr size_t kHfPreFrames = 1920;  // 40 ms kept before the sound
+    static constexpr size_t kHfSlideFrames = 24000; // slide the pre-roll every 0.5 s
+    static constexpr uint32_t kHfIgnoreFrames = 14400; // 0.3 s: the tap's own click
+    static constexpr uint32_t kHfTimeoutFrames = 480000; // 10 s of quiet
     KidBuffer loop_;
     KidBuffer snap_;
     KidBuffer base_; // loop as first recorded, before any overdub
@@ -4691,6 +4920,8 @@ private:
     int snap_start_beat_ = 0, snap_end_beat_ = 0;
     size_t base_win_start_ = 0, base_win_end_ = 0;
     int base_start_beat_ = 0, base_end_beat_ = 0;
+    size_t click_frame_ = 0; // loop click: frames since beat 1
+    static constexpr size_t kClickFrames = 480; // 10 ms tick
     uint32_t record_start_ms_ = 0; // first-note anchor for the metronome + snap grid
     bool close_pending_ = false;
     size_t close_target_frames_ = 0;
@@ -4752,6 +4983,7 @@ private:
     // performed by PollSaveMeta() in the main loop only.
     bool      save_meta_pending_ = false;
     StoreKind store_kind_ = StoreKind::NONE;
+    StoreRequest store_request_kind_ = StoreRequest::AUTO;
     int       store_slot_ = 0;
     const KidBuffer* store_src_ = nullptr;
     size_t    store_src_offset_ = 0;

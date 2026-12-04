@@ -1,0 +1,241 @@
+// The Dec 4 controls ("CHOMPI kid controls, from scratch"), driven through
+// the real KidPage and engine, with the real FatFS on a RAM card. Buttons
+// and knobs go to KidPage; Draw runs every 16 ms and the main-loop polls
+// run every 1 ms, in the firmware's order.
+#define private public
+#include "KidPage.h"
+#undef private
+#include <cstdio>
+#include <string>
+using namespace chompi;
+extern std::vector<uint8_t> g_card;
+static const size_t BS = 24;
+static daisysp::Reverb rev;
+static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2), pre(kKidSlotFrames*2);
+static float inb[4][BS], outb[4][BS];
+static float sinph=0, in_amp=0, out_peak=0, line_peak=0;
+static KidEngine* eng=nullptr;
+static KidPage* page=nullptr;
+static Hardware hw;
+static FATFS fs;
+static BYTE mkfs_work[4096];
+static int fails=0;
+static uint32_t last_draw=0;
+static void Check(bool ok,const char* what){ printf("%s %s\n", ok?"PASS":"FAIL", what); if(!ok) fails++; }
+static void Audio(){
+  for(int b=0;b<2;b++){
+    for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; if(sinph>2*M_PI) sinph-=2*M_PI; float s=in_amp*sinf(sinph); for(int c=0;c<4;c++) inb[c][i]=s; }
+    const float* in[4]={inb[0],inb[1],inb[2],inb[3]}; float* out[4]={outb[0],outb[1],outb[2],outb[3]};
+    eng->Prepare(); eng->Process(in,out,BS);
+    for(size_t i=0;i<BS;i++){ out_peak=fmaxf(out_peak,fabsf(outb[0][i])); line_peak=fmaxf(line_peak,fabsf(outb[2][i])); }
+  }
+}
+static void Ms(){
+  daisy::System::Now() += 1;
+  Audio();
+  const uint32_t now = daisy::System::GetNow();
+  if(now - last_draw > 16){ static daisy::UiCanvasDescriptor c; page->Draw(c); last_draw = now; }
+  eng->PollSlotLoad(); eng->PollBeginStore(); eng->PollStore(); eng->PollAutoTrim();
+  eng->PollPitchBackfill(); eng->PollSustain(); eng->PollStreams(); eng->PollSaveMeta();
+}
+static void Wait(int ms){ for(int i=0;i<ms;i++) Ms(); }
+static const uint16_t CHOMPI = (uint16_t)Hardware::SwId::KEY_26;
+static const uint16_t PLAY = (uint16_t)Hardware::SwId::KEY_27;
+static const uint16_t LOOP = (uint16_t)Hardware::SwId::KEY_28;
+static const uint16_t KNOB2_SW = (uint16_t)Hardware::SwId::ENC_1_SW;
+static uint16_t Key(int slot){ return (uint16_t)page->slot_swid_[slot]; }
+static void Press(uint16_t id){ page->OnButton(id, 1, false); }
+static void Release(uint16_t id){ page->OnButton(id, 0, false); }
+static void Tap(uint16_t id){ Press(id); Wait(60); Release(id); Wait(60); }
+static void Hold(uint16_t id, int ms){ Press(id); Wait(ms); Release(id); Wait(60); }
+static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(30); } }
+static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
+static void PowerOn(bool perkey){
+  memset(g_card.data(), 0, g_card.size());
+  f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
+  f_mount(nullptr, "", 0);
+  f_mount(&fs, "", 1);
+  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  hw.toggle = perkey;
+  page->Init(eng, &hw);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),snap.data(),base.data(),strm.data(),tone.data(),pre.data());
+  eng->BeginSlotLoad();
+  Wait(11000);
+}
+static bool FileExists(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK; }
+
+static void Keeping(){
+  printf("--- record, keep, pick, clear ---\n");
+  PowerOn(false);
+  Record(1500);
+  Check(eng->TempWaiting(), "hold CHOMPI records; the sound waits in CHOMPI");
+  const size_t first = eng->temp_.Length();
+  Record(2500);
+  Check(eng->TempWaiting() && eng->temp_.Length() > first, "recording again replaces the waiting sound");
+  Tap(CHOMPI); Tap(Key(4)); Wait(2500);
+  Check(eng->SlotHasRecording(4) && !eng->TempWaiting(), "CHOMPI, then an empty key, keeps it there");
+  Check(FileExists("kid_05.wav"), "and it's saved to the card");
+  const size_t kept = eng->slots_[4].Length();
+  Record(1300);
+  Tap(CHOMPI); Tap(Key(4)); Wait(500);
+  Check(eng->slots_[4].Length() == kept, "a tap never overwrites a kept sound");
+  Check(!eng->TempWaiting() && eng->GetSelectedSlot() == 4, "it picks that sound instead, dropping the waiting one");
+  Record(1300);
+  Tap(CHOMPI); Hold(Key(4), 3200); Wait(1500);
+  Check(!eng->SlotHasRecording(4) && !FileExists("kid_05.wav"), "CHOMPI, then a 3 s hold, clears the key");
+  Check(eng->TempWaiting(), "clearing leaves the waiting sound waiting");
+  Tap(CHOMPI); Tap(Key(4)); Wait(2500);
+  Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() < kept, "then a tap keeps it on the cleared key");
+  Tap(CHOMPI); Hold(Key(9), 3200); Wait(500);
+  Check(!eng->SlotHasRecording(9), "a 3 s hold on an empty key does nothing");
+  Tap(CHOMPI); Hold(Key(4), 1500); Wait(500);
+  Check(eng->SlotHasRecording(4), "letting go before 3 s doesn't clear");
+}
+
+static void HandsFree(){
+  printf("--- hands-free recording ---\n");
+  PowerOn(false);
+  Tap(CHOMPI); Tap(CHOMPI);
+  Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "double tap CHOMPI arms hands-free, not recording yet");
+  Check(page->select_armed_until_ <= daisy::System::GetNow(), "the double tap doesn't leave the keys armed");
+  Wait(3000);
+  Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "quiet: it stays armed");
+  in_amp=.3f; Wait(50);
+  Check(eng->IsRecording(), "the first loud sound starts the recording");
+  // Where does the sound start in the take? (~40 ms of pre-roll before it.)
+  size_t onset=0; for(; onset<eng->temp_.Length(); onset++) if(abs(eng->temp_.mem[onset*2])>1000) break;
+  printf("  sound starts %.1f ms into the take\n", onset/48.f);
+  Check(onset > 1000 && onset < 4000, "the take keeps the attack, with a short lead-in");
+  Wait(8000); in_amp=0; Wait(300);
+  printf("  take length %.2f s\n", eng->temp_.Length()/48000.f);
+  Check(!eng->IsRecording() && eng->TempWaiting(), "it stops by itself at 7 s");
+  Check(eng->temp_.Length() >= kKidSlotFrames - 2000, "and the 7 s counts from the sound");
+  // Stopped by a tap.
+  Tap(CHOMPI); Tap(CHOMPI); Wait(1000);
+  in_amp=.3f; Wait(1500); Tap(CHOMPI); in_amp=0; Wait(300);
+  printf("  tapped take %.2f s\n", eng->temp_.Length()/48000.f);
+  Check(!eng->IsRecording() && eng->temp_.Length() < 48000*2, "a CHOMPI tap stops a hands-free recording");
+  // Disarm after 10 s of quiet.
+  Tap(CHOMPI); Tap(CHOMPI); Wait(9500);
+  Check(eng->IsHandsFreeArmed(), "still armed after 9.5 s of quiet");
+  Wait(1000);
+  Check(!eng->IsHandsFreeArmed() && !eng->IsRecording(), "10 s of quiet disarms it");
+  // A tap while armed just disarms.
+  Tap(CHOMPI); Tap(CHOMPI); Wait(500);
+  Tap(CHOMPI);
+  Check(!eng->IsHandsFreeArmed() && !eng->IsRecording(), "a tap while armed disarms");
+  Check(page->select_armed_until_ <= daisy::System::GetNow(), "and does nothing else");
+  // The double tap's own click doesn't start it.
+  Tap(CHOMPI); in_amp=.3f; Tap(CHOMPI); Wait(100); in_amp=0;
+  Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "a sound in the first 0.3 s (the tap's click) is ignored");
+  Tap(CHOMPI);
+}
+
+static float PlayAndRelease(uint16_t key, int hold_ms, float* tail_peak){
+  out_peak=0; Press(key); Wait(hold_ms); const float p=out_peak; Release(key);
+  Wait(150); out_peak=0; Wait(250); *tail_peak=out_peak; Wait(4000); return p;
+}
+static void Synth(){
+  printf("--- the theremin on empty keys ---\n");
+  PowerOn(false);
+  Tap(CHOMPI); Tap(Key(2));
+  Check(page->SynthPicked(), "CHOMPI, then an empty key with nothing waiting, picks the synth");
+  Press(Key(7)); Wait(200);
+  bool sine=false; for(auto& v: eng->voices_) if(v.active && v.sine) sine=true;
+  Check(sine, "a key plays the theremin");
+  Release(Key(7)); Wait(4000);
+  const float w0=eng->GetSynthWobble(), r0=eng->GetSynthRing();
+  Turn(1, 20); Turn(2, -30);
+  Check(eng->GetSynthWobble() > w0 && eng->GetSynthRing() < r0, "knob 2 sets the wobble, knob 3 short or ringing");
+  float tail_short=0, tail_long=0;
+  const float lvl = PlayAndRelease(Key(7), 500, &tail_short);
+  Turn(2, 80);
+  PlayAndRelease(Key(7), 500, &tail_long);
+  printf("  level %.3f, 150-400 ms after release: short %.4f, ringing %.4f\n", lvl, tail_short, tail_long);
+  Check(lvl > .02f, "it's audible");
+  Check(tail_long > tail_short * 3.f, "ringing rings on after the key is let go");
+  // Glide: the next note starts from the last one.
+  Press(Key(7)); Wait(100); Release(Key(7)); Wait(50);
+  Press(Key(14)); Wait(2);
+  float glide=1; for(auto& v: eng->voices_) if(v.active && v.sine && v.key==Key(14)) glide=v.glide;
+  printf("  second note starts at %.3fx its pitch\n", glide);
+  Check(fabsf(glide-1.f) > .01f, "a new note glides in from the last one");
+  Release(Key(14)); Wait(3000);
+  Hold(KNOB2_SW, 3200);
+  Check(fabsf(eng->GetSynthWobble()-KidEngine::kSynthWobbleDef) < 1e-4f, "a 3 s hold on knob 2 resets the wobble");
+}
+
+static void Loops(){
+  printf("--- the loop: pick, trim, clear, back to start ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short, so its tail is gone before the click check
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800);
+  out_peak=0; line_peak=0; Wait(700);
+  printf("  while the loop records, silence apart from the click: phones %.4f, line out %.4f\n", out_peak, line_peak);
+  Check(out_peak > .02f && line_peak < 1e-4f, "a soft click in the headphones while a loop records (not on line out)");
+  Wait(100); Tap(LOOP); Wait(500);
+  Check(eng->IsLoopPlaying(), "a loop is recorded and playing");
+  const float s0 = eng->GetLoopTrimStartFrac();
+  Turn(1, 10);
+  Check(eng->GetLoopTrimStartFrac() == s0, "the knobs don't trim the loop until it's picked");
+  Tap(CHOMPI); Tap(LOOP);
+  Check(page->loop_picked_ && eng->IsLoopPlaying(), "CHOMPI, then yellow, picks the loop (and doesn't layer)");
+  Turn(1, 10);
+  Check(eng->GetLoopTrimStartFrac() > s0, "now knob 2 trims the loop");
+  Tap(CHOMPI); Tap(Key(6)); Wait(3000);
+  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP, "CHOMPI, then an empty key, keeps the picked loop there");
+  Wait(700);
+  Press(PLAY); Wait(3020);
+  printf("  loop position just after blue's 3 s hold: %.3f\n", eng->GetLoopPosition());
+  Check(eng->GetLoopPosition() < .03f, "a 3 s hold on blue goes back to the start");
+  Release(PLAY); Wait(60);
+  Check(eng->IsLoopPlaying(), "and doesn't pause it");
+  Hold(LOOP, 1500);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING || !eng->IsLoopEmpty(), "letting go of yellow before 3 s doesn't clear");
+  if(eng->GetLoopState() == KidLoopState::OVERDUBBING) Tap(LOOP);
+  Hold(LOOP, 3200);
+  Check(eng->IsLoopEmpty(), "a 3 s hold on yellow clears the loop");
+}
+
+static void Knobs(){
+  printf("--- fades, effects, per-key ---\n");
+  PowerOn(false);
+  Record(1500);
+  Tap(KNOB2_SW);
+  Check(page->trim_is_envelope_, "a tap on knob 2 shows the fades");
+  Wait(5200);
+  Check(!page->trim_is_envelope_, "the fade page drops back to start and end after 5 s");
+  Tap(CHOMPI); Tap(Key(3)); Wait(2500);
+  Record(1300); Tap(CHOMPI); Tap(Key(8)); Wait(2500);
+  Turn(3, 30);
+  const float fx = page->fx_amount_pos_[page->fx_page_];
+  Tap(CHOMPI); Tap(Key(3)); Wait(200);
+  Check(fabsf(page->fx_amount_pos_[page->fx_page_] - fx) < 1e-4f, "effects stay put when picking another sound");
+  Turn(0, 6); Wait(400);
+  const float k3 = page->enc_values_[0];
+  Tap(CHOMPI); Tap(Key(8)); Wait(200);
+  const float k8 = page->enc_values_[0];
+  Tap(CHOMPI); Tap(Key(3)); Wait(200);
+  Check(k8 != k3 && page->enc_values_[0] == k3, "each sound keeps its own pitch");
+  // Per-key
+  PowerOn(true);
+  Record(1200);
+  Tap(CHOMPI); Tap(Key(11)); Wait(2500);
+  Check(eng->SlotHasRecording(11) && !eng->TempWaiting(), "per-key: CHOMPI, then an empty key, keeps it");
+  Tap(CHOMPI); Tap(Key(12));
+  Press(Key(12)); Wait(100);
+  bool sine=false; for(auto& v: eng->voices_) if(v.active && v.sine) sine=true;
+  Release(Key(12)); Wait(500);
+  Check(sine, "per-key: an empty key plays the theremin");
+}
+
+int main(){
+  Keeping();
+  HandsFree();
+  Synth();
+  Loops();
+  Knobs();
+  printf(fails? "%d FAILED\n" : "all passed\n", fails);
+  return fails?1:0;
+}
