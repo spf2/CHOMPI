@@ -2451,8 +2451,8 @@ namespace chompi
 
         // Waveform + playhead on the 15 white keys. Drawn first so the
         // pressed-key / pitch-guide draws can override it on a key.
-        // One display with two modes: green playhead for loops, blue
-        // for samples (temp + slot). The playhead is INTERPOLATED,
+        // One display for loops and sounds: yellow brackets, green playhead
+        // (controls-20). The playhead is INTERPOLATED,
         // not snapped to a key: 15 keys is coarse (~0.47 s per key for
         // a 7 s sample, ~160 ms per key for a 4-beat loop at 100 BPM),
         // so the playhead renders as a brightness gradient across the
@@ -2524,8 +2524,6 @@ namespace chompi
             }
             const int head0 = (head_k >= 0.f) ? (int)head_k : -1;
             const float head_frac = (head_k >= 0.f) ? (head_k - (float)head0) : 0.f;
-            // Playhead colour: green for loops, blue for samples.
-            const bool blue = (timing_target_ != KidEngine::DisplayTarget::LOOP);
             for(int s = 0; s < 15; s++)
             {
                 const int sw = white_swid_[s];
@@ -2543,27 +2541,22 @@ namespace chompi
                     head_w = head_frac;
                 if(head_w > 0.f)
                 {
+                    // Green for a sound and the loop alike (controls-20,
+                    // Steve Dec 4: "green tape head for sample").
                     const float hb = head_w * timing_brightness_;
-                    if(blue)
-                        SetSmtLedFloat(led_map[sw], kSampleR * hb, kSampleG * hb, kSampleB * hb);
-                    else
-                        SetSmtLedFloat(led_map[sw], kLoopR * hb, kLoopG * hb, kLoopB * hb);
+                    SetSmtLedFloat(led_map[sw], kLoopR * hb, kLoopG * hb, kLoopB * hb);
                     continue;
                 }
                 // Window edges: the keys holding the start and end points
                 // glow in one colour for both (Dec 4, Steve: "both start
                 // and end of brackets ... same color"), so the trim window
-                // shows even where the recording is quiet. Green for a
-                // loop, blue for a sound (controls-19, Steve: "green for
-                // loops and blue for samples consistently").
+                // shows even where the recording is quiet. Yellow, like
+                // knob 2's and knob 3's rings, for a sound and the loop
+                // (controls-20, Steve: "keep yellow/amber limits").
                 if(s == start_key || s == end_key)
                 {
-                    if(blue)
-                        SetSmtLedFloat(led_map[sw], kSampleR * timing_brightness_,
-                                       kSampleG * timing_brightness_, kSampleB * timing_brightness_);
-                    else
-                        SetSmtLedFloat(led_map[sw], kLoopR * timing_brightness_,
-                                       kLoopG * timing_brightness_, kLoopB * timing_brightness_);
+                    SetSmtLedFloat(led_map[sw], timing_brightness_,
+                                   .7f * timing_brightness_, 0.f);
                     continue;
                 }
                 // Inside the window: the waveform (louder = brighter),

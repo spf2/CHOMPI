@@ -903,22 +903,22 @@ static void PressLights(){
 static void TrimLights(){
   printf("--- trim brackets and the tape head ---\n");
   PowerOn(false);
-  // Brackets and the tape head are both blue for a sound (controls-19):
-  // with nothing playing, exactly the two bracket keys are blue; a
-  // tape head shows as more blue keys while a key plays.
-  auto scan=[](int* yel, int* blue, float* y0, float* y1){ *yel=0; *blue=0; for(int i=0;i<15;i++){ const float* c=led_smt[KidPage::led_map[page->white_swid_[i]]];
-      if(c[2]>.3f && c[0]<.05f){ if(*blue==0){ y0[0]=c[1]; y0[1]=c[2]; } else { y1[0]=c[1]; y1[1]=c[2]; } (*blue)++; } } };
+  // Brackets yellow, tape head green (controls-20, Steve: "green tape
+  // head for sample, keep yellow/amber limits").
+  auto scan=[](int* yel, int* green, float* y0, float* y1){ *yel=0; *green=0; for(int i=0;i<15;i++){ const float* c=led_smt[KidPage::led_map[page->white_swid_[i]]];
+      if(c[0]>.5f && c[2]<.05f && c[1]>.1f){ if(*yel==0){ y0[0]=c[0]; y0[1]=c[1]; } else { y1[0]=c[0]; y1[1]=c[1]; } (*yel)++; }
+      if(c[1]>.05f && c[0]<.01f && c[1]>c[2]) (*green)++; } };
   // A long sound (3 s): turn knob 2 a click, play a key.
   Record(3000); Turn(1, 1); Wait(50);
   int yel, blue; float y0[2]={0,0}, y1[2]={0,0}; scan(&yel,&blue,y0,y1);
-  printf("  brackets: %d blue keys, start %.2f/%.2f, end %.2f/%.2f\n", blue, y0[0], y0[1], y1[0], y1[1]);
-  Check(blue==2 && fabsf(y0[0]/y0[1]-y1[0]/y1[1])<.02f && fabsf(y0[0]/y0[1]-.4f)<.02f, "the start and end brackets are the same colour, blue for a sound");
+  printf("  brackets: %d yellow keys, start %.2f/%.2f, end %.2f/%.2f\n", yel, y0[0], y0[1], y1[0], y1[1]);
+  Check(yel==2 && fabsf(y0[1]/y0[0]-y1[1]/y1[0])<.02f, "the start and end brackets are the same colour, yellow");
   Check(fabsf(led_pth[2][1]/led_pth[2][0] - led_pth[3][1]/led_pth[3][0]) < .05f || led_pth[3][0]<.2f, "knob 2's and knob 3's rings match too");
-  Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>2) seen++; } Release(Key(7)); Wait(2000);
-  Check(seen>100, "a long sound shows the tape head");
+  Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>0) seen++; } Release(Key(7)); Wait(2000);
+  Check(seen>100, "a long sound shows the tape head, green");
   // A short sound (0.6 s): no tape head.
   ClearWaiting(); Wait(500); Record(600); Turn(1, 1); Wait(50);
-  Press(Key(7)); seen=0; for(int i=0;i<700;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>2) seen++; } Release(Key(7)); Wait(500);
+  Press(Key(7)); seen=0; for(int i=0;i<700;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>0) seen++; } Release(Key(7)); Wait(500);
   printf("  short sound: tape head seen %d ms\n", seen);
   Check(seen==0, "a sound under 1 s shows no tape head");
 }
