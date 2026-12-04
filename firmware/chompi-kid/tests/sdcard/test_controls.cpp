@@ -874,6 +874,49 @@ static void SpeedKnobs(){
   Release(LOOP); Wait(60);
 }
 
+static void ResetLive(){
+  printf("--- knob 1 reset retunes a playing note ---\n");
+  PowerOn(false);
+  RecordWith(Sung, 2000);
+  for(int i=0;i<40;i++) Wait(20);
+  for(int pass=0; pass<2; pass++){
+    if(pass==1){ KeepOn(3); Wait(2500); Tap(CHOMPI); Tap(Key(3)); Wait(800); }
+    const float tuned = eng->GetSpeedMagnitude();
+    Press(Key(7)); Wait(200);
+    Turn(0, 6); Wait(300);
+    int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].key==Key(7)) vi=(int)i;
+    const float bent = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
+    Press(KNOB1_SW); Wait(900);
+    const float early = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
+    Wait(300); // past 1 s, knob still down
+    const float after = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
+    Release(KNOB1_SW); Wait(150);
+    const float released = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
+    Check(fabsf(early-bent) < .002f, "before 1 s nothing changes");
+    Check(fabsf(released-after) < .002f, "letting go after the reset changes nothing more");
+    const float ratio = vi>=0 ? fabsf(eng->voices_[vi].ratio) : 1;
+    printf("  %s: tuned %.4f, bent voice %.4f, after reset voice %.4f (knob %.4f, ratio %.4f)\n", pass?"kept, picked":"waiting", tuned, bent, after, eng->GetSpeedMagnitude(), ratio);
+    Check(vi>=0 && fabsf(bent/ratio - tuned) > .02f && fabsf(after/ratio - tuned) < .002f, pass ? "a kept sound: the held note snaps back in tune at 1 s, knob still down" : "a waiting sound: the held note snaps back in tune at 1 s, knob still down");
+    Release(Key(7)); Wait(1500);
+  }
+  // Held 1 s, then turned: the turn bends from the tuned spot, and the
+  // release doesn't reset it again.
+  Press(KNOB1_SW); Wait(1200); const float t0=eng->GetSpeedMagnitude(); Turn(0, 4); Release(KNOB1_SW); Wait(100);
+  Check(fabsf(eng->GetSpeedMagnitude()-t0) > .01f, "a turn after the reset bends, and letting go keeps the bend");
+  // Per-key: the picked pad's playing note follows the reset too.
+  PowerOn(true);
+  RecordWith(Sung, 2000); for(int i=0;i<40;i++) Wait(20);
+  KeepOn(3); Wait(2500); Tap(CHOMPI); Tap(Key(3)); Wait(800);
+  Press(Key(3)); Wait(200);
+  int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].key==Key(3)) vi=(int)i;
+  const float s0 = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
+  Turn(0, 6); Wait(300); const float s1 = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
+  Press(KNOB1_SW); Wait(1200); const float s2 = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
+  Release(KNOB1_SW); Release(Key(3)); Wait(500);
+  printf("  per-key pad: start %.4f, bent %.4f, after reset %.4f\n", s0, s1, s2);
+  Check(vi>=0 && fabsf(s1-s0) > .02f && fabsf(s2-s0) < .002f, "per-key: the picked pad's playing note snaps back at 1 s");
+}
+
 // Boot face (Dec 4, Steve: "it should just be the smile ... smile with
 // green eyes when full, frown with red eyes when empty").
 static void BootFace(){
@@ -990,6 +1033,7 @@ static void Controls16(){
 }
 
 int main(){
+  ResetLive();
   BootFace();
   Controls16();
   SpeedKnobs();

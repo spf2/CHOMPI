@@ -1357,6 +1357,18 @@ namespace chompi
                 const uint32_t until = now + kPitchGuideHoldMs;
                 if(pitch_guide_until_ < until)
                     pitch_guide_until_ = until;
+                // Knob 1 has no press-and-turn setting, so its reset
+                // needn't wait for the release: at 1 s the sound snaps
+                // back in tune, notes already playing included, while the
+                // knob is still down (Dec 4, Steve: "the pitch should
+                // reset in real time"). A turn after that bends from the
+                // tuned spot.
+                KnobHold& h = knob_hold_[0];
+                if(!h.turned && !h.fired && now - h.time >= kKnobResetMs)
+                {
+                    h.fired = true;
+                    ResetKnob(0);
+                }
             }
 
             // ---- tap, then hold CHOMPI 2 s -> throw the waiting sound away ----
@@ -3481,6 +3493,7 @@ namespace chompi
             bool held = false;
             uint32_t time = 0;
             bool turned = false;
+            bool fired = false; // reset already done while still held
         };
         // A knob push: start timing the hold.
         void KnobPress(int k, uint32_t now)
@@ -3488,6 +3501,7 @@ namespace chompi
             knob_hold_[k].held = true;
             knob_hold_[k].time = now;
             knob_hold_[k].turned = false;
+            knob_hold_[k].fired = false;
         }
         // A knob push let go (controls-9, Dec 4, Steve): held ~1 s
         // without a turn, the knob resets. It fires on the release, not
@@ -3498,7 +3512,7 @@ namespace chompi
         {
             KnobHold& h = knob_hold_[k];
             h.held = false;
-            if(h.turned)
+            if(h.turned || h.fired)
                 return false;
             if(now - h.time >= kKnobResetMs)
             {
