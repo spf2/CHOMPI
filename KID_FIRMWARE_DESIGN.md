@@ -4,17 +4,18 @@
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT), cloned to `~/workspace/chompi`.
 **Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
-**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-10)
+**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-11)
 
-## Current state (Dec 4, controls-10)
+## Current state (Dec 4, controls-11)
 
 - **Controls:** the controls were redesigned from scratch on Dec 4. The Claude Doc "CHOMPI kid controls, from scratch" is the current reference for every gesture and light; the gesture descriptions in sections 3, 5 and 9 (hold CHOMPI then hold a key to store, 3 s knob holds, yellow 2 s/3 s holds, both buttons held to clear, smart sustain) are out of date.
 - **Slots and memory:** 25 slots, one per key, 7 s each, plus a 7 s waiting (temp) buffer. The loop is 12 s and keeps up to 8 layers on top of the first loop (9 levels), peeled with hold yellow + turn the big knob. 12 voices (was 7).
 - **The SD card is written, not read-only.** The firmware writes `kid_NN.wav` when a sound is kept on a key, deletes it when a key is cleared, writes `kid_meta.dat` (per-key settings: speed, FX, trim, volume, envelope, pitch) and, while the save bug is being confirmed, appends `kid_log.txt`. It never touches any other file. A keep is written in chunks to `kid_NN.tmp` and swapped in at the end, so a power cut during the write keeps the old sound (except in the instant of the swap).
 - **Held keys loop the whole trimmed sound** while held, start to end, as TAPE does with auto-loop and sustain on; a tap plays it once (controls-10). The smart-sustain tail loop is still in the engine but switched off (`kKidSmartSustain`).
+- **Hold times** (controls-11): keeping a waiting sound on a dark key takes 1 s; over a key that has a sound, 2 s, the same as clearing.
 - **With a sound waiting** (controls-10): a tap on a lit key flashes it white and keeps the waiting sound, and knob 6 press-and-turn sets the waiting sound's volume, which it keeps when it's kept.
 - **Built from section 10:** per-key mode on the toggle, loop-length snapping to whole beats, the beat-blink light, loop trim on knobs 2/3, pitch detection and the pitch guide, and the waveform/playhead view are all built, not open.
-- **Debug build:** controls-10 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
+- **Debug build:** controls-11 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
 
 ---
 
