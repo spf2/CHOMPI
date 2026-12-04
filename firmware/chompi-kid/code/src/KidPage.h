@@ -163,7 +163,13 @@ namespace chompi
             if(prev_temp_recording_ && !rec && engine_->TempWaiting())
                 ResetForNewSample();
             MaybeAutotune();
+            // A loop peeled down to silence drops the pick too: the trim
+            // and volume knobs would move a window nobody hears
+            // (controls-19, Steve Dec 4: "trim shows a visual but doesn't
+            // change the audio. thst should never happen"). They go back
+            // to the waiting or picked sound.
             if(loop_picked_ && (engine_->IsLoopEmpty() || engine_->IsLoopArmed()
+                                || engine_->IsLoopSilent()
                                 || engine_->GetLoopState() == KidLoopState::RECORDING))
                 loop_picked_ = false;
             prev_temp_recording_ = rec;
@@ -1522,14 +1528,35 @@ namespace chompi
             return engine_->TempWaiting()
                 || (loop_picked_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent());
         }
-        // Tap, then hold CHOMPI 2 s: throw the waiting sound away. The
-        // keys go back to the sound picked before, with its own speed,
-        // or to the theremin if none was.
+        // Tap, then hold CHOMPI 2 s: throw the waiting sound away. With
+        // one sound across the keys, the keys go back to the theremin
+        // (controls-19, Steve Dec 4: "clearing chompi buffer doesn't go
+        // back to theremin, it seems to keep last played sample"; it used
+        // to go back to the sound picked before). Picking the synth is
+        // picking an empty key, as CHOMPI then an empty key does. With
+        // all 25 keys full there's no synth, so it goes back to the
+        // picked sound. Per-key: back to the picked pad, as before.
         void DiscardWaiting()
         {
             if(!engine_->TempWaiting())
                 return;
             engine_->DiscardTemp();
+            if(!engine_->GetPerKeyMode())
+            {
+                int empty = -1;
+                for(int s = 0; s < 25 && empty < 0; s++)
+                    if(!engine_->SlotHasRecording(s))
+                        empty = s;
+                if(empty >= 0)
+                {
+                    loop_picked_ = false;
+                    engine_->SelectSlot(empty);
+                    SetKeysSpeedKnob(.5f); // the synth: normal pitch to start
+                    ResetCommonPageState();
+                    HideTimingDisplay();
+                    return;
+                }
+            }
             const int sel = engine_->GetSelectedSlot();
             const bool had = engine_->SlotHasRecording(sel)
                 && (!engine_->GetPerKeyMode() || engine_->HasPick());
@@ -1588,7 +1615,7 @@ namespace chompi
         // CHOMPI, then yellow: the knobs edit the loop (trim, volume).
         void PickLoop()
         {
-            if(engine_->IsLoopEmpty() || engine_->IsLoopArmed()
+            if(engine_->IsLoopEmpty() || engine_->IsLoopArmed() || engine_->IsLoopSilent()
                || engine_->GetLoopState() == KidLoopState::RECORDING)
                 return;
             loop_picked_ = true;
@@ -1745,7 +1772,7 @@ namespace chompi
             *slot_out = -1;
             // The loop, only once it's picked (CHOMPI, then yellow), and
             // only with a stable length (playing, paused, or layering).
-            if(loop_picked_ && !engine_->IsLoopEmpty()
+            if(loop_picked_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent()
                && engine_->GetLoopState() != KidLoopState::ARMED
                && engine_->GetLoopState() != KidLoopState::RECORDING)
                 return TrimTarget::LOOP;
@@ -2172,6 +2199,13 @@ namespace chompi
                     HideTimingDisplay(); // loop cleared
                 prev_loop_state_ = ls;
             }
+            // Every layer peeled off: nothing of the loop is heard, so
+            // its window never shows (controls-19, Steve Dec 4: trim
+            // that shows but doesn't change the sound "should never
+            // happen").
+            if(timing_on_ && timing_target_ == KidEngine::DisplayTarget::LOOP
+               && engine_->IsLoopSilent())
+                HideTimingDisplay();
 
             // Auto-fade (Steve Dec 1, CONFIRMED): in cycle mode the
             // display stays up for ONE full cycle, then a 0.4 s fade —

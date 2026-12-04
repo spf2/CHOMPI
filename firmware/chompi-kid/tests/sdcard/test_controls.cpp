@@ -138,12 +138,16 @@ static void Discard(){
   Check(eng->TempWaiting(), "a new sound waits");
   ClearWaiting(); Wait(300);
   Press(Key(7)); Wait(100);
-  bool tmp=false, three=false;
-  for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f){ if(v.is_temp) tmp=true; else if(v.slot==3) three=true; }
+  bool tmp=false, three=false, sine=false;
+  for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f){ if(v.is_temp) tmp=true; else if(v.sine) sine=true; else if(v.slot==3) three=true; }
   Release(Key(7)); Wait(500);
-  Check(!eng->TempWaiting() && three && !tmp, "the keys go back to the sound picked before");
-  Check(page->enc_values_[0] == k3, "with its own pitch");
+  // controls-19 (Steve: "clearing chompi buffer doesn't go back to
+  // theremin, it seems to keep last played sample").
+  Check(!eng->TempWaiting() && sine && !three && !tmp && page->SynthPicked(), "the keys go back to the theremin, not the last sound");
+  Check(page->enc_values_[0] == .5f && k3 != .5f, "at normal pitch");
   Check(eng->SlotHasRecording(3), "and the kept sound is untouched");
+  Tap(CHOMPI); Tap(Key(3)); Wait(200);
+  Check(page->enc_values_[0] == k3, "picking it again brings back its own pitch");
   // Nothing waiting: tap, then hold is just a recording.
   Tap(CHOMPI); Wait(100); in_amp=.3f; Hold(CHOMPI, 1500); in_amp=0; Wait(300);
   Check(eng->TempWaiting() && eng->SlotHasRecording(3), "with nothing waiting, tap then hold records");
@@ -1092,7 +1096,57 @@ static void Controls16(){
   Release(KNOB6_SW); Wait(50);
 }
 
+
+static void SilentLoop(){
+  printf("--- a loop peeled to silence: the knobs leave it ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(3); Wait(2500);
+  Tap(LOOP); Tap(Key(3)); Wait(1500); Tap(LOOP); Wait(2000);
+  Tap(CHOMPI); Tap(LOOP); Wait(300);
+  int slot=-1;
+  Check(page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::LOOP, "the loop picked: the trim knobs edit it");
+  Press(LOOP); Wait(100); Turn(4,-3); Wait(100);
+  Check(eng->IsLoopSilent(), "peeled down to silence");
+  Release(LOOP); Wait(300);
+  Check(!page->loop_picked_ && page->GetTrimTarget(&slot)!=KidPage::TrimTarget::LOOP, "the pick drops with nothing of the loop heard");
+  Turn(1,3); Wait(100);
+  Check(!(page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::LOOP), "trim never shows the silent loop's window");
+  Press(KNOB6_SW); Wait(100);
+  Check(page->GetVolTarget(&slot)!=KidPage::VolTarget::LOOP, "nor does knob 6 set its volume");
+  Release(KNOB6_SW); Wait(300);
+  Tap(CHOMPI); Tap(LOOP); Wait(300);
+  Check(!page->loop_picked_, "CHOMPI then yellow can't pick a silent loop");
+  // The knobs go back to what the keys play: knob 2 trims slot 3 and a key hears it.
+  Tap(CHOMPI); Tap(Key(3)); Wait(300);
+  const float s0 = eng->GetSlotTrimStart(3);
+  Turn(1,6); Wait(100);
+  Press(Key(7)); Wait(50);
+  float vs=-1; for(auto& v: eng->voices_) if(v.active && v.key==Key(7)) vs=v.start_frame;
+  Release(Key(7)); Wait(300);
+  Check(eng->GetSlotTrimStart(3) > s0 && vs > 0.f, "trim then moves the sound the keys play");
+  // Turning a layer back on brings the loop back, to be picked again.
+  Press(LOOP); Wait(100); Turn(4,1); Wait(100); Release(LOOP); Wait(300);
+  Tap(CHOMPI); Tap(LOOP); Wait(300);
+  Check(!eng->IsLoopSilent() && page->loop_picked_, "a layer back on can be picked again");
+}
+
+static void ActiveKeyBlue(){
+  printf("--- one CHOMPI tap: the active sound's key is bright blue ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(3); Wait(2500);
+  Record(1300); KeepOn(6); Wait(2500);
+  Tap(CHOMPI); Tap(Key(3)); Wait(6000); // pick slot 3, let the pick end
+  Tap(CHOMPI); Wait(100);
+  const float* a = led_smt[KidPage::led_map[Key(3)]];
+  const float* o = led_smt[KidPage::led_map[Key(6)]];
+  printf("  active %.2f %.2f %.2f, other %.2f %.2f %.2f\n", a[0],a[1],a[2], o[0],o[1],o[2]);
+  Check(a[0]==0.f && a[2]>.9f, "the active sound's key is bright blue");
+  Check(o[0]==0.f && o[2]>0.f && o[2]<.5f, "the other full keys are dim blue");
+  Wait(6000);
+}
+
 int main(){
+  if(getenv("ONLY")){ ActiveKeyBlue(); SilentLoop(); Discard(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1103,6 +1157,8 @@ int main(){
   Keeping();
   WaitingSound();
   Discard();
+  SilentLoop();
+  ActiveKeyBlue();
   KeepLights();
   KnobTaps();
   HandsFree();
