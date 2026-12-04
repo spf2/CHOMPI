@@ -17,11 +17,12 @@
  *      keeps going with no button held until a tap stops it.
  *    - Yellow loop key: tap to arm-record / close (always-extend snap) /
  *      overdub. The loop starts at the FIRST key press, not the yellow
- *      tap; closing with no notes = no loop. Hold ~2 s -> undo the last
- *      overdub (snapshot); hold ~3 s -> delete all overdub layers, back
- *      to the base loop (same long hold as knob 4's reset). The loop LED
- *      blinks yellow while undo is coming, red while delete-all is coming.
- *      Both play+loop held ~1 s -> clear. Hold yellow + turn knob 4 ->
+ *      tap; closing with no notes = no loop. Hold yellow + turn the big
+ *      knob (controls-8): left turns layers off, newest first, down to
+ *      the first loop and then silence; right turns them back on. The
+ *      white keys show the levels while yellow is held. A new layer or
+ *      loop drops what was turned off; at silence, yellow starts a new
+ *      loop. Holding yellow alone does nothing. Hold yellow + turn knob 4 ->
  *      toggle the FX pre/post setting for the next loop (post = the loop
  *      records dry and plays through the master FX, the default; pre =
  *      the loop bakes in whatever FX is on at record time and plays back
@@ -421,8 +422,8 @@ namespace chompi
                 else if(released)
                 {
                     play_held_ = false;
-                    // A 3 s hold already went back to the start (TickHolds).
-                    if(!play_hold_fired_ && now - play_press_time_ < kResetHoldMs)
+                    // A hold does nothing (controls-8: blue's 3 s rewind is gone).
+                    if(now - play_press_time_ < kResetHoldMs)
                         engine_->ToggleLoopPlay(); // tap: play / pause
                     play_hold_fired_ = false;
                 }
@@ -437,6 +438,7 @@ namespace chompi
                     loop_held_ = true;
                     loop_press_time_ = now;
                     loop_turned_ = false;
+                    loop_peeled_ = false;
                     loop_hold_fired_ = false;
                     // CHOMPI, then yellow: pick the loop for the knobs.
                     loop_pick_press_ = now < select_armed_until_;
@@ -446,15 +448,18 @@ namespace chompi
                 else if(released)
                 {
                     loop_held_ = false;
-                    if(loop_pick_press_)
+                    if(loop_peeled_)
+                    {
+                        // Hold yellow + turn the big knob: the turn was
+                        // the gesture, so no tap, pick or layer.
+                        loop_peeled_ = false;
+                        loop_pick_press_ = false;
+                        loop_turned_ = false;
+                    }
+                    else if(loop_pick_press_)
                     {
                         loop_pick_press_ = false;
                         PickLoop();
-                    }
-                    else if(loop_hold_fired_)
-                    {
-                        // A 3 s hold already cleared the loop (TickHolds).
-                        loop_hold_fired_ = false;
                     }
                     else if(loop_turned_)
                     {
@@ -788,6 +793,17 @@ namespace chompi
                 else if(fx_page_ == 3)
                     engine_->SetWarbleDepth(engine_->GetWarbleDepth()
                                             + (float)turns * 0.01f);
+                return true;
+            }
+            if(encoderID == 4 && loop_held_)
+            {
+                // Hold yellow + turn the big knob (controls-8, Dec 4,
+                // Steve): peel loop layers. Left turns off the newest
+                // layer still on, one per detent, down to the first loop
+                // and then silence; right turns them back on in order.
+                engine_->StepLoopLayers((int)turns);
+                loop_peeled_ = true;
+                loop_pick_press_ = false; // the turn, not a pick
                 return true;
             }
             if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused())
@@ -1292,8 +1308,18 @@ namespace chompi
                 case KidLoopState::EMPTY: engine_->StartLoopRecord(); break;
                 case KidLoopState::ARMED: engine_->CancelLoopRecord(); break;
                 case KidLoopState::RECORDING: engine_->RequestLoopClose(); break;
-                case KidLoopState::PLAYING: engine_->StartOverdub(); break;
-                case KidLoopState::PAUSED: engine_->StartOverdub(); break;
+                case KidLoopState::PLAYING:
+                case KidLoopState::PAUSED:
+                    // Every layer turned off: yellow starts a new loop and
+                    // the old one is gone. Otherwise a new layer.
+                    if(engine_->IsLoopSilent())
+                    {
+                        engine_->StartLoopRecord();
+                        loop_picked_ = false;
+                    }
+                    else
+                        engine_->StartOverdub();
+                    break;
                 case KidLoopState::OVERDUBBING: engine_->StopOverdub(); break; // like TAPE: yellow turns layering off
             }
         }
@@ -1407,30 +1433,6 @@ namespace chompi
                 }
             }
 
-            // ---- yellow held 3 s -> clear the loop ----
-            if(loop_held_ && !loop_hold_fired_ && !loop_turned_ && !loop_pick_press_
-               && now - loop_press_time_ >= kResetHoldMs)
-            {
-                loop_hold_fired_ = true;
-                if(!engine_->IsLoopEmpty() || engine_->IsLoopArmed())
-                {
-                    if(engine_->IsLoopArmed())
-                        engine_->CancelLoopRecord();
-                    else
-                        engine_->ClearLoop();
-                    loop_picked_ = false;
-                }
-            }
-
-            // ---- blue held 3 s -> the loop back to its start ----
-            if(play_held_ && !play_hold_fired_
-               && now - play_press_time_ >= kResetHoldMs)
-            {
-                play_hold_fired_ = true;
-                if(!engine_->IsLoopEmpty())
-                    engine_->LoopJumpToStart();
-            }
-
             // ---- the fade page drops back to start/end after 5 s ----
             if(trim_is_envelope_ && now - fade_page_touch_ms_ >= kFadePageMs
                && !knob_hold_[1].held && !knob_hold_[2].held)
@@ -1508,7 +1510,7 @@ namespace chompi
         bool CanKeep() const
         {
             return engine_->TempWaiting()
-                || (loop_picked_ && !engine_->IsLoopEmpty());
+                || (loop_picked_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent());
         }
         // Two CHOMPI taps (option B): throw the waiting sound away. The
         // keys go back to the sound picked before, with its own speed,
@@ -1548,8 +1550,7 @@ namespace chompi
                 return;
             if(!engine_->SlotHasRecording(slot))
             {
-                const bool can_keep = engine_->TempWaiting()
-                    || (loop_picked_ && !engine_->IsLoopEmpty());
+                const bool can_keep = CanKeep();
                 // Keeping takes a hold now (option B): a tap on a dark
                 // key with a sound waiting does nothing.
                 if(can_keep)
@@ -2382,6 +2383,18 @@ namespace chompi
         // 15 steps — there are only 15 LEDs to show it on, so finer
         // waveform data has nowhere to go; the playhead is a position,
         // which a two-key gradient genuinely conveys.
+        void DrawLoopLayers()
+        {
+            const int n = engine_->GetLoopLayerCount();
+            const int on = engine_->GetLoopLayersOn();
+            for(int i = 0; i < n && i < 15; i++)
+            {
+                const int sw = white_swid_[i];
+                if(sw == 0) continue;
+                const float v = (i < on) ? 1.f : .12f;
+                SetSmtLedFloat(led_map[sw], v, v, v);
+            }
+        }
         void DrawTimingDisplay()
         {
             if(timing_brightness_ <= 0.f)
@@ -2739,21 +2752,27 @@ namespace chompi
             // pad without one stays dark (Dec 4, Steve: "in per-key mode,
             // all the keys with samples should be lit").
             const bool per_key = engine_->GetPerKeyMode();
-            if(per_key && !armed)
+            // Hold yellow (+ turn the big knob): the white keys show the
+            // loop's levels from the left, first loop then layers. Bright
+            // = on, dim = turned off, dark = none.
+            const bool show_layers = loop_held_ && engine_->GetLoopLayerCount() > 0
+                && (loop_peeled_ || (!loop_pick_press_ && now_ - loop_press_time_ >= kHoldShowMs));
+            if(show_layers)
+                DrawLoopLayers();
+            if(per_key && !armed && !show_layers)
             {
                 for(int slot = 0; slot < 25; slot++)
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
                         SetSmtLedFloat(led_map[slot_swid_[slot]], .35f, .35f, .35f);
             }
-            if(!armed)
+            if(!armed && !show_layers)
                 DrawTimingDisplay();
             if(armed)
             {
                 // Keys with a sound: dim white. Lit always means a sound
                 // lives there and dark means empty (Dec 4, Steve: "Lit
                 // means full"), so a waiting sound goes on a dark key.
-                const bool can_keep = engine_->TempWaiting()
-                    || (loop_picked_ && !engine_->IsLoopEmpty());
+                const bool can_keep = CanKeep();
                 for(int slot = 0; slot < 25; slot++)
                 {
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
@@ -2932,30 +2951,13 @@ namespace chompi
                 SetPthLedFloat(kPthChompi, 0.f, 1.f, .7f);
 
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
-            if(play_held_ && !play_hold_fired_ && !engine_->IsLoopEmpty()
-               && now_ - play_press_time_ >= 300)
-            {
-                // Hold to go back to the start: fills red over 3 s.
-                const float prog = daisysp::fclamp(
-                    (float)(now_ - play_press_time_) / (float)kResetHoldMs, 0.f, 1.f);
-                SetPthLedFloat(kPthPlay, prog, 0.f, 0.f);
-            }
-            else if(engine_->IsLoopPlaying())
+            if(engine_->IsLoopPlaying())
                 SetPthLedFloat(kPthPlay, 0.f, 1.f, .8f);
             else if(!engine_->IsLoopEmpty())
                 SetPthLedFloat(kPthPlay, 0.f, .2f, .15f);
 
             // ---- loop LED (PTH 8) ----
-            if(loop_held_ && !loop_hold_fired_ && !loop_turned_ && !loop_pick_press_
-               && now_ - loop_press_time_ >= 300
-               && (!engine_->IsLoopEmpty() || engine_->IsLoopArmed()))
-            {
-                // Hold to clear: fills red over 3 s.
-                const float prog = daisysp::fclamp(
-                    (float)(now_ - loop_press_time_) / (float)kResetHoldMs, 0.f, 1.f);
-                SetPthLedFloat(kPthLoop, prog, 0.f, 0.f);
-            }
-            else if(engine_->GetLoopState() == KidLoopState::RECORDING)
+            if(engine_->GetLoopState() == KidLoopState::RECORDING)
             {
                 // Solid red while recording. The metronome pulse lives
                 // on knob 1's LED now (see the knob 1 section below) —
@@ -3411,6 +3413,7 @@ namespace chompi
         // for that hold (turning = adjusting, not holding), like a knob's
         // `turned` flag suppresses its reset.
         bool loop_turned_ = false;
+        bool loop_peeled_ = false; // hold yellow + turn the big knob: layers
         bool play_hold_fired_ = false;  // 3 s hold on blue went to the start
         bool loop_hold_fired_ = false;  // 3 s hold on yellow cleared the loop
         bool loop_pick_press_ = false;  // this yellow press picks the loop

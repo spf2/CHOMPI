@@ -12,7 +12,7 @@ extern std::vector<uint8_t> g_card;
 static const size_t BS = 24;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2), pre(kKidSlotFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2), pre(kKidSlotFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0, out_peak=0, line_peak=0, bleed=0; // bleed: speaker into the mic
 static KidEngine* eng=nullptr;
@@ -65,7 +65,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),snap.data(),base.data(),strm.data(),tone.data(),pre.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),tone.data(),pre.data());
   eng->BeginSlotLoad();
   Wait(11000);
 }
@@ -259,19 +259,83 @@ static void Loops(){
     Check(eng->GetSlotSource(6) == KidSlotSource::MIC && res != KidEngine::StoreResult::FAIL && FileExists("kid_07.wav"),
           "a new sound kept over the loop's key replaces it on the card"); }
   Wait(700);
-  // The page checks holds on its 16 ms draw, so look the moment it fires.
-  Press(PLAY); Wait(2990);
-  for(int i=0;i<40 && !page->play_hold_fired_;i++) Wait(1);
-  Wait(2);
-  printf("  loop position just after blue's 3 s hold: %.3f\n", eng->GetLoopPosition());
-  Check(page->play_hold_fired_ && eng->GetLoopPosition() < .03f, "a 3 s hold on blue goes back to the start");
-  Release(PLAY); Wait(60);
-  Check(eng->IsLoopPlaying(), "and doesn't pause it");
   Hold(LOOP, 1500);
   Check(eng->GetLoopState() == KidLoopState::OVERDUBBING || !eng->IsLoopEmpty(), "letting go of yellow before 3 s doesn't clear");
   if(eng->GetLoopState() == KidLoopState::OVERDUBBING) Tap(LOOP);
-  Hold(LOOP, 3200);
-  Check(eng->IsLoopEmpty(), "a 3 s hold on yellow clears the loop");
+}
+
+// controls-8: hold yellow + turn the big knob peels loop layers.
+static bool LoopHeard(){ // the loop playing on its own, keys up
+  out_peak=0; Wait(1500); return out_peak > .01f; }
+static void Layers(){
+  printf("--- loop layers: hold yellow + turn the big knob ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1 && eng->GetLoopLayersOn() == 1, "a new loop is one level: the first loop, on");
+  for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
+  Check(eng->GetLoopLayerCount() == 4 && eng->GetLoopLayersOn() == 4, "each overdub pass is its own layer");
+  Press(LOOP); Wait(400);
+  { int bright=0, dim=0, dark=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[0] > .5f) bright++; else if(c[0] > 0.f) dim++; else dark++; }
+    Check(bright == 4 && dim == 0, "holding yellow shows the levels on the white keys, all on"); }
+  Turn(4, -1); Wait(40);
+  Check(eng->GetLoopLayersOn() == 3 && eng->GetLoopLayerCount() == 4, "one detent left turns off the newest layer");
+  { int bright=0, dim=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[0] > .5f) bright++; else if(c[0] > 0.f) dim++; }
+    Check(bright == 3 && dim == 1, "the turned-off layer goes dim"); }
+  Turn(4, -2); Wait(40);
+  Check(eng->GetLoopLayersOn() == 1, "turning on peels down to the first loop");
+  Turn(4, -1); Wait(40);
+  Check(eng->GetLoopLayersOn() == 0 && eng->IsLoopSilent(), "one more turns the first loop off too");
+  Turn(4, -3); Wait(40);
+  Check(eng->GetLoopLayersOn() == 0, "and it stops at empty");
+  Release(LOOP); Wait(60);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING, "letting go after a turn doesn't start a layer");
+  Check(!LoopHeard(), "with every level off the loop is silent");
+  Press(LOOP); Turn(4, 2); Release(LOOP); Wait(60);
+  Check(eng->GetLoopLayersOn() == 2 && eng->GetLoopLayerCount() == 4, "right turns bring them back in order");
+  Check(LoopHeard(), "and the loop is heard again");
+  // A turn while layering finishes that layer first.
+  Tap(LOOP); Wait(300);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->GetLoopLayerCount() == 3, "a new layer drops the ones turned off, for good");
+  Press(LOOP); Turn(4, -1); Release(LOOP); Wait(60);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayersOn() == 2, "turning while layering ends the layer, then peels it");
+  // Holding yellow alone does nothing.
+  { const int n = eng->GetLoopLayerCount(), on = eng->GetLoopLayersOn();
+    Hold(LOOP, 4000);
+    Check(!eng->IsLoopEmpty() && eng->GetLoopLayerCount() == n && eng->GetLoopLayersOn() == on
+          && eng->GetLoopState() == KidLoopState::PLAYING, "holding yellow without turning does nothing (no clear)"); }
+  // Blue's 3 s rewind is gone: pause, hold blue, the playhead stays.
+  Tap(PLAY); Wait(1000);
+  Check(eng->IsLoopPaused(), "blue tap pauses");
+  { const float p = eng->GetLoopPosition(); Hold(PLAY, 4000);
+    Check(eng->IsLoopPaused() && fabsf(eng->GetLoopPosition() - p) < 1e-4f, "holding blue does nothing (no rewind)"); }
+  Tap(PLAY); Wait(800);
+  // Keeping the loop saves what's heard.
+  Press(LOOP); Turn(4, -1); Release(LOOP); Wait(60);
+  Check(eng->GetLoopLayersOn() == 1, "peeled to the first loop");
+  Tap(CHOMPI); Tap(LOOP); Wait(500); KeepOn(5); Wait(3000);
+  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && eng->store_src_ == &eng->loop_store_view_
+        && eng->loop_store_view_.mem == eng->GetLoopLevelMem(0), "keeping the loop saves what's heard (the first loop only)");
+  Press(LOOP); Turn(4, -1); Release(LOOP); Wait(60);
+  Tap(CHOMPI); Tap(LOOP); Wait(500); KeepOn(6); Wait(3000);
+  Check(!eng->SlotHasRecording(6), "with every level off there's nothing to keep");
+  Press(LOOP); Turn(4, 1); Release(LOOP); Wait(60);
+  // Nine levels at most: the oldest layer merges into the first loop.
+  while(eng->GetLoopLayerCount() < 9){ Tap(LOOP); Wait(500); Tap(LOOP); Wait(100); }
+  Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopLayersOn() == 9, "the first loop + 8 layers");
+  const int16_t* second = eng->GetLoopLevelMem(1);
+  Tap(LOOP); Wait(500); Tap(LOOP); Wait(100);
+  Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopLevelMem(0) == second, "a 9th layer merges the oldest into the first loop");
+  // At empty, yellow starts a new loop and the old one is gone.
+  Press(LOOP); Turn(4, -9); Release(LOOP); Wait(60);
+  Check(eng->IsLoopSilent(), "peeled to empty");
+  Tap(LOOP); Wait(100);
+  Check(eng->IsLoopArmed() && eng->GetLoopLayerCount() == 0, "yellow at empty arms a new loop; the old one is gone");
+  Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1 && LoopHeard(), "and the new loop plays");
+  // The big knob alone is unchanged: it sets the loop speed.
+  { const float v = page->enc_values_[4]; Turn(4, 5);
+    Check(page->enc_values_[4] != v && eng->GetLoopLayersOn() == 1, "the big knob alone still sets the speed"); }
 }
 
 static void Knobs(){
@@ -464,6 +528,7 @@ int main(){
   Synth();
   Bleed();
   Loops();
+  Layers();
   Knobs();
   printf(fails? "%d FAILED\n" : "all passed\n", fails);
   return fails?1:0;

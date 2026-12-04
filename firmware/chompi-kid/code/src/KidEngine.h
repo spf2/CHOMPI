@@ -90,6 +90,7 @@
 #include "limiter.h"
 #include "Warble.h"
 #include "KidYin.h"
+#include <atomic>
 
 namespace chompi
 {
@@ -103,6 +104,12 @@ static constexpr size_t kKidDefaultToneSec  = 3;  // TAPE default: 3 s C4 tone
 static constexpr size_t kKidDefaultToneFrames = 48000 * kKidDefaultToneSec;
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
 static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
+// Loop layers (Dec 4, Steve: hold yellow + turn the big knob peels them).
+// Each overdub pass keeps the loop as it sounded after that pass, so a
+// level can be turned back on exactly. Level 0 is the first loop; 8
+// layers on top. A 9th layer merges the oldest one into the first loop.
+static constexpr int    kKidLoopLevels    = 9;
+static constexpr int    kKidLoopXfadeFrames = 480; // 10 ms fade when a layer goes on/off
 static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
                                                    // mashing keys with two
                                                    // hands (10 fingers) stole
@@ -359,9 +366,7 @@ public:
               chompi::InterpolatedDelayLine::AudioSample* del_mem,
               int16_t* slot_mem, // kKidNumSlots * kKidSlotFrames * 2 int16
               int16_t* temp_mem,
-              int16_t* loop_mem,
-              int16_t* snap_mem,
-              int16_t* base_mem, // base loop (before any overdub)
+              int16_t* loop_mem, // kKidLoopLevels * kKidLoopFrames * 2 int16
               int16_t* stream_mem, // kKidMaxStreams * 2 * kKidStreamChunkFrames * 2
               int16_t* default_tone_mem, // kKidDefaultToneFrames * 2 int16
               int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
@@ -374,9 +379,10 @@ public:
         temp_.Init(temp_mem, kKidSlotFrames);
         if(preroll_mem != nullptr)
             preroll_.Init(preroll_mem, kKidSlotFrames);
-        loop_.Init(loop_mem, kKidLoopFrames);
-        snap_.Init(snap_mem, kKidLoopFrames);
-        base_.Init(base_mem, kKidLoopFrames);
+        for(int i = 0; i < kKidLoopLevels; i++)
+            lvl_mem_[i] = &loop_mem[(size_t)i * kKidLoopFrames * 2];
+        loop_.Init(lvl_mem_[0], kKidLoopFrames);
+        ResetLoopLevels();
         default_tone_.Init(default_tone_mem, kKidDefaultToneFrames);
         RenderDefaultTone(); // pre-render the TAPE-style C4 tone
         for(size_t c = 0; c < kKidMaxStreams; c++)
@@ -1968,8 +1974,7 @@ public:
     void StartLoopRecord()
     {
         loop_.Clear();
-        snap_.Clear();
-        base_.Clear(); // fresh recording: no base loop yet
+        ResetLoopLevels(); // a new loop: the old one and its layers are gone
         loop_decay_ = 0.f; loop_decay_gain_ = 1.f; // decay resets on a new loop
         loop_pos_ = 0.f;
         loop_start_frame_ = 0;
@@ -1986,6 +1991,7 @@ public:
         if(loop_state_ != KidLoopState::ARMED) return;
         loop_state_ = KidLoopState::EMPTY;
         loop_.Clear();
+        ResetLoopLevels();
         loop_pos_ = 0.f;
         loop_fx_pre_ = false; // no loop: no stored mode (pending untouched)
     }
@@ -2023,6 +2029,8 @@ public:
         loop_state_ = KidLoopState::PLAYING;
         loop_pos_ = 0.f;
         close_pending_ = false;
+        lvl_count_ = 1; // the first loop, on
+        lvl_on_ = 1;
         // Fresh loop plays at full speed (no stale wind-down) and full
         // decay gain (a new loop starts loud).
         loop_speed_eff_ = 1.f;
@@ -2044,29 +2052,35 @@ public:
         // main loop — the scan must never run in the audio ISR.
         loop_trim_pending_ = true;
     }
-    // Snapshot the loop, then start overdubbing (recording on top of playback).
-    // The first overdub also snapshots the base loop — the loop as first
-    // recorded, before any overdub touched it. The base is saved once and
-    // never overwritten by later overdubs; the long hold on yellow restores
-    // it to delete all layers at once.
+    // Start overdubbing (recording on top of playback) as a new layer.
+    // The loop as heard (every level that is on) is copied into the next
+    // level's buffer and the overdub writes there, so turning the layer
+    // off later brings back exactly what was heard before it. Levels that
+    // were turned off are dropped for good first. With all 9 levels in
+    // use, the oldest layer merges into the first loop (its level becomes
+    // the first loop) to make room. Main loop only.
     void StartOverdub()
     {
-        if(loop_.Empty()) return;
-        if(base_.Empty())
+        if(loop_.Empty() || lvl_count_ == 0 || lvl_on_ == 0) return;
+        lvl_count_ = lvl_on_; // anything turned off is gone
+        if(lvl_count_ >= kKidLoopLevels)
         {
-            std::copy(&loop_.mem[0], &loop_.mem[loop_.Length() * 2], &base_.mem[0]);
-            base_.length_frames = loop_.Length();
-            base_win_start_ = loop_start_frame_;
-            base_win_end_ = loop_end_frame_;
-            base_start_beat_ = loop_start_beat_;
-            base_end_beat_ = loop_end_beat_;
+            int16_t* oldest = lvl_mem_[0];
+            for(int i = 0; i + 1 < kKidLoopLevels; i++)
+                lvl_mem_[i] = lvl_mem_[i + 1];
+            lvl_mem_[kKidLoopLevels - 1] = oldest;
+            lvl_count_--;
+            lvl_on_--;
         }
-        std::copy(&loop_.mem[0], &loop_.mem[loop_.Length() * 2], &snap_.mem[0]);
-        snap_.length_frames = loop_.Length();
-        snap_win_start_ = loop_start_frame_;
-        snap_win_end_ = loop_end_frame_;
-        snap_start_beat_ = loop_start_beat_;
-        snap_end_beat_ = loop_end_beat_;
+        const int16_t* src = lvl_mem_[lvl_on_ - 1];
+        int16_t* dst = lvl_mem_[lvl_count_];
+        std::copy(src, src + loop_.Length() * 2, dst);
+        loop_xf_left_ = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        loop_.mem = dst; // same audio as src, so no fade needed
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        lvl_count_++;
+        lvl_on_++;
         // From paused (or mid wind-down): play and layer, like TAPE. The
         // tape is put straight to full speed so the first layer isn't
         // squashed onto the stopped spot (Dec 3: before, yellow while
@@ -2130,62 +2144,46 @@ public:
         // to full volume (the decay amount itself is untouched).
         loop_decay_gain_ = 1.f;
     }
-    // Undo: restore the pre-overdub snapshot. Playback pauses for the copy
-    // (a few ms) and resumes if it was playing.
-    void UndoOverdub()
+    // ---- loop layers (hold yellow + turn the big knob) ----
+    inline int  GetLoopLayerCount() const { return lvl_count_; } // levels kept (first loop + layers)
+    inline int  GetLoopLayersOn() const   { return lvl_on_; }    // levels heard, 0 = silent
+    inline bool IsLoopSilent() const      { return lvl_count_ > 0 && lvl_on_ == 0; }
+    // Turn layers off (delta < 0, newest first, down to the first loop
+    // and then silence) or back on (delta > 0, in order). A layer being
+    // recorded is finished first. Returns true if what's heard changed.
+    bool StepLoopLayers(int delta)
     {
-        if(snap_.Empty()) return;
-        const bool was_playing = IsLoopPlaying();
-        loop_state_ = KidLoopState::PAUSED;
-        std::copy(&snap_.mem[0], &snap_.mem[snap_.Length() * 2], &loop_.mem[0]);
-        loop_.length_frames = snap_.Length();
-        loop_start_frame_ = snap_win_start_;
-        loop_end_frame_ = snap_win_end_;
-        loop_start_beat_ = snap_start_beat_;
-        loop_end_beat_ = snap_end_beat_;
-        snap_.Clear();
-        if(loop_pos_ >= (float)loop_.Length())
-            loop_pos_ = (float)loop_start_frame_;
-        ComputeWaveform(&loop_, loop_wave_peaks_);
-        if(was_playing)
-            loop_state_ = KidLoopState::PLAYING;
-        // Cancel any wind-down in progress: undo means keep playing.
-        loop_pause_pending_ = false;
-        loop_speed_target_ = 1.f;
+        if(lvl_count_ == 0 || loop_.Empty()) return false;
+        if(loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::PAUSED
+           && loop_state_ != KidLoopState::OVERDUBBING)
+            return false;
+        if(loop_state_ == KidLoopState::OVERDUBBING)
+            StopOverdub();
+        int on = lvl_on_ + delta;
+        if(on < 0) on = 0;
+        if(on > lvl_count_) on = lvl_count_;
+        if(on == lvl_on_) return false;
+        // Fade from what was heard to the new level over 10 ms (the ISR
+        // reads both at the same position), so a layer never clicks off.
+        loop_xf_left_ = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        loop_xf_mem_ = loop_.mem;
+        loop_xf_silent_ = loop_silent_;
+        if(on > 0) loop_.mem = lvl_mem_[on - 1];
+        loop_silent_ = (on == 0);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        loop_xf_left_ = kKidLoopXfadeFrames;
+        lvl_on_ = on;
+        loop_peaks_dirty_ = true;
+        return true;
     }
-    // Delete all overdub layers: restore the base loop as first recorded,
-    // keeping it and dropping every layer on top. Same shape as UndoOverdub
-    // (pause for the copy, resume if it was playing). The overdub snapshot
-    // is cleared too, so a later short undo cannot restore a stale
-    // pre-delete state; the base itself is kept, so a later overdub still
-    // treats this loop as the base and a repeated long hold is a no-op.
-    void DeleteAllOverdubLayers()
-    {
-        if(base_.Empty()) return;
-        const bool was_playing = IsLoopPlaying();
-        loop_state_ = KidLoopState::PAUSED;
-        std::copy(&base_.mem[0], &base_.mem[base_.Length() * 2], &loop_.mem[0]);
-        loop_.length_frames = base_.Length();
-        loop_start_frame_ = base_win_start_;
-        loop_end_frame_ = base_win_end_;
-        loop_start_beat_ = base_start_beat_;
-        loop_end_beat_ = base_end_beat_;
-        snap_.Clear();
-        if(loop_pos_ >= (float)loop_.Length())
-            loop_pos_ = (float)loop_start_frame_;
-        ComputeWaveform(&loop_, loop_wave_peaks_);
-        if(was_playing)
-            loop_state_ = KidLoopState::PLAYING;
-        // Cancel any wind-down in progress: delete-all means keep playing.
-        loop_pause_pending_ = false;
-        loop_speed_target_ = 1.f;
-    }
+    // Tests: a level's buffer.
+    inline const int16_t* GetLoopLevelMem(int i) const { return (i >= 0 && i < kKidLoopLevels) ? lvl_mem_[i] : nullptr; }
     void ClearLoop()
     {
         loop_state_ = KidLoopState::EMPTY;
         loop_.Clear();
-        snap_.Clear();
-        base_.Clear();
+        ResetLoopLevels();
         loop_decay_ = 0.f; loop_decay_gain_ = 1.f;
         loop_pos_ = 0.f;
         loop_start_frame_ = 0;
@@ -2568,8 +2566,8 @@ public:
             // there, over whatever the key had.
             if(temp_waiting_ && !temp_.Empty())
                 store_kind_ = StoreKind::TEMP;
-            else if(!loop_.Empty() && (IsLoopPlaying() || IsLoopPaused()))
-                store_kind_ = StoreKind::LOOP;
+            else if(!loop_.Empty() && !IsLoopSilent() && (IsLoopPlaying() || IsLoopPaused()))
+                store_kind_ = StoreKind::LOOP; // what's heard: the levels that are on
             else
                 return false;
         }
@@ -2581,7 +2579,7 @@ public:
         }
         else if(temp_waiting_ && !temp_.Empty())
             store_kind_ = StoreKind::TEMP;
-        else if(IsLoopPlaying() && !loop_.Empty())
+        else if(IsLoopPlaying() && !loop_.Empty() && !IsLoopSilent())
             store_kind_ = StoreKind::LOOP;
         else if(IsLoopRecording() || IsLoopArmed())
             return false; // mid-record: do nothing, never clear by accident
@@ -2726,7 +2724,10 @@ public:
                            loop_end_frame_ - loop_start_frame_));
             ComputeWaveformWindow(&loop_, loop_start_frame_, loop_end_frame_,
                                  meta.wave_peaks);
-            store_src_ = &loop_;
+            loop_store_view_.mem = loop_.mem; // the level heard now, even if he peels mid-write
+            loop_store_view_.capacity_frames = loop_.capacity_frames;
+            loop_store_view_.length_frames = loop_.Length();
+            store_src_ = &loop_store_view_;
             store_src_offset_ = loop_start_frame_;
             store_total_frames_ = loop_end_frame_ - loop_start_frame_;
         }
@@ -2911,7 +2912,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-7";
+    static constexpr const char* kKidFwTag = "controls-8";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -3328,6 +3329,7 @@ public:
         if(target == DisplayTarget::LOOP)
         {
             if(loop_.Empty()) return false;
+            if(IsLoopSilent()) return true; // every layer off: flat
             // The cached peaks (computed when the loop closes / an
             // overdub ends). Recomputing here scanned the whole loop in
             // SDRAM on every trim-knob detent, stalling the UI loop.
@@ -4512,10 +4514,31 @@ private:
         const size_t ipos = (size_t)fpos;
         const size_t inext = (ipos + 1 < len) ? ipos + 1 : (size_t)start;
         const float frac = (float)(fpos - (double)ipos);
-        *l = ((float)loop_.mem[ipos * 2] * (1.f - frac)
-            + (float)loop_.mem[inext * 2] * frac) * (1.f / 32768.f);
-        *r = ((float)loop_.mem[ipos * 2 + 1] * (1.f - frac)
-            + (float)loop_.mem[inext * 2 + 1] * frac) * (1.f / 32768.f);
+        float nl = 0.f, nr = 0.f;
+        if(!loop_silent_)
+        {
+            const int16_t* m = loop_.mem;
+            nl = ((float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac) * (1.f / 32768.f);
+            nr = ((float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac) * (1.f / 32768.f);
+        }
+        // A layer just went on or off: fade from what was heard.
+        const int xf = loop_xf_left_;
+        if(xf > 0)
+        {
+            float ol = 0.f, orr = 0.f;
+            const int16_t* m = loop_xf_mem_;
+            if(!loop_xf_silent_ && m != nullptr)
+            {
+                ol = ((float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac) * (1.f / 32768.f);
+                orr = ((float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac) * (1.f / 32768.f);
+            }
+            const float t = (float)xf / (float)kKidLoopXfadeFrames;
+            nl = nl * (1.f - t) + ol * t;
+            nr = nr * (1.f - t) + orr * t;
+            loop_xf_left_ = xf - 1;
+        }
+        *l = nl;
+        *r = nr;
         loop_pos_ += spd;
     }
 
@@ -4861,8 +4884,24 @@ private:
     static constexpr uint32_t kHfIgnoreFrames = 14400; // 0.3 s: the tap's own click
     static constexpr uint32_t kHfTimeoutFrames = 480000; // 10 s of quiet
     KidBuffer loop_;
-    KidBuffer snap_;
-    KidBuffer base_; // loop as first recorded, before any overdub
+    KidBuffer loop_store_view_; // the level being saved to a key
+    int16_t* lvl_mem_[kKidLoopLevels] = {}; // level buffers, oldest first
+    int lvl_count_ = 0; // levels kept: first loop + layers (0 = no loop)
+    int lvl_on_ = 0;    // levels heard (0 = every layer off: silence)
+    volatile bool loop_silent_ = false;
+    const int16_t* volatile loop_xf_mem_ = nullptr; // what was heard before a layer change
+    volatile bool loop_xf_silent_ = false;
+    volatile int  loop_xf_left_ = 0;
+    void ResetLoopLevels()
+    {
+        lvl_count_ = 0;
+        lvl_on_ = 0;
+        loop_xf_left_ = 0;
+        loop_silent_ = false;
+        loop_xf_mem_ = nullptr;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        loop_.mem = lvl_mem_[0];
+    }
     KidBuffer default_tone_; // TAPE-style default tone for empty slots:
                              // pre-rendered 3 s C4 (stereo, left detuned
                              // x1.01, decay envelope), played back pitched
@@ -4975,10 +5014,6 @@ private:
     double loop_pos_ = 0.0; // double: see KidVoice::pos
     size_t loop_start_frame_ = 0, loop_end_frame_ = 0;
     int loop_start_beat_ = 0, loop_end_beat_ = 0;
-    size_t snap_win_start_ = 0, snap_win_end_ = 0;
-    int snap_start_beat_ = 0, snap_end_beat_ = 0;
-    size_t base_win_start_ = 0, base_win_end_ = 0;
-    int base_start_beat_ = 0, base_end_beat_ = 0;
     size_t click_frame_ = 0; // loop click: frames since beat 1
     static constexpr size_t kClickFrames = 480; // 10 ms tick
     uint32_t record_start_ms_ = 0; // first-note anchor for the metronome + snap grid

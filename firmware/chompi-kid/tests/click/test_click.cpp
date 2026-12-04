@@ -9,7 +9,7 @@ static const size_t BS = 24;
 static KidEngine eng;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopLevels*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0; static float in_amp=0;
 static std::vector<float> rec;
@@ -24,7 +24,7 @@ static void Run(size_t blocks){
 static float MaxJump(size_t from, size_t to){ float m=0; for(size_t i=std::max<size_t>(from,1);i<to && i<rec.size();i++) m=std::max(m,fabsf(rec[i]-rec[i-1])); return m; }
 static float Peak(size_t from,size_t to){ float m=0; for(size_t i=from;i<to&&i<rec.size();i++) m=std::max(m,fabsf(rec[i])); return m; }
 int main(){
-  eng.Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),snap.data(),base.data(),strm.data(),tone.data());
+  eng.Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),tone.data());
   Run(200);
   // 1. single note onset
   size_t t0=rec.size(); eng.QueueNoteOn(1,72); Run(400); // 200 ms

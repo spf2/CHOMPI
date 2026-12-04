@@ -42,9 +42,7 @@ chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS del_mem[kKidDelayFrames
 //   + 7 stream channels x 2 chunks x 8192 frames x stereo = ~40 MB.
 int16_t DSY_SDRAM_BSS slot_mem[kKidNumSlots * kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
-int16_t DSY_SDRAM_BSS loop_mem[kKidLoopFrames * 2];
-int16_t DSY_SDRAM_BSS snap_mem[kKidLoopFrames * 2];
-int16_t DSY_SDRAM_BSS base_mem[kKidLoopFrames * 2];
+int16_t DSY_SDRAM_BSS loop_mem[kKidLoopLevels * kKidLoopFrames * 2]; // first loop + 8 layers
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS default_tone_mem[kKidDefaultToneFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
@@ -173,8 +171,6 @@ int main(void)
                 &slot_mem[0],
                 &temp_mem[0],
                 &loop_mem[0],
-                &snap_mem[0],
-                &base_mem[0],
                 &stream_mem[0],
                 &default_tone_mem[0],
                 &preroll_mem[0]);
