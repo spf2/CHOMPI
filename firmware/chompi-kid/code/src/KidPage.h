@@ -62,7 +62,7 @@
  *      sound, or the picked sound.
  *    - Hold any knob ~1 s without turning, then let go: reset it (knob 4
  *      resets every effect, knob 6 every volume).
- *    - Boot: a smile (the teeth show the battery); a key ends it.
+ *    - Boot: a face that shows the battery (mouth shape, eye colour); a key ends it.
  *
  *  Hold timing lives here (Draw runs at the canvas rate, ~60 Hz) because
  *  the audio engine must never block on a button. The engine does the
@@ -2584,9 +2584,7 @@ namespace chompi
                 return;
             }
 
-            // (The battery bars that used to show here for 2 s are now
-            // the smile's teeth: see SmileTeeth. Dec 3, Steve: "combine
-            // smile and battery indicator ... missing teeth".)
+            // (The battery shows in the smile's face: see FaceMouth.)
 
             // ---- boot animation: chaotic rainbow flashing,
             //      fading out, resolving into a white smiley face ----
@@ -2738,28 +2736,32 @@ namespace chompi
                     if(boot_el >= smile_start + kBootSmileMs)
                         fade = 1.f - (float)(boot_el - smile_start - kBootSmileMs)
                                    / (float)kDisplayFadeMs;
-                    // Eyes (panel LEDs).
-                    // TEMP (meta-log build): green eyes say this build runs.
-                    SetPthLedFloat(kBootEyePthL, 0.f, fade, 0.f);
-                    SetPthLedFloat(kBootEyePthR, 0.f, fade, 0.f);
-                    // Mouth = battery (Dec 3, Steve: "missing teeth"):
-                    // 13 teeth, D#3, white E3..A4, A#4. Full = every
-                    // tooth green; OK = two gaps, green; low = every
-                    // other tooth gone, amber; very low = three teeth,
-                    // red. Charging: the gaps fill in left to right,
-                    // then start again.
-                    float tr, tg, tb;
-                    const uint16_t teeth = SmileTeeth(boot_el - smile_start, &tr, &tg, &tb);
-                    for(int t = 0; t < kMouthTeeth; t++)
+                    // Battery face (Dec 4, Steve: "it should just be the
+                    // smile ... smile with green eyes when full, frown
+                    // with red eyes when empty"). The mouth's shape and
+                    // the eyes' colour both show the level; the mouth is
+                    // white. Charging: the eyes breathe. (The green
+                    // "logging build" eyes are gone: the eyes are the
+                    // battery now, and kid_log.txt names the build.)
+                    float er, eg, eb;
+                    FaceEyes(BootBattLevel(), &er, &eg, &eb);
+                    if(hw_ != nullptr && hw_->IsCharging())
                     {
-                        if(!(teeth & (1u << t)))
-                            continue;
-                        const int sw = (t == 0) ? kBootMouthBlackL
-                                     : (t == kMouthTeeth - 1) ? kBootMouthBlackR
-                                     : white_swid_[t + 1];
-                        if(sw == 0)
-                            continue;
-                        SetSmtLedFloat(led_map[sw], tr * fade, tg * fade, tb * fade);
+                        const uint32_t ph = (boot_el - smile_start) % kChargeBreathMs;
+                        const float tri = ph < kChargeBreathMs / 2
+                            ? (float)ph / (kChargeBreathMs / 2)
+                            : (float)(kChargeBreathMs - ph) / (kChargeBreathMs / 2);
+                        const float k = .25f + .75f * tri;
+                        er *= k; eg *= k; eb *= k;
+                    }
+                    SetPthLedFloat(kBootEyePthL, er * fade, eg * fade, eb * fade);
+                    SetPthLedFloat(kBootEyePthR, er * fade, eg * fade, eb * fade);
+                    const uint32_t mouth = FaceMouth(BootBattLevel());
+                    for(int sw = 7; sw <= 31; sw++)
+                    {
+                        const int k = (int)key_map[sw] - 48;
+                        if(k >= 0 && k < 25 && (mouth & (1u << k)))
+                            SetSmtLedFloat(led_map[sw], fade, fade, fade);
                     }
                     return;
                 }
@@ -3249,24 +3251,31 @@ namespace chompi
 
         void DrawBattWarning()
         {
-            // ---- low-battery warning (non-blocking) ----
-            // Drawn over every frame, boot phases included (DrawLeds
-            // calls it after ComposeLeds, so the boot's early returns
-            // can't skip it). When the battery is low and the device is unplugged,
-            // LowBatteryLockoutCheck() records the warning start instead
-            // of blocking MainLoop for 15 s (that freeze was the ~10 s
-            // stall at boot). While the warning is active, flash all PTH
-            // LEDs amber at 250 ms so it's visible; after 15 s the
-            // device powers down (shipping mode) as before.
+            // ---- empty battery: the frown ----
+            // Drawn over every frame, boot included (DrawLeds calls it
+            // after ComposeLeds). Below 3 V unplugged,
+            // LowBatteryLockoutCheck() starts the warning, and after 15 s
+            // the device switches off (shipping mode). Until then the keys
+            // show the empty face: a white frown with red eyes that blink
+            // (Dec 4, Steve: "frown with red eyes when empty"). It used to
+            // flash every panel light amber.
             if(hw_ != nullptr && hw_->IsBattWarningActive())
             {
-                const bool led_on = ((now_ / 250) % 2) == 0;
+                for(int i = 0; i < 25; i++)
+                    SetSmtLedFloat(i, 0.f, 0.f, 0.f);
                 for(int i = 0; i < 10; i++)
+                    SetPthLedFloat(i, 0.f, 0.f, 0.f);
+                const uint32_t mouth = FaceMouth(0);
+                for(int sw = 7; sw <= 31; sw++)
                 {
-                    if(led_on)
-                        SetPthLedFloat(i, 1.f, .95f, .05f);
-                    else
-                        SetPthLedFloat(i, 0.f, 0.f, 0.f);
+                    const int k = (int)key_map[sw] - 48;
+                    if(k >= 0 && k < 25 && (mouth & (1u << k)))
+                        SetSmtLedFloat(led_map[sw], 1.f, 1.f, 1.f);
+                }
+                if(((now_ / 400) % 2) == 0)
+                {
+                    SetPthLedFloat(kBootEyePthL, 1.f, 0.f, 0.f);
+                    SetPthLedFloat(kBootEyePthR, 1.f, 0.f, 0.f);
                 }
             }
         }
@@ -3310,63 +3319,51 @@ namespace chompi
         // flanking knob 3 at the centre of the knob row (Steve Dec 1).
         static const int kBootEyePthL = 2;
         static const int kBootEyePthR = 4;
-        // Smile mouth ends (black keys): D#3 and A#4, by SwId
-        // (see key_map — SwId order is hardware scan order, not
-        // chromatic). Middle is white indices 2..12 (E3..A4).
-        static const int kBootMouthBlackL = 12; // D#3
-        static const int kBootMouthBlackR = 31; // A#4
-        static const int kMouthTeeth = 13;      // D#3, E3..A4 (11), A#4
-        static const uint32_t kChargeFillMs = 1500;  // gaps fill in...
-        static const uint32_t kChargeHoldMs = 600;   // ...then hold full
+        static const uint32_t kChargeBreathMs = 2000; // charging: eyes breathe
 
     public:
-        // Which teeth the boot smile shows (bit t = tooth t, left to
-        // right) and their colour, from the battery level read at boot
-        // (Hardware::BootBattCheck; the charger chip can only tell these
-        // four apart). el = ms since the smile started.
-        static uint16_t SmileTeethFor(int level, bool charging, uint32_t el,
-                                      float* r, float* g, float* b)
+        // Battery face. Levels: 2+ plenty (charger chip says FULL, or
+        // above 3.3 V), 1 low (below 3.3 V: charge soon), 0 empty (below
+        // 3 V: the low-battery warning, the device switches off in 15 s).
+        // The chip can't tell more steps apart than these. Mouth = bit
+        // (note - C3) per lit key; white keys sit on the lower row and
+        // black keys on the upper, so ends lifted to the black keys make
+        // a smile and a lifted middle makes a frown.
+        //   plenty: smile (D#3, E3..A4, A#4), green eyes
+        //   low:    straight mouth (E3..A4), amber eyes
+        //   empty:  frown (E3, F#3..G#4 black keys, A4), red eyes
+        static uint32_t FaceMouth(int level)
         {
-            const uint16_t all = (1u << kMouthTeeth) - 1;
-            uint16_t m = all;
-            *r = 0.f; *g = 1.f; *b = .3f; // green
-            if(level == 2)      // HIGH: a couple of teeth missing
-                m = all & ~((1u << 4) | (1u << 8));
-            else if(level == 1) // MEDIUM: every other tooth gone, amber
-            {
-                m = 0x1555; // 0,2,4,...,12
-                *r = 1.f; *g = .6f; *b = 0.f;
-            }
-            else if(level == 0) // LOW: three teeth, red
-            {
-                m = (1u << 0) | (1u << 6) | (1u << 12);
-                *r = 1.f; *g = 0.f; *b = 0.f;
-            }
-            if(charging && m != all)
-            {
-                const uint32_t ph = el % (kChargeFillMs + kChargeHoldMs);
-                const int filled = (ph >= kChargeFillMs)
-                    ? kMouthTeeth
-                    : (int)((ph * (uint32_t)(kMouthTeeth + 1)) / kChargeFillMs);
-                for(int t = 0; t < filled && t < kMouthTeeth; t++)
-                    m |= (1u << t);
-            }
+            static const uint8_t smile[] = {51, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 70};
+            static const uint8_t flat[] = {52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69};
+            static const uint8_t frown[] = {52, 54, 56, 58, 61, 63, 66, 68, 69};
+            const uint8_t* n = flat;
+            int c = (int)sizeof(flat);
+            if(level >= 2) { n = smile; c = (int)sizeof(smile); }
+            else if(level <= 0) { n = frown; c = (int)sizeof(frown); }
+            uint32_t m = 0;
+            for(int i = 0; i < c; i++)
+                m |= 1u << (n[i] - 48);
             return m;
         }
-    private:
-        uint16_t SmileTeeth(uint32_t el, float* r, float* g, float* b)
+        static void FaceEyes(int level, float* r, float* g, float* b)
         {
-            int level = 1; // no hardware: show MEDIUM
-            bool charging = false;
-            if(hw_ != nullptr)
-            {
-                const auto lvl = hw_->GetBatteryLevel();
-                level = (lvl == Hardware::BatteryLevel::FULL) ? 3
-                      : (lvl == Hardware::BatteryLevel::HIGH) ? 2
-                      : (lvl == Hardware::BatteryLevel::LOW) ? 0 : 1;
-                charging = hw_->IsCharging();
-            }
-            return SmileTeethFor(level, charging, el, r, g, b);
+            *b = 0.f;
+            if(level >= 2)      { *r = 0.f; *g = 1.f; }   // green
+            else if(level == 1) { *r = 1.f; *g = .45f; }  // amber
+            else                { *r = 1.f; *g = 0.f; }   // red
+        }
+    private:
+        int BootBattLevel()
+        {
+            if(hw_ == nullptr)
+                return 1; // no hardware: MEDIUM
+            const auto lvl = hw_->GetBatteryLevel();
+            if(hw_->IsBattWarningActive())
+                return 0;
+            return (lvl == Hardware::BatteryLevel::FULL
+                    || lvl == Hardware::BatteryLevel::HIGH) ? 2
+                 : (lvl == Hardware::BatteryLevel::LOW) ? 0 : 1;
         }
 
         // ---- key tables (copied from WAVE's NormalPage — same hardware) ----

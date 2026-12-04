@@ -874,6 +874,46 @@ static void SpeedKnobs(){
   Release(LOOP); Wait(60);
 }
 
+// Boot face (Dec 4, Steve: "it should just be the smile ... smile with
+// green eyes when full, frown with red eyes when empty").
+static void BootFace(){
+  printf("--- boot face shows the battery ---\n");
+  const Hardware::BatteryLevel lv[4] = {Hardware::FULL, Hardware::HIGH, Hardware::MEDIUM, Hardware::LOW};
+  const char* name[4] = {"full", "high", "medium", "low"};
+  for(int i=0;i<4;i++){
+    memset(g_card.data(), 0, g_card.size());
+    f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
+    f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
+    delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+    hw.toggle = false; hw.batt_level = lv[i];
+    page->Init(eng, &hw);
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data());
+    eng->BeginSlotLoad();
+    Wait(2000);
+    const float* e = led_pth[KidPage::kBootEyePthL];
+    const uint32_t want = KidPage::FaceMouth(i <= 1 ? 2 : (i == 2 ? 1 : 0));
+    uint32_t lit = 0; int colored = 0;
+    for(int sw=7; sw<=31; sw++){ const float* c = led_smt[KidPage::led_map[sw]]; const int k = (int)KidPage::key_map[sw]-48;
+      if(c[0] > .5f){ lit |= 1u<<k; if(c[1] < .9f || c[2] < .9f) colored++; } }
+    const bool green = e[1] > .9f && e[0] < .1f, red = e[0] > .9f && e[1] < .1f, amber = e[0] > .9f && e[1] > .2f && e[1] < .7f;
+    const bool eyes_ok = i <= 1 ? green : (i == 2 ? amber : red);
+    printf("  %s: eyes %.2f %.2f %.2f, mouth %06x\n", name[i], e[0], e[1], e[2], lit);
+    Check(eyes_ok && lit == want && colored == 0, name[i]);
+  }
+  hw.batt_level = Hardware::HIGH;
+  // Empty (the 15 s warning before it switches off): the frown over
+  // everything, red eyes blinking.
+  hw.batt_warn = true; int red_on=0, red_off=0; uint32_t lit=0;
+  for(int i=0;i<20;i++){ Wait(50); const float* e=led_pth[KidPage::kBootEyePthL]; if(e[0]>.9f && e[1]<.1f) red_on++; else if(e[0]==0.f) red_off++; }
+  for(int sw=7; sw<=31; sw++) if(led_smt[KidPage::led_map[sw]][0] > .5f) lit |= 1u<<((int)KidPage::key_map[sw]-48);
+  hw.batt_warn = false;
+  Check(lit==KidPage::FaceMouth(0) && red_on>3 && red_off>3, "an empty battery shows the frown with blinking red eyes");
+  Check(KidPage::FaceMouth(2)!=KidPage::FaceMouth(1) && KidPage::FaceMouth(1)!=KidPage::FaceMouth(0) && KidPage::FaceMouth(2)!=KidPage::FaceMouth(0), "smile, straight mouth and frown all differ");
+  // Frown: ends on white keys (E3, A4), middle up on black keys.
+  const uint32_t fr = KidPage::FaceMouth(0);
+  Check((fr & (1u<<4)) && (fr & (1u<<21)) && (fr & (1u<<13)) && !(fr & (1u<<12)), "the frown's ends are low and its middle is high");
+}
+
 // controls-16 (Dec 4, Steve): "the theremin tone doesn't stop", "it got
 // stuck once"; "i can't hit any green notes"; "speed dial takes a long time
 // to switch from forward to reverse"; "no visual feedback for holding down
@@ -950,6 +990,7 @@ static void Controls16(){
 }
 
 int main(){
+  BootFace();
   Controls16();
   SpeedKnobs();
   Autotune();

@@ -90,7 +90,8 @@ class Hardware {
         };
         BatteryLevel batt_level = HIGH;
         BatteryLevel GetBatteryLevel() { return batt_level; }
-        bool IsBattWarningActive() const { return false; }
+        bool batt_warn = false;
+        bool IsBattWarningActive() const { return batt_warn; }
         bool IsCharging() const { return false; }
         bool toggle = false;
         bool GetToggleState() { return toggle; }

@@ -4,9 +4,9 @@
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT), cloned to `~/workspace/chompi`.
 **Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
-**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-16)
+**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-17)
 
-## Current state (Dec 4, controls-16)
+## Current state (Dec 4, controls-17)
 
 - **Controls:** the controls were redesigned from scratch on Dec 4. The Claude Doc "CHOMPI kid controls, from scratch" is the current reference for every gesture and light; the gesture descriptions in sections 3, 5 and 9 (hold CHOMPI then hold a key to store, 3 s knob holds, yellow 2 s/3 s holds, both buttons held to clear, smart sustain) are out of date.
 - **Slots and memory:** 25 slots, one per key, 7 s each, plus a 7 s waiting (temp) buffer. The loop is 12 s and keeps up to 8 layers on top of the first loop (9 levels), peeled with hold yellow + turn the big knob. 12 voices (was 7).
@@ -21,7 +21,8 @@
 - **Knob reset light** (controls-16, Steve Dec 4: "no visual feedback for holding down speed knob for 1s"): a knob held 1 s without a turn blinks its light white until let go; letting go resets it.
 - **Stuck notes** (controls-16, Steve Dec 4: the theremin "got stuck once"): the note queue from the main loop to the audio interrupt is a single-writer, single-reader ring (daisy::FIFO could lose or garble a note-off, or hang the audio, when the interrupt landed mid-push), and a key watch re-sends the note-off for a key that is up but still has a theremin or held sound waiting for one. The theremin's ring (knob 3) now dies away in 0.15 s to 4 s (was up to 20 s).
 - **Built from section 10:** per-key mode on the toggle, loop-length snapping to whole beats, the beat-blink light, loop trim on knobs 2/3, pitch detection and the pitch guide, and the waveform/playhead view are all built, not open.
-- **Debug build:** controls-16 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
+- **Battery face** (controls-17, Steve Dec 4: "it should just be the smile ... smile with green eyes when full, frown with red eyes when empty"): the boot face shows the battery with its mouth and eyes, in white keys and panel-LED eyes (PTH 2 and 4). Plenty (charged, or above 3.3 V): the smile (D#3, E3..A4, A#4), green eyes. Low (below 3.3 V): a straight mouth (E3..A4), amber eyes. Empty (below 3 V, the 15 s warning before shutdown): a frown (E3, the black keys F#3..G#4, A4) with blinking red eyes, drawn over everything; it replaces the amber flashing of every panel light. Charging: the eyes breathe. The charger chip only tells these levels apart. The teeth that showed the battery (controls of Dec 3) are gone.
+- **Debug build:** the green eyes that marked the logging build are gone (the eyes are the battery now; `kid_log.txt` names the build). The `kid_log.txt` logging still comes out before PR 6 merges.
 
 ---
 
@@ -124,7 +125,7 @@ Concretely:
 3. **No hidden state.** Every control's effect is visible and immediate. There is nothing to memorize: if you can see the knob, you know what it does.
 4. **Record is safe.** Hold-to-record, release-to-stop. If power is cut mid-record, nothing is lost that matters — the next boot is a fresh mic-ready state.
 5. **Volume capped.** Master gain is limited in firmware so headphones can't get painfully loud even with the volume knob all the way up. (Exact cap: open question for Steve.)
-6. **Keep the existing battery protections** (low-battery amber warning + shutdown) — they're already in `hardware.h` and they protect the hardware.
+6. **Keep the existing battery protections** (low-battery warning, now the frown face, + shutdown) — they're already in `hardware.h` and they protect the hardware.
 
 **Layering (added Nov 27, Steve):** the looper records the master output, so George layers by playing the keys while the loop is recording. Multiple recordings stack as layers. Layers already in the loop stay even after he records over the current slot. **Slots (decided Nov 27, Steve; unified Nov 28, Steve):** 25 RAM slots, one per key (black and white). Tap CHOMPI then tap a key to select a slot; hold CHOMPI to record into the temp buffer. **Storing a loop (decided Nov 28, Steve):** like TAPE, a loop can be stored into a slot as a sample — hold a key while a loop is playing and the loop (mixed down to one sound) is stored into that slot, using the same hold-to-store gesture as samples. Priority on hold: temp recording first, then the loop, then clear. **Slot playback varies by source (decided Nov 29, Steve):** each slot remembers where its sound came from. A slot holding a saved loop **loops** when its key is pressed (repeats until pressed again or stopped); a slot holding a mic recording **plays once** and stops. **Ring-out (Steve Nov 30):** a mic recording plays through to its trim end once triggered — lifting the key never cuts it off. Only the sine (empty slot) stops on release. The temp recording is a one-shot too: it plays once, like the mic slot it will become. The behavior follows the sound, not the key — any key can hold either kind, so George never has to remember which keys are for what. This replaces the white-short / black-long split idea (discussed Nov 29, not adopted): key color does not determine length or behavior. **Storage follows the same rule (Steve Nov 29):** a loop-sourced slot is stored as a file and streamed from SD, TAPE-style, so a loop isn't capped by the ~7 s RAM slot size; a mic-sourced slot stays RAM-loaded, since recordings are short.
 
