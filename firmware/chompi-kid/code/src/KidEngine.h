@@ -1199,6 +1199,15 @@ public:
                     voices_[i].env_target = 0.f;
             }
         }
+        if(cut_voices_)
+        {
+            cut_voices_ = false;
+            for(size_t i = 0; i < kKidMaxPoly; i++)
+            {
+                voices_[i].env_target = 0.f;
+                voices_[i].fast_release = true;
+            }
+        }
     }
 
     // ---- temp recording ------------------------------------------------------
@@ -1222,6 +1231,13 @@ public:
         rec_env_target_ = 1.f;
         rec_env_ = 0.f;
         prerolling_ = true;
+        // The mic hears the speaker: a note still sounding (a ringing
+        // theremin above all) was recorded at the start of the new sound
+        // (Dec 4, Steve: "the theramin is somehow slapped on the front of
+        // the voice sample"). Cut every note quickly as capture starts.
+        // A resample keeps them: they're what it records.
+        if(source != KidRecordSource::RESAMPLE)
+            cut_voices_ = true;
     }
     void CancelPreroll() { prerolling_ = false; hf_armed_ = false; }
 
@@ -1287,6 +1303,8 @@ public:
         // Prepare() silences the voices on the next block, and the loop
         // (not a voice) keeps playing — which is what a resample records.
         StopAllVoices();
+        if(source != KidRecordSource::RESAMPLE)
+            cut_voices_ = true; // see BeginPreroll: the mic hears the speaker
         temp_.Clear();
         temp_meta_ = KidSlotMeta(); // fresh temp: no boundaries, no trim
         record_source_ = source;
@@ -2886,7 +2904,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-4";
+    static constexpr const char* kKidFwTag = "controls-5";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -4926,6 +4944,7 @@ private:
     bool loop_fx_pre_ = false;
     bool fx_pre_next_ = false;
     int   selected_slot_ = 0;
+    volatile bool cut_voices_ = false; // main loop -> ISR: cut every note now
     bool  picked_ = false; // a sound was picked (CHOMPI + key) or stored
     KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;

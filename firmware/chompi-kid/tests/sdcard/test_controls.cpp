@@ -14,7 +14,7 @@ static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopFrames*2), snap(kKidLoopFrames*2), base(kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), tone(kKidDefaultToneFrames*2), pre(kKidSlotFrames*2);
 static float inb[4][BS], outb[4][BS];
-static float sinph=0, in_amp=0, out_peak=0, line_peak=0;
+static float sinph=0, in_amp=0, out_peak=0, line_peak=0, bleed=0; // bleed: speaker into the mic
 static KidEngine* eng=nullptr;
 static KidPage* page=nullptr;
 static Hardware hw;
@@ -25,7 +25,7 @@ static uint32_t last_draw=0;
 static void Check(bool ok,const char* what){ printf("%s %s\n", ok?"PASS":"FAIL", what); if(!ok) fails++; }
 static void Audio(){
   for(int b=0;b<2;b++){
-    for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; if(sinph>2*M_PI) sinph-=2*M_PI; float s=in_amp*sinf(sinph); for(int c=0;c<4;c++) inb[c][i]=s; }
+    for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; if(sinph>2*M_PI) sinph-=2*M_PI; float s=in_amp*sinf(sinph); const float spk=bleed*outb[0][i]; for(int c=0;c<4;c++) inb[c][i]=s; inb[0][i]+=spk; }
     const float* in[4]={inb[0],inb[1],inb[2],inb[3]}; float* out[4]={outb[0],outb[1],outb[2],outb[3]};
     eng->Prepare(); eng->Process(in,out,BS);
     for(size_t i=0;i<BS;i++){ out_peak=fmaxf(out_peak,fabsf(outb[0][i])); line_peak=fmaxf(line_peak,fabsf(outb[2][i])); }
@@ -166,6 +166,27 @@ static void Synth(){
   Check(fabsf(eng->GetSynthWobble()-KidEngine::kSynthWobbleDef) < 1e-4f, "a 3 s hold on knob 2 resets the wobble");
 }
 
+// Steve, Dec 4: "the theremin is somehow slapped on the front of the
+// voice sample". The mic hears the speaker: a theremin note still
+// ringing when CHOMPI is pressed is recorded at the start.
+static void Bleed(){
+  printf("--- a ringing note doesn't end up in the recording ---\n");
+  PowerOn(false);
+  Tap(CHOMPI); Tap(Key(2));
+  bleed = .5f;
+  Press(Key(7)); Wait(500); Release(Key(7)); Wait(30);
+  Press(CHOMPI); Wait(300);           // quiet, then he starts to sing
+  in_amp = .3f; Wait(1000); Release(CHOMPI); in_amp = 0; Wait(300);
+  bleed = 0.f;
+  // The cut fades the note over its first ~20 ms (no click), then silence
+  // until he sings. Before the fix the theremin ran on through all of it.
+  float pk = 0;
+  for(size_t f = 1440; f < 12000 && f < eng->temp_.Length(); f++)
+    pk = fmaxf(pk, fabsf(eng->temp_.mem[f * 2] / 32768.f));
+  printf("  30-250 ms into the recording (before the voice): peak %.4f\n", pk);
+  Check(eng->TempWaiting() && pk < .002f, "a theremin note ringing at the CHOMPI press isn't in the recording");
+}
+
 static void Loops(){
   printf("--- the loop: pick, trim, clear, back to start ---\n");
   PowerOn(false);
@@ -186,9 +207,12 @@ static void Loops(){
   Tap(CHOMPI); Tap(Key(6)); Wait(3000);
   Check(eng->GetSlotSource(6) == KidSlotSource::LOOP, "CHOMPI, then an empty key, keeps the picked loop there");
   Wait(700);
-  Press(PLAY); Wait(3020);
+  // The page checks holds on its 16 ms draw, so look the moment it fires.
+  Press(PLAY); Wait(2990);
+  for(int i=0;i<40 && !page->play_hold_fired_;i++) Wait(1);
+  Wait(2);
   printf("  loop position just after blue's 3 s hold: %.3f\n", eng->GetLoopPosition());
-  Check(eng->GetLoopPosition() < .03f, "a 3 s hold on blue goes back to the start");
+  Check(page->play_hold_fired_ && eng->GetLoopPosition() < .03f, "a 3 s hold on blue goes back to the start");
   Release(PLAY); Wait(60);
   Check(eng->IsLoopPlaying(), "and doesn't pause it");
   Hold(LOOP, 1500);
@@ -291,6 +315,7 @@ int main(){
   Keeping();
   HandsFree();
   Synth();
+  Bleed();
   Loops();
   Knobs();
   printf(fails? "%d FAILED\n" : "all passed\n", fails);
