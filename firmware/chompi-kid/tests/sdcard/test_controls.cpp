@@ -157,10 +157,10 @@ static void Discard(){
   const float* kk3 = led_smt[KidPage::led_map[Key(3)]];
   const bool dark_before = kk3[0] + kk3[1] + kk3[2] == 0.f;
   Press(CHOMPI); Wait(20);
-  const bool lit_on_press = kk3[0] > .2f;
+  const bool lit_on_press = kk3[2] > .2f;
   Wait(60); Release(CHOMPI);
   const bool early = page->select_armed_until_ > daisy::System::GetNow();
-  Wait(20); const bool lit_after_tap = kk3[0] > .2f;
+  Wait(20); const bool lit_after_tap = kk3[2] > .2f;
   bool blink_seen = false; for(int i = 0; i < 600; i++){ Wait(1); if(c[2] > 0.f) blink_seen = true; }
   Check(dark_before && lit_on_press && lit_after_tap, "keys with sounds light the moment CHOMPI goes down, and stay lit after the tap");
   Check(early && blink_seen, "one tap arms the key pick at once, and CHOMPI blinks blue");
@@ -242,8 +242,8 @@ static void Synth(){
   printf("  second note starts at %.3fx its pitch\n", glide);
   Check(fabsf(glide-1.f) > .01f, "a new note glides in from the last one");
   Release(Key(14)); Wait(3000);
-  Hold(KNOB2_SW, 1100);
-  Check(fabsf(eng->GetSynthWobble()-KidEngine::kSynthWobbleDef) < 1e-4f, "a 1 s hold on knob 2 resets the wobble");
+  Hold(KNOB2_SW, 2100);
+  Check(fabsf(eng->GetSynthWobble()-KidEngine::kSynthWobbleDef) < 1e-4f, "a 2 s hold on knob 2 resets the wobble");
 }
 
 // Steve, Dec 4: "the theremin is somehow slapped on the front of the
@@ -368,12 +368,12 @@ static void Layers(){
   for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
   Check(eng->GetLoopLayerCount() == 4 && eng->GetLoopLayersOn() == 4, "each overdub pass is its own layer");
   Press(LOOP); Wait(400);
-  { int bright=0, dim=0, dark=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[0] > .5f) bright++; else if(c[0] > 0.f) dim++; else dark++; }
-    Check(bright == 4 && dim == 0, "holding yellow shows the levels on the white keys, all on"); }
+  { int green=0, other=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[1] > .5f && c[0] == 0.f) green++; else if(c[0]+c[1]+c[2] > 0.f) other++; }
+    Check(green == 4 && other == 0, "holding yellow shows one green key per playing layer: 4"); }
   Turn(4, -1); Wait(40);
   Check(eng->GetLoopLayersOn() == 3 && eng->GetLoopLayerCount() == 4, "one detent left turns off the newest layer");
-  { int bright=0, dim=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[0] > .5f) bright++; else if(c[0] > 0.f) dim++; }
-    Check(bright == 3 && dim == 1, "the turned-off layer goes dim"); }
+  { int green=0, other=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[1] > .5f && c[0] == 0.f) green++; else if(c[0]+c[1]+c[2] > 0.f) other++; }
+    Check(green == 3 && other == 0, "a layer turned off: 3 green keys, the 4th goes dark"); }
   Turn(4, -2); Wait(40);
   Check(eng->GetLoopLayersOn() == 1, "turning on peels down to the first loop");
   Turn(4, -1); Wait(40);
@@ -471,11 +471,11 @@ static void Knobs(){
   const float* glow = led_smt[KidPage::led_map[Key(12)]];
   const float* kept = led_smt[KidPage::led_map[Key(11)]];
   Check(glow[0] == 0.f && glow[1] == 0.f && glow[2] == 0.f, "per-key: an empty pad is dark");
-  Check(kept[0] > 0.f && kept[1] > 0.f && kept[2] > 0.f, "per-key: a pad with a sound is lit, without tapping CHOMPI");
+  Check(kept[2] > 0.f && kept[0] == 0.f, "per-key: a pad with a sound is lit blue, without tapping CHOMPI");
   Record(1300); Tap(CHOMPI); Wait(450);
   const float* e = led_smt[KidPage::led_map[Key(13)]];
   const float* f = led_smt[KidPage::led_map[Key(11)]];
-  Check(e[0] + e[1] + e[2] == 0.f && f[0] > 0.f && f[2] > 0.f, "lit means full: with a sound waiting, empty keys stay dark and kept ones lit");
+  Check(e[0] + e[1] + e[2] == 0.f && f[2] > 0.f, "lit means full: with a sound waiting, empty keys stay dark and kept ones lit");
   Hold(Key(13), 1200); Wait(2500);
   Check(eng->SlotHasRecording(13), "per-key: CHOMPI, then hold a dark key, keeps it");
   Press(Key(12)); Wait(100);
@@ -576,7 +576,7 @@ static void KeepLights(){
   PowerOn(true);
   Record(1200); KeepOn(9); Wait(5000);
   const float* p = led_smt[KidPage::led_map[Key(9)]];
-  Check(eng->SlotHasRecording(9) && !Blue(p) && p[0] > 0.f, "per-key: afterwards the pad stays lit like every full pad");
+  Check(eng->SlotHasRecording(9) && p[2] > 0.f && p[2] < .5f, "per-key: afterwards the pad stays lit like every full pad (dim blue)");
   // A failed write still flashes red.
   PowerOn(false);
   Record(1200);
@@ -588,7 +588,7 @@ static void KeepLights(){
 }
 
 static void KnobTaps(){
-  printf("--- knobs: hold ~1 s to reset ---\n");
+  printf("--- knobs: hold ~2 s to reset ---\n");
   PowerOn(false);
   Record(1300); KeepOn(2); Wait(2500);
   Turn(0, 8); Wait(800);
@@ -597,33 +597,33 @@ static void KnobTaps(){
   Check(page->enc_values_[0] == turned, "a tap on knob 1 does nothing");
   Tap(KNOB1_SW); Tap(KNOB1_SW); Wait(600);
   Check(page->enc_values_[0] == turned, "a double tap does nothing either");
-  Press(KNOB1_SW); Wait(1200); Turn(0, 2); Release(KNOB1_SW); Wait(100);
+  Press(KNOB1_SW); Wait(2200); Turn(0, 2); Release(KNOB1_SW); Wait(100);
   Check(page->enc_values_[0] != .5f, "press, wait and then turn: no reset");
-  Hold(KNOB1_SW, 1100);
+  Hold(KNOB1_SW, 2100);
   Check(page->enc_values_[0] == page->TunedKeysKnob() && page->TunedKeysKnob() != .5f,
-        "a 1 s hold on knob 1 resets the pitch (to in tune for a pitched sound)");
+        "a 2 s hold on knob 1 resets the pitch (to in tune for a pitched sound)");
   // Knob 4: a tap steps the effect; a hold resets them all, without stepping.
   const int p0 = page->fx_page_;
   Tap(KNOB4_SW); Wait(600);
   Check(page->fx_page_ == (p0 + 1) % 4, "a tap on knob 4 steps to the next effect");
   Turn(3, 10);
-  Hold(KNOB4_SW, 1100);
-  Check(page->fx_page_ == 0 && fabsf(page->fx_amount_pos_[1] - KidEngine::FxNeutral(1)) < 1e-4f, "a 1 s hold on knob 4 resets every effect");
+  Hold(KNOB4_SW, 2100);
+  Check(page->fx_page_ == 0 && fabsf(page->fx_amount_pos_[1] - KidEngine::FxNeutral(1)) < 1e-4f, "a 2 s hold on knob 4 resets every effect");
   // Knobs 2/3: a tap flips the page; a hold resets, staying on the page.
   const float s0 = page->enc_values_[1];
   Turn(1, 6); Wait(100);
-  Hold(KNOB2_SW, 1100); Wait(100);
-  Check(!page->trim_is_envelope_ && fabsf(page->enc_values_[1] - s0) < 1e-3f, "a 1 s hold on knob 2 resets the start, staying on the trim page");
+  Hold(KNOB2_SW, 2100); Wait(100);
+  Check(!page->trim_is_envelope_ && fabsf(page->enc_values_[1] - s0) < 1e-3f, "a 2 s hold on knob 2 resets the start, staying on the trim page");
   Tap(KNOB2_SW); Wait(600);
   Check(page->trim_is_envelope_, "a tap flips to the fades");
   Wait(5500);
   // Big knob and volume.
   Turn(4, 8); Wait(100);
-  Hold(KNOB5_SW, 1100);
-  Check(page->enc_values_[4] == .5f, "a 1 s hold on the big knob resets the loop speed");
+  Hold(KNOB5_SW, 2100);
+  Check(page->enc_values_[4] == .5f, "a 2 s hold on the big knob resets the loop speed");
   Turn(5, -10); Wait(100);
-  Hold(KNOB6_SW, 1100);
-  Check(fabsf(page->master_vol_ - .7f) < 1e-3f, "a 1 s hold on knob 6 resets the volume");
+  Hold(KNOB6_SW, 2100);
+  Check(fabsf(page->master_vol_ - .7f) < 1e-3f, "a 2 s hold on knob 6 resets the volume");
 }
 
 // "monkey": a voiced "mon" (150 Hz, 400 ms), a noisy "k" (40 ms), then a
@@ -770,7 +770,7 @@ static void Autotune(){
   Tap(CHOMPI); Tap(Key(3)); Wait(200);
   Tap(CHOMPI); Tap(Key(5)); Wait(200);
   Check(page->enc_values_[0] == turned, "a kept sound keeps where he turned it");
-  Hold(KNOB1_SW, 1100);
+  Hold(KNOB1_SW, 2100);
   Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f, "a 1 s hold puts it back in tune");
   // the note guide: one key, on every turn
   { auto Col=[](int midi){ for(int sw=7; sw<=31; sw++) if(KidPage::key_map[sw]==midi) return (const float*)led_smt[KidPage::led_map[sw]]; return (const float*)nullptr; };
@@ -794,7 +794,7 @@ static void Autotune(){
     Check(on > 5 && off > 5 && flips >= 1 && flips <= 3, "a note below the keyboard flashes slow on its key in the bottom octave");
     // above: a high whistle (1200 Hz, about D6) tunes so middle C plays
     // C6, above the keyboard: it shows on C5, flashing fast
-    Hold(KNOB1_SW, 1100); Wait(1600);
+    Hold(KNOB1_SW, 2100); Wait(1600);
     hz = 1200.f; RecordWith(ToneAt, 1300);
     printf("  1200 Hz: middle C sounds %.2f\n", MiddleCPitch());
     Turn(0, 1); Turn(0, -1); Wait(20);
@@ -804,11 +804,11 @@ static void Autotune(){
     Check(fabsf(MiddleCPitch() - 84.f) < .05f, "a high whistle is tuned an octave above the keyboard's C");
     Check(on > 5 && off > 5 && flips >= 5, "a note above the keyboard flashes fast on its key in the top octave");
     Tap(CHOMPI); Wait(100); Hold(CHOMPI, 2300); Wait(300); // throw the whistle away
-    Hold(KNOB1_SW, 1100); Wait(1600); }
+    Hold(KNOB1_SW, 2100); Wait(1600); }
   // no pitch: 1x as before
   RecordWith(Noise, 1300);
   Check(!eng->GetGuideBaseMidi(&base) && page->enc_values_[0] == .5f, "a sound with no pitch starts at 1x");
-  Turn(0, 4); Wait(800); Hold(KNOB1_SW, 1100);
+  Turn(0, 4); Wait(800); Hold(KNOB1_SW, 2100);
   Check(page->enc_values_[0] == .5f, "and its 1 s hold goes back to 1x");
   // a recording that fills the buffer: the pitch comes a moment later
   in_amp=.3f; Press(CHOMPI); Wait((int)(kKidSlotSec*1000) + 500);
@@ -821,7 +821,7 @@ static void Autotune(){
   Check(page->enc_values_[0] == .5f, "per-key: a new sound starts at 1x");
   KeepOn(4); Wait(2500);
   Tap(CHOMPI); Tap(Key(4)); Wait(200);
-  Turn(0, 4); Wait(800); Hold(KNOB1_SW, 1100);
+  Turn(0, 4); Wait(800); Hold(KNOB1_SW, 2100);
   Check(page->enc_values_[0] == .5f, "per-key: a 1 s hold goes back to 1x");
   // per-key tuner: only the picked pad lights, on a turn
   { const float* pad = led_smt[KidPage::led_map[Key(4)]];
@@ -849,18 +849,18 @@ static void SpeedKnobs(){
   const float c0 = MiddleCPitch();
   Spin(0, 4, 40);
   const float slow = MiddleCPitch() - c0;
-  Hold(KNOB1_SW, 1100); Wait(300);
+  Hold(KNOB1_SW, 2100); Wait(300);
   Spin(0, 12, 8);
   const float fast = MiddleCPitch() - c0;
   printf("  knob 1: 4 slow clicks %.2f semitones, 12 fast clicks %.2f semitones\n", slow, fast);
   Check(fabsf(slow - 1.f) < .05f, "slow clicks: four to a note, as before");
   Check(fast > 6.f && fast <= 12.05f, "a fast spin goes much further per click");
   Check(fabsf(fast - roundf(fast*4)/4) < .02f, "and stays on the quarter-note grid");
-  Hold(KNOB1_SW, 1100); Wait(300);
+  Hold(KNOB1_SW, 2100); Wait(300);
   Spin(0, 6, 8); Spin(0, -2, 40);
   Check(fabsf((MiddleCPitch() - c0) - roundf(MiddleCPitch() - c0)) < .55f, "turning back after a spin starts over slow");
   // a trim: a fast spin moves further than the same clicks slowly
-  Hold(KNOB1_SW, 1100); Wait(300);
+  Hold(KNOB1_SW, 2100); Wait(300);
   const float e0 = page->enc_values_[2];
   Spin(2, -10, 40); const float slow_t = e0 - page->enc_values_[2];
   const float e1 = page->enc_values_[2];
@@ -886,33 +886,35 @@ static void PressLights(){
   const float* k4 = led_smt[KidPage::led_map[Key(4)]];
   Wait(6000);
   // A hold: lit at first, then the recording takes over at 1 s.
-  in_amp=.3f; Press(CHOMPI); Wait(50); const bool lit=k4[0]>.2f; Wait(1300);
+  in_amp=.3f; Press(CHOMPI); Wait(50); const bool lit=k4[2]>.2f; Wait(1300);
   const bool rec=eng->IsRecording(); Release(CHOMPI); in_amp=0; Wait(300);
   Check(lit && rec, "holding CHOMPI lights the full keys at once and still records at 1 s");
   // Two quick taps: the pick ends and the lights go out.
   ClearWaiting(); Wait(6000);
   Tap(CHOMPI); Tap(CHOMPI); Wait(200);
   printf("  after two taps: key %.2f %.2f %.2f\n", k4[0], k4[1], k4[2]);
-  Check(page->select_armed_until_ <= daisy::System::GetNow() && k4[0] < .2f, "two taps end the pick and the lights go out");
+  Check(page->select_armed_until_ <= daisy::System::GetNow() && k4[2] < .2f, "two taps end the pick and the lights go out");
 }
 
 static void TrimLights(){
   printf("--- trim brackets and the tape head ---\n");
   PowerOn(false);
+  // Brackets and the tape head are both blue for a sound (controls-19):
+  // with nothing playing, exactly the two bracket keys are blue; a
+  // tape head shows as more blue keys while a key plays.
   auto scan=[](int* yel, int* blue, float* y0, float* y1){ *yel=0; *blue=0; for(int i=0;i<15;i++){ const float* c=led_smt[KidPage::led_map[page->white_swid_[i]]];
-      if(c[0]>.5f && c[2]<.05f && c[1]>.1f){ if(*yel==0){ y0[0]=c[0]; y0[1]=c[1]; } else { y1[0]=c[0]; y1[1]=c[1]; } (*yel)++; }
-      if(c[2]>.3f && c[0]<.05f) (*blue)++; } };
+      if(c[2]>.3f && c[0]<.05f){ if(*blue==0){ y0[0]=c[1]; y0[1]=c[2]; } else { y1[0]=c[1]; y1[1]=c[2]; } (*blue)++; } } };
   // A long sound (3 s): turn knob 2 a click, play a key.
   Record(3000); Turn(1, 1); Wait(50);
   int yel, blue; float y0[2]={0,0}, y1[2]={0,0}; scan(&yel,&blue,y0,y1);
-  printf("  brackets: %d yellow keys, start %.2f/%.2f, end %.2f/%.2f\n", yel, y0[0], y0[1], y1[0], y1[1]);
-  Check(yel==2 && fabsf(y0[1]/y0[0]-y1[1]/y1[0])<.02f, "the start and end brackets are the same colour");
+  printf("  brackets: %d blue keys, start %.2f/%.2f, end %.2f/%.2f\n", blue, y0[0], y0[1], y1[0], y1[1]);
+  Check(blue==2 && fabsf(y0[0]/y0[1]-y1[0]/y1[1])<.02f && fabsf(y0[0]/y0[1]-.4f)<.02f, "the start and end brackets are the same colour, blue for a sound");
   Check(fabsf(led_pth[2][1]/led_pth[2][0] - led_pth[3][1]/led_pth[3][0]) < .05f || led_pth[3][0]<.2f, "knob 2's and knob 3's rings match too");
-  Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue) seen++; } Release(Key(7)); Wait(2000);
+  Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>2) seen++; } Release(Key(7)); Wait(2000);
   Check(seen>100, "a long sound shows the tape head");
   // A short sound (0.6 s): no tape head.
   ClearWaiting(); Wait(500); Record(600); Turn(1, 1); Wait(50);
-  Press(Key(7)); seen=0; for(int i=0;i<700;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue) seen++; } Release(Key(7)); Wait(500);
+  Press(Key(7)); seen=0; for(int i=0;i<700;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>2) seen++; } Release(Key(7)); Wait(500);
   printf("  short sound: tape head seen %d ms\n", seen);
   Check(seen==0, "a sound under 1 s shows no tape head");
 }
@@ -929,13 +931,13 @@ static void ResetLive(){
     Turn(0, 6); Wait(300);
     int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].key==Key(7)) vi=(int)i;
     const float bent = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
-    Press(KNOB1_SW); Wait(900);
+    Press(KNOB1_SW); Wait(1900);
     const float early = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
-    Wait(300); // past 1 s, knob still down
+    Wait(300); // past 2 s, knob still down
     const float after = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
     Release(KNOB1_SW); Wait(150);
     const float released = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
-    Check(fabsf(early-bent) < .002f, "before 1 s nothing changes");
+    Check(fabsf(early-bent) < .002f, "before 2 s nothing changes");
     Check(fabsf(released-after) < .002f, "letting go after the reset changes nothing more");
     const float ratio = vi>=0 ? fabsf(eng->voices_[vi].ratio) : 1;
     printf("  %s: tuned %.4f, bent voice %.4f, after reset voice %.4f (knob %.4f, ratio %.4f)\n", pass?"kept, picked":"waiting", tuned, bent, after, eng->GetSpeedMagnitude(), ratio);
@@ -944,7 +946,7 @@ static void ResetLive(){
   }
   // Held 1 s, then turned: the turn bends from the tuned spot, and the
   // release doesn't reset it again.
-  Press(KNOB1_SW); Wait(1200); const float t0=eng->GetSpeedMagnitude(); Turn(0, 4); Release(KNOB1_SW); Wait(100);
+  Press(KNOB1_SW); Wait(2200); const float t0=eng->GetSpeedMagnitude(); Turn(0, 4); Release(KNOB1_SW); Wait(100);
   Check(fabsf(eng->GetSpeedMagnitude()-t0) > .01f, "a turn after the reset bends, and letting go keeps the bend");
   // Per-key: the picked pad's playing note follows the reset too.
   PowerOn(true);
@@ -954,7 +956,7 @@ static void ResetLive(){
   int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].key==Key(3)) vi=(int)i;
   const float s0 = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
   Turn(0, 6); Wait(300); const float s1 = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
-  Press(KNOB1_SW); Wait(1200); const float s2 = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
+  Press(KNOB1_SW); Wait(2200); const float s2 = vi>=0 && eng->voices_[vi].active ? fabsf(eng->voices_[vi].speed) : -1;
   Release(KNOB1_SW); Release(Key(3)); Wait(500);
   printf("  per-key pad: start %.4f, bent %.4f, after reset %.4f\n", s0, s1, s2);
   Check(vi>=0 && fabsf(s1-s0) > .02f && fabsf(s2-s0) < .002f, "per-key: the picked pad's playing note snaps back at 1 s");
@@ -1052,21 +1054,21 @@ static void Controls16(){
   printf("  and back up: middle C %.3f\n", MiddleCPitch());
   Check(OnNote(), "up too");
   // Forward to reverse: far fewer clicks than before.
-  Hold(KNOB1_SW, 1100); Wait(300);
+  Hold(KNOB1_SW, 2100); Wait(300);
   int clicks=0; while(!eng->GetReverse() && clicks<400){ Turn(0,-1); clicks++; }
   printf("  1x to reverse, slow: %d clicks\n", clicks);
   Check(clicks<=95, "slow turns get from the tuned spot to reverse in under 100 clicks (was about 150)");
-  Hold(KNOB1_SW, 1100); Wait(300);
+  Hold(KNOB1_SW, 2100); Wait(300);
   clicks=0; while(!eng->GetReverse() && clicks<400){ Spin(0,-1,6); clicks++; }
   printf("  1x to reverse, spun: %d clicks\n", clicks);
   Check(clicks<=30, "a fast spin gets there in about 25");
   // Reset (controls-18): at 1 s held, knob 1 resets while still down,
   // and its light flashes white for 1 s, then stops even if still held.
-  Press(KNOB1_SW); Wait(500);
+  Press(KNOB1_SW); Wait(1500);
   const float* k1=led_pth[1]; int white=0, dark=0;
-  Check(!White(k1), "held under 1 s: no flash yet");
+  Check(!White(k1), "held under 2 s: no flash yet");
   Wait(600);
-  Check(!eng->GetReverse() && PcErr(MiddleCPitch())<.05f, "at 1 s, still held: it resets, back in tune");
+  Check(!eng->GetReverse() && PcErr(MiddleCPitch())<.05f, "at 2 s, still held: it resets, back in tune");
   for(int i=0;i<800;i++){ Wait(1); if(!(i%40)){ if(White(k1)) white++; else if(Dark(k1)) dark++; } }
   printf("  knob 1 reset flash: white %d, dark %d of 20 looks\n", white, dark);
   Check(white>=4 && dark>=4, "the reset flashes knob 1's light white");
@@ -1076,7 +1078,7 @@ static void Controls16(){
   // Every knob the same: held 1.2 s, its light flashes white, then stops.
   { const uint16_t sws[6]={KNOB1_SW, KNOB2_SW, (uint16_t)Hardware::SwId::ENC_2_SW, KNOB4_SW, KNOB5_SW, KNOB6_SW};
     const int pth[6]={1,2,3,4,5,KidPage::kPthVol}; int ok=0;
-    for(int k=0;k<6;k++){ Wait(1500); const int page0=page->fx_page_; Press(sws[k]); Wait(1100);
+    for(int k=0;k<6;k++){ Wait(1500); const int page0=page->fx_page_; Press(sws[k]); Wait(2100);
       int wh=0, dk=0; for(int i=0;i<600;i++){ Wait(1); if(!(i%30)){ if(White(led_pth[pth[k]])) wh++; else if(Dark(led_pth[pth[k]])) dk++; } }
       Release(sws[k]); Wait(600);
       // Over: the light holds steady (the volume knob's own colour is white).

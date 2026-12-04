@@ -60,7 +60,7 @@
  *      scrub while paused, press and turn for the loop's fade-out.
  *    - Knob 6: volume; press and turn for the picked loop, the waiting
  *      sound, or the picked sound.
- *    - Hold any knob ~1 s without turning, then let go: reset it (knob 4
+ *    - Hold any knob ~2 s without turning, then let go: reset it (knob 4
  *      resets every effect, knob 6 every volume).
  *    - Boot: a face that shows the battery (mouth shape, eye colour); a key ends it.
  *
@@ -482,7 +482,7 @@ namespace chompi
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_3_SW))
             {
                 // Knob 4 (FX) push: a tap steps to the next effect; a
-                // ~1 s hold resets all FX, like the other knobs.
+                // ~2 s hold resets all FX, like the other knobs.
                 // Hold-and-rotate (turn while held) adjusts the echo
                 // delay time / filter resonance / warble depth instead —
                 // it suppresses the step and the reset for that hold.
@@ -534,7 +534,7 @@ namespace chompi
             // attack/decay knobs): tap (short press) toggles the pair's
             // page — trim (start/end) vs envelope (attack/decay). Both
             // knobs switch together. The toggle is on release, not
-            // press, so a ~1 s hold resets the knob instead of toggling
+            // press, so a ~2 s hold resets the knob instead of toggling
             // the page. Sync the knobs to the new page's values for its
             // target, so the toggle never jumps the value it lands on.
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_1_SW)
@@ -547,7 +547,7 @@ namespace chompi
                     KnobPress(k, now);
                 else if(released)
                 {
-                    // A tap flips the page; a ~1 s hold resets the knob.
+                    // A tap flips the page; a ~2 s hold resets the knob.
                     if(KnobRelease(k, now))
                     {
                         // On the synth, knobs 2/3 are wobble and ring:
@@ -567,7 +567,7 @@ namespace chompi
             }
 
             // Knob 1 / knob 5 pushes (ENC_4_SW / ENC_5_SW): no tap
-            // action — a ~1 s hold resets the knob, and hold-and-turn
+            // action — a ~2 s hold resets the knob, and hold-and-turn
             // is the knob's second setting.
             // NOTE: ENC_5_SW is a macro (= 4, the big purple knob's push
             // comes from the encoder itself, not the shift register),
@@ -598,7 +598,7 @@ namespace chompi
             if(encoderID > 5)
                 return true;
             // A turn while the knob is held means "adjusting", not
-            // "resetting": it suppresses the ~1 s reset for this hold
+            // "resetting": it suppresses the ~2 s reset for this hold
             // (and, for knob 4, the page cycle and the bypass — the
             // hold-and-rotate gesture).
             if(knob_hold_[encoderID].held)
@@ -1115,7 +1115,7 @@ namespace chompi
             }
         }
 
-        // Reset one knob to its default (hold it ~1 s, then let go). The
+        // Reset one knob to its default (hold it ~2 s, then let go). The
         // defaults are the boot values: knob 1 speed 1x / tempo 100 BPM;
         // knob 2 start trim -> the auto-trim value, attack -> 0; knob 3
         // end trim -> the auto-trim value, decay -> 75 ms; knob 4 all FX
@@ -1359,9 +1359,9 @@ namespace chompi
                     pitch_guide_until_ = until;
             }
 
-            // ---- hold a knob 1 s -> reset it ----
+            // ---- hold a knob 2 s -> reset it ----
             // Every knob the same (Dec 4, Steve: "reset flashes should just
-            // last a second, and happen the same for every knob"): at 1 s
+            // last a second, and happen the same for every knob"): at 2 s (controls-19; was 1 s)
             // held without a turn the knob resets, while still down, and
             // its light flashes white for 1 s. Notes already playing
             // follow at once (Steve: "the pitch should reset in real
@@ -2427,16 +2427,18 @@ namespace chompi
         // 15 steps — there are only 15 LEDs to show it on, so finer
         // waveform data has nowhere to go; the playhead is a position,
         // which a two-key gradient genuinely conveys.
+        // Hold yellow + turn the big purple knob: one green key from the
+        // left for each loop layer playing (Dec 4, Steve: "1, for 1 loop,
+        // 2 for 2, and so on ... green for loops"). Layers turned off
+        // stay dark.
         void DrawLoopLayers()
         {
-            const int n = engine_->GetLoopLayerCount();
             const int on = engine_->GetLoopLayersOn();
-            for(int i = 0; i < n && i < 15; i++)
+            for(int i = 0; i < on && i < 15; i++)
             {
                 const int sw = white_swid_[i];
                 if(sw == 0) continue;
-                const float v = (i < on) ? 1.f : .12f;
-                SetSmtLedFloat(led_map[sw], v, v, v);
+                SetSmtLedFloat(led_map[sw], kLoopR, kLoopG, kLoopB);
             }
         }
         void DrawTimingDisplay()
@@ -2509,21 +2511,25 @@ namespace chompi
                 {
                     const float hb = head_w * timing_brightness_;
                     if(blue)
-                        SetSmtLedFloat(led_map[sw], 0.f, 0.3f * hb, hb);
+                        SetSmtLedFloat(led_map[sw], kSampleR * hb, kSampleG * hb, kSampleB * hb);
                     else
-                        SetSmtLedFloat(led_map[sw], 0.f, hb, 0.3f * hb);
+                        SetSmtLedFloat(led_map[sw], kLoopR * hb, kLoopG * hb, kLoopB * hb);
                     continue;
                 }
                 // Window edges: the keys holding the start and end points
-                // glow yellow, the same colour for both (Dec 4, Steve:
-                // "both start and end of brackets ... same color"; was
-                // yellow and orange), like knob 2's and knob 3's rings,
-                // so the trim window shows even where the recording is
-                // quiet.
+                // glow in one colour for both (Dec 4, Steve: "both start
+                // and end of brackets ... same color"), so the trim window
+                // shows even where the recording is quiet. Green for a
+                // loop, blue for a sound (controls-19, Steve: "green for
+                // loops and blue for samples consistently").
                 if(s == start_key || s == end_key)
                 {
-                    SetSmtLedFloat(led_map[sw], timing_brightness_,
-                                   .7f * timing_brightness_, 0.f);
+                    if(blue)
+                        SetSmtLedFloat(led_map[sw], kSampleR * timing_brightness_,
+                                       kSampleG * timing_brightness_, kSampleB * timing_brightness_);
+                    else
+                        SetSmtLedFloat(led_map[sw], kLoopR * timing_brightness_,
+                                       kLoopG * timing_brightness_, kLoopB * timing_brightness_);
                     continue;
                 }
                 // Inside the window: the waveform (louder = brighter),
@@ -2811,7 +2817,7 @@ namespace chompi
             {
                 for(int slot = 0; slot < 25; slot++)
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
-                        SetSmtLedFloat(led_map[slot_swid_[slot]], .35f, .35f, .35f);
+                        SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleDimR, kSampleDimG, kSampleDimB);
             }
             if(!armed && !show_layers)
                 DrawTimingDisplay();
@@ -2824,7 +2830,7 @@ namespace chompi
                 for(int slot = 0; slot < 25; slot++)
                 {
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
-                        SetSmtLedFloat(led_map[slot_swid_[slot]], .35f, .35f, .35f);
+                        SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleDimR, kSampleDimG, kSampleDimB);
                 }
                 // The picked sound's key is bright white, so you can find
                 // it to come back to it. Per-key: once picked.
@@ -2834,7 +2840,7 @@ namespace chompi
                     // An empty key stays dark even when it's the synth.
                     if(sel >= 0 && sel < 25 && slot_swid_[sel] != 0
                        && engine_->SlotHasRecording(sel))
-                        SetSmtLedFloat(led_map[slot_swid_[sel]], 1.f, 1.f, 1.f);
+                        SetSmtLedFloat(led_map[slot_swid_[sel]], kSampleR, kSampleG, kSampleB);
                 }
             }
             // Pressed keys: blue while armed, white otherwise.
@@ -3006,13 +3012,13 @@ namespace chompi
             else if(engine_->TempWaiting())
                 SetPthLedFloat(kPthChompi, 0.f, .4f, 1.f);
             else if(engine_->IsLoopPlaying())
-                SetPthLedFloat(kPthChompi, 0.f, 1.f, .7f);
+                SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
 
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
             if(engine_->IsLoopPlaying())
-                SetPthLedFloat(kPthPlay, 0.f, 1.f, .8f);
+                SetPthLedFloat(kPthPlay, kLoopR, kLoopG, kLoopB);
             else if(!engine_->IsLoopEmpty())
-                SetPthLedFloat(kPthPlay, 0.f, .2f, .15f);
+                SetPthLedFloat(kPthPlay, .2f * kLoopR, .2f * kLoopG, .2f * kLoopB);
 
             // ---- loop LED (PTH 8) ----
             if(engine_->GetLoopState() == KidLoopState::RECORDING)
@@ -3038,7 +3044,7 @@ namespace chompi
                 // TAPE, so it looks different from plain playing.
                 const float pos = engine_->GetLoopPosition(); // 0..1
                 const float br = .25f + .75f * (1.f - pos);
-                SetPthLedFloat(kPthLoop, br, .9f * br, 0.f);
+                SetPthLedFloat(kPthLoop, kLoopR * br, kLoopG * br, kLoopB * br); // green (was yellow)
             }
             else if(loop_held_ && loop_turned_)
             {
@@ -3050,7 +3056,7 @@ namespace chompi
                 if(engine_->GetFxPreNext())
                     SetPthLedFloat(kPthLoop, .2f, .2f, 0.f); // pre: amber
                 else
-                    SetPthLedFloat(kPthLoop, .2f, 0.f, 0.f); // post: dim red
+                    SetPthLedFloat(kPthLoop, .2f * kLoopR, .2f * kLoopG, .2f * kLoopB); // post: dim green
             }
             else if(!engine_->IsLoopEmpty())
             {
@@ -3068,7 +3074,7 @@ namespace chompi
                 if(engine_->GetLoopFxPre())
                     SetPthLedFloat(kPthLoop, dim, dim, 0.f); // pre: amber
                 else
-                    SetPthLedFloat(kPthLoop, dim, 0.f, 0.f); // post: dim red
+                    SetPthLedFloat(kPthLoop, dim * kLoopR, dim * kLoopG, dim * kLoopB); // post: dim green (was red)
             }
 
             // ---- knob LEDs (PTH 1..6, 9) ----
@@ -3312,7 +3318,13 @@ namespace chompi
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
-        static const uint32_t kKnobResetMs = 1000;    // hold a knob ~1 s -> reset it (controls-9)
+        static const uint32_t kKnobResetMs = 2000;    // hold a knob 2 s -> reset it (controls-19, Steve: "let's say 2s")
+        // One colour for loops and one for sounds, everywhere (controls-19,
+        // Dec 4, Steve: "we should use green for loops and blue for samples
+        // consistently").
+        static constexpr float kLoopR = 0.f, kLoopG = 1.f, kLoopB = .3f;       // green
+        static constexpr float kSampleR = 0.f, kSampleG = .4f, kSampleB = 1.f; // blue
+        static constexpr float kSampleDimR = 0.f, kSampleDimG = .12f, kSampleDimB = .35f;
         static const uint32_t kResetBlinkMs = 80;     // reset: the knob's light blinks white...
         static const uint32_t kResetFlashMs = 1000;   // ...for 1 s, every knob alike
         uint32_t reset_flash_until_[6] = {0, 0, 0, 0, 0, 0};
