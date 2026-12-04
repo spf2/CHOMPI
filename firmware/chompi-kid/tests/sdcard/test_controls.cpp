@@ -227,7 +227,7 @@ static void Knobs(){
   const float* glow = led_smt[KidPage::led_map[Key(12)]];
   const float* kept = led_smt[KidPage::led_map[Key(11)]];
   Check(glow[0] == 0.f && glow[1] == 0.f && glow[2] == 0.f, "per-key: an empty pad is dark");
-  (void)kept;
+  Check(kept[0] > 0.f && kept[1] > 0.f && kept[2] > 0.f, "per-key: a pad with a sound is lit, without tapping CHOMPI");
   Record(1300); Tap(CHOMPI); Wait(100);
   const float* e = led_smt[KidPage::led_map[Key(13)]];
   const float* f = led_smt[KidPage::led_map[Key(11)]];
@@ -235,11 +235,21 @@ static void Knobs(){
   Tap(Key(13)); Wait(2500);
   Check(eng->SlotHasRecording(13), "per-key: CHOMPI, then a dark key, keeps it");
   Press(Key(12)); Wait(100);
+  { const float* c = led_smt[KidPage::led_map[Key(12)]];
+    Check(c[0] + c[1] + c[2] == 0.f, "per-key: an empty pad doesn't flash when tapped"); }
   bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f) any=true;
   Release(Key(12)); Wait(500);
   Check(!any, "per-key: an empty pad is silent");
   Tap(CHOMPI); Tap(Key(12)); Wait(200);
   Check(!page->SynthPicked(), "per-key: CHOMPI, then an empty pad, picks no synth");
+  Turn(0, 4); Wait(300);
+  { int lit_empty = 0;
+    for(int sl = 0; sl < 25; sl++){
+      if(page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
+      const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]];
+      if(c[0] + c[1] + c[2] > 0.f) lit_empty++; }
+    Check(lit_empty == 0, "per-key: turning knob 1 lights no empty pad (no pitch guide)"); }
+  Turn(0, -4); Wait(300);
   Press(Key(11)); Wait(100);
   any=false; for(auto& v: eng->voices_) if(v.active) any=true;
   Release(Key(11)); Wait(500);

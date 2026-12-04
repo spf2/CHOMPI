@@ -2653,6 +2653,16 @@ namespace chompi
             // While armed the wave isn't drawn: the keys show only which
             // hold a sound.
             const bool armed = (now_ < select_armed_until_);
+            // Per-key: every pad with a sound is lit all the time, and a
+            // pad without one stays dark (Dec 4, Steve: "in per-key mode,
+            // all the keys with samples should be lit").
+            const bool per_key = engine_->GetPerKeyMode();
+            if(per_key && !armed)
+            {
+                for(int slot = 0; slot < 25; slot++)
+                    if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
+                        SetSmtLedFloat(led_map[slot_swid_[slot]], .35f, .35f, .35f);
+            }
             if(!armed)
                 DrawTimingDisplay();
             if(armed)
@@ -2689,8 +2699,13 @@ namespace chompi
             }
 
             // Pressed keys: blue while armed, white otherwise.
+            // Per-key: a pad without a sound never lights, even pressed
+            // (Dec 4, Steve: "should not flash when tapped").
             for(int sw = 7; sw <= 31; sw++)
             {
+                const int ks = (int)key_map[sw] - 48;
+                if(per_key && ks >= 0 && ks < 25 && !engine_->SlotHasRecording(ks))
+                    continue;
                 if(!key_down_[sw]
                    || (store_pending_ && sw == store_key_
                        && engine_->SlotHasRecording(store_slot_)))
@@ -2734,8 +2749,11 @@ namespace chompi
                 }
             }
 
-            // Pitch guide (on top — it answers the knob).
-            DrawPitchGuide();
+            // Pitch guide (on top — it answers the knob). Not in per-key:
+            // there the keys are pads, not notes, and it would light
+            // empty ones.
+            if(!per_key)
+                DrawPitchGuide();
 
             // ---- CHOMPI button LED (PTH 0) ----
             // Priority: recording (solid red) > save failed (solid red,
