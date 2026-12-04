@@ -566,7 +566,8 @@ static void KnobTaps(){
   Press(KNOB1_SW); Wait(1200); Turn(0, 2); Release(KNOB1_SW); Wait(100);
   Check(page->enc_values_[0] != .5f, "press, wait and then turn: no reset");
   Hold(KNOB1_SW, 1100);
-  Check(page->enc_values_[0] == .5f, "a 1 s hold on knob 1 resets the pitch");
+  Check(page->enc_values_[0] == page->TunedKeysKnob() && page->TunedKeysKnob() != .5f,
+        "a 1 s hold on knob 1 resets the pitch (to in tune for a pitched sound)");
   // Knob 4: a tap steps the effect; a hold resets them all, without stepping.
   const int p0 = page->fx_page_;
   Tap(KNOB4_SW); Wait(600);
@@ -695,7 +696,66 @@ static void WaitingSound(){
   Check(fabsf(eng->GetSlotVol(12) - auto_v) < 1e-4f, "untouched, a kept sound gets the automatic volume");
 }
 
+// The pitch the middle C key sounds with knob 1 where it is: the sound's
+// detected pitch shifted by the speed (key 60's ratio is 1).
+static float MiddleCPitch(){
+  float base=0; if(!eng->GetGuideBaseMidi(&base)) return -1;
+  return base + 12.f*log2f(eng->GetSpeedMagnitude());
+}
+static float PcErr(float m){ float e=fmodf(m-60.f,12.f); if(e<0) e+=12.f; return e>6.f? 12.f-e : e; } // semitones from a C
+static float hz=0; static float ToneAt(uint64_t n){ return .3f*sinf(2*(float)M_PI*hz*(float)n/48000.f); }
+static uint32_t rng=1; static float Noise(uint64_t){ rng=rng*1664525u+1013904223u; return .3f*((float)(rng>>8)/8388608.f-1.f); }
+static void RecordWith(float (*g)(uint64_t), int ms){ in_gen=g; in_n=0; Press(CHOMPI); Wait(ms); Release(CHOMPI); in_gen=nullptr; Wait(300); }
+static void Autotune(){
+  printf("--- autotune: each key plays its labeled note ---\n");
+  PowerOn(false);
+  Record(1300); // 220 Hz, an A: 3 semitones under the C above
+  float base=0; eng->GetGuideBaseMidi(&base);
+  printf("  220 Hz: base %.2f, speed %.4f, middle C sounds %.3f\n", base, eng->GetSpeedMagnitude(), MiddleCPitch());
+  Check(fabsf(eng->GetSpeedMagnitude() - powf(2.f, 3.f/12.f)) < .002f, "a new A starts 3 semitones up");
+  Check(PcErr(MiddleCPitch()) < .05f, "so the C key plays a C");
+  Check(!eng->GetReverse(), "forwards");
+  KeepOn(3); Wait(2500);
+  Tap(CHOMPI); Tap(Key(3)); Wait(200);
+  Check(PcErr(MiddleCPitch()) < .05f, "kept, it is still in tune");
+  hz = 300.f; RecordWith(ToneAt, 1300); // 62.37: just over a D
+  printf("  300 Hz: speed %.4f, middle C sounds %.3f\n", eng->GetSpeedMagnitude(), MiddleCPitch());
+  Check(PcErr(MiddleCPitch()) < .05f && eng->GetSpeedMagnitude() < 1.f && eng->GetSpeedMagnitude() > .7f,
+        "a sharp D is pulled down, never more than half an octave");
+  KeepOn(5); Wait(2500);
+  // a turn still lands on notes, and the key's own speed is remembered
+  Turn(0, 3); Wait(800);
+  const float turned = page->enc_values_[0];
+  { const float m = MiddleCPitch();
+    printf("  turned 3 clicks: middle C sounds %.3f\n", m);
+    Check(fabsf(m - roundf(m)) < .05f && fabsf(m - 60.f) > .5f, "a knob 1 turn from there moves it and lands on a note"); }
+  Tap(CHOMPI); Tap(Key(3)); Wait(200);
+  Tap(CHOMPI); Tap(Key(5)); Wait(200);
+  Check(page->enc_values_[0] == turned, "a kept sound keeps where he turned it");
+  Hold(KNOB1_SW, 1100);
+  Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f, "a 1 s hold puts it back in tune");
+  // no pitch: 1x as before
+  RecordWith(Noise, 1300);
+  Check(!eng->GetGuideBaseMidi(&base) && page->enc_values_[0] == .5f, "a sound with no pitch starts at 1x");
+  Turn(0, 4); Wait(800); Hold(KNOB1_SW, 1100);
+  Check(page->enc_values_[0] == .5f, "and its 1 s hold goes back to 1x");
+  // a recording that fills the buffer: the pitch comes a moment later
+  in_amp=.3f; Press(CHOMPI); Wait((int)(kKidSlotSec*1000) + 500);
+  Check(!eng->IsRecording() && eng->TempWaiting(), "a recording that fills the buffer stops by itself");
+  Release(CHOMPI); in_amp=0; Wait(300);
+  Check(PcErr(MiddleCPitch()) < .05f && eng->GetSpeedMagnitude() > 1.1f, "and it is tuned too");
+  // per-key: unchanged
+  PowerOn(true);
+  Record(1300);
+  Check(page->enc_values_[0] == .5f, "per-key: a new sound starts at 1x");
+  KeepOn(4); Wait(2500);
+  Tap(CHOMPI); Tap(Key(4)); Wait(200);
+  Turn(0, 4); Wait(800); Hold(KNOB1_SW, 1100);
+  Check(page->enc_values_[0] == .5f, "per-key: a 1 s hold goes back to 1x");
+}
+
 int main(){
+  Autotune();
   Keeping();
   WaitingSound();
   Discard();

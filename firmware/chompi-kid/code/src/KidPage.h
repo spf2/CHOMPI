@@ -1,7 +1,7 @@
 /** @file KidPage.h
  *  @brief The one and only UI page for the KID firmware.
  *
- *  No menu, no presets, no MIDI. The controls (controls-11, Dec 4; the
+ *  No menu, no presets, no MIDI. The controls (controls-12, Dec 4; the
  *  Claude Doc "CHOMPI kid controls, from scratch" is the spec):
  *    - Toggle switch: chromatic (one sound across the keys) or per-key
  *      (each key plays its own sound). Both modes share the 25 keys'
@@ -42,7 +42,9 @@
  *      nothing.
  *    - Knob 1: pitch. A turn slides and lands on the nearest in-tune
  *      note; press and turn is free. Tempo while a loop is armed or
- *      recording.
+ *      recording. Autotune: on the chromatic keys a new pitched sound
+ *      starts tuned, so each key plays its labeled note; holding knob 1
+ *      ~1 s goes back there (1x for a sound with no pitch).
  *    - Knobs 2/3: start / end of the picked loop, the waiting sound, or
  *      the picked sound. A tap on either flips both to the fades
  *      (attack / decay) for 5 s. On the theremin: wobble and ring.
@@ -155,6 +157,7 @@ namespace chompi
                 loop_picked_ = false; // a new sound: the knobs leave the loop
             if(prev_temp_recording_ && !rec && engine_->TempWaiting())
                 ResetForNewSample();
+            MaybeAutotune();
             if(loop_picked_ && (engine_->IsLoopEmpty() || engine_->IsLoopArmed()
                                 || engine_->GetLoopState() == KidLoopState::RECORDING))
                 loop_picked_ = false;
@@ -1109,7 +1112,7 @@ namespace chompi
                         ApplyKnob(0);
                     }
                     else
-                        SetKeysSpeedKnob(.5f); // centre = 1x
+                        SetKeysSpeedKnob(TunedKeysKnob()); // in tune, else 1x
                     break;
                 case 1:
                 case 2:
@@ -1623,7 +1626,41 @@ namespace chompi
         void ResetForNewSample()
         {
             SetKeysSpeedKnob(.5f);
+            autotune_pending_ = !engine_->GetPerKeyMode();
             ResetCommonForNewRecording();
+        }
+        // Autotune (controls-12, Dec 4, Steve: "autotune the mapping to
+        // chromatic keyboard"): a new pitched sound starts with knob 1 at
+        // the speed that puts it on the keys' notes, so each key plays
+        // its labeled note. Runs once the pitch is known (at once when
+        // recording stops; a filled buffer waits for the main loop's
+        // detection). Skipped if knob 1 was moved meanwhile, and in
+        // per-key mode (each key there plays its own sound unpitched).
+        // No pitch (a drum, a loop, noise): knob 1 stays at 1x.
+        void MaybeAutotune()
+        {
+            if(!autotune_pending_)
+                return;
+            if(!engine_->TempWaiting() || engine_->GetPerKeyMode())
+            {
+                autotune_pending_ = false;
+                return;
+            }
+            if(!engine_->TempPitchReady())
+                return;
+            autotune_pending_ = false;
+            if(enc_values_[0] != .5f || snap_pending_)
+                return; // he already turned knob 1: leave it
+            SetKeysSpeedKnob(TunedKeysKnob());
+        }
+        // Knob 1's home for the current sound: the autotuned speed for a
+        // pitched sound on the chromatic keys, else the centre (1x).
+        float TunedKeysKnob() const
+        {
+            float base = 0.f;
+            if(engine_->GetPerKeyMode() || !engine_->GetGuideBaseMidi(&base))
+                return .5f;
+            return KidEngine::SignedSpeedToKnob(KidEngine::TunedSpeedForBase(base));
         }
         // New loop: loop speed (knob 5) back to 1x and loop volume back
         // to its default. (Knob 1 is the keys' pitch, not the loop's, so
@@ -3410,6 +3447,7 @@ namespace chompi
         // last turned, and the knob value it left (if the knob changed
         // some other way since, the landing is skipped).
         bool     snap_pending_ = false;
+        bool     autotune_pending_ = false; // new sound: tune knob 1 once its pitch is known
         uint32_t snap_turn_ms_ = 0;
         float    snap_knob_ = -1.f;
         // Where the last landing put the knob, and the tuning-path

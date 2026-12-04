@@ -216,8 +216,10 @@ enum class KidSlotSource : uint8_t { EMPTY = 0, MIC = 1, LOOP = 2 };
 // has_pitch/pitch_freq/pitch_cents: YIN pitch detection, run when the
 // recording stops (alongside auto-trim). pitch_freq is the median detected
 // frequency (Hz); pitch_cents is its offset from the nearest semitone
-// (-50..+50). The pitch feeds the pitch guide ONLY — no auto-tuning:
-// a flat sample sounds flat. No confident pitch -> has_pitch false.
+// (-50..+50). The pitch feeds the pitch guide and, since controls-12,
+// the autotune: in chromatic mode a new pitched sound starts with knob 1
+// at the speed that puts it on the keys' notes (KidPage, TunedSpeedForBase).
+// No confident pitch -> has_pitch false, 1x as before.
 // volume: per-slot playback volume (0..3, default 1). Set by knob 6 in
 // sample mode (selected slot, chromatic only) — press-and-turn — and by
 // gentle auto-balance at store time (see BalanceGainForPeak); applied
@@ -609,6 +611,20 @@ public:
     // the sound's own pitch (MIDI, float; pass a whole number to snap in
     // semitones from the natural speed). Direction is kept; the result
     // stays inside the knob's range (0.01x .. 2x either way).
+    // Autotune (controls-12, Dec 4, Steve: "autotune the mapping to
+    // chromatic keyboard"): the knob-1 speed that makes a sound of pitch
+    // base_midi play each chromatic key's labeled note. Key m plays
+    // base + (m - 60) + 12*log2(speed) semitones, so the speed shifts the
+    // sound by 60 - base, folded into one octave around 1x (-6..+6
+    // semitones) so it changes the sound's character as little as
+    // possible. The key named after the sound's own note plays it at
+    // (almost) natural speed, with its cents corrected.
+    static float TunedSpeedForBase(float base_midi)
+    {
+        float d = 60.f - base_midi;
+        d -= 12.f * floorf((d + 6.f) / 12.f); // into [-6, 6)
+        return powf(2.f, d / 12.f);
+    }
     static float SnapSpeedToNote(float signed_speed, float base_midi)
     {
         const float sign = signed_speed < 0.f ? -1.f : 1.f;
@@ -998,6 +1014,9 @@ public:
     }
     inline const KidSlotMeta& GetTempMeta() const { return temp_meta_; }
     inline bool TempWaiting() const { return temp_waiting_; }
+    // The waiting temp's pitch is known (detection ran). False while a
+    // filled-buffer recording still waits for PollAutoTrim.
+    inline bool TempPitchReady() const { return temp_waiting_ && !auto_trim_pending_; }
     inline float GetTempSeconds() const { return (float)temp_.Length() / sr_; }
     // Seconds of room left in the 7 s temp buffer while recording.
     inline float TempSecondsLeft() const
@@ -1314,8 +1333,8 @@ public:
     // steady part of the note. The result lands in temp_meta_ and is
     // inherited by a slot on store; a loop-sourced slot never gets one
     // (loops are polyphonic — YIN is not run on them). No confident pitch
-    // -> has_pitch false, guide neutral. The pitch feeds the guide
-    // only — no auto-tuning.
+    // -> has_pitch false, guide neutral, no autotune. The pitch feeds
+    // the guide and the autotune (knob 1's starting speed).
     void RunPitchDetect() { DetectPitch(temp_, &temp_meta_); }
     void DetectPitch(const KidBuffer& buf, KidSlotMeta* meta)
     {
@@ -2772,7 +2791,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-11";
+    static constexpr const char* kKidFwTag = "controls-12";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -4227,10 +4246,10 @@ private:
         {
             // Sample pitch = knob speed x semitone ratio (varispeed).
             // Per-key mode plays at natural pitch (ratio 1); chromatic
-            // transposes by the key. NO auto-tuning: a flat/sharp sample
-            // sounds flat/sharp, exactly as recorded — YIN only feeds
-            // the pitch guide, so a human can see the pitch and tune it
-            // (ukulele pegs or knob 1). The sign (reverse) survives:
+            // transposes by the key. Tuning lives in knob 1's speed:
+            // the autotune (controls-12) only picks knob 1's starting
+            // speed for a new pitched sound (KidPage), so the voice just
+            // plays speed x key ratio. The sign (reverse) survives:
             // the speed is signed, the ratio positive.
             // The theremin always pitches to the pressed key: an empty
             // key has no "natural pitch", so he hears the note he pressed.
