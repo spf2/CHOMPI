@@ -2446,7 +2446,7 @@ public:
         return false;
     }
 
-    enum class StoreKind { NONE, TEMP, LOOP, SLOT, CLEAR };
+    enum class StoreKind { NONE, TEMP, LOOP, CLEAR };
     // Store result, for the UI to show success/failure on the slot key:
     // green flash on success, red flash on failure. Set by BeginStore /
     // PollStore (main loop only); read by KidPage::DrawLeds (any context —
@@ -2473,16 +2473,12 @@ public:
         store_result_slot_ = slot;
         store_result_until_ = until;
     }
-    // Decide what a hold-to-store would save, and start it.
-    // Returns false if there is nothing to store (loop is recording — the
-    // gesture is ignored rather than clearing the slot by accident).
-    // What the page asked a store to do. AUTO is the old one-gesture
-    // store (kept for the host tests): it works out the kind from the
-    // state. KEEP puts the waiting sound (or the picked loop) on an EMPTY
-    // key and never overwrites one. CLEAR empties a key and leaves any
-    // waiting sound waiting.
-    enum class StoreRequest : uint8_t { AUTO, KEEP, CLEAR };
-    bool BeginStore(int slot, StoreRequest req = StoreRequest::AUTO)
+    // What the page asked a store to do. KEEP puts the waiting sound (or
+    // the picked loop, as heard) on a key, over whatever it had. CLEAR
+    // empties a key and leaves any waiting sound waiting. Returns false
+    // if there is nothing to do.
+    enum class StoreRequest : uint8_t { KEEP, CLEAR };
+    bool BeginStore(int slot, StoreRequest req)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
             return false;
@@ -2490,8 +2486,8 @@ public:
         store_slot_ = slot;
         if(req == StoreRequest::KEEP)
         {
-            // CHOMPI, then hold a key (option B): keeps the waiting sound
-            // there, over whatever the key had.
+            // CHOMPI, then hold a key: keeps the waiting sound there,
+            // over whatever the key had.
             if(temp_waiting_ && !temp_.Empty())
                 store_kind_ = StoreKind::TEMP;
             else if(!loop_.Empty() && !IsLoopSilent() && (IsLoopPlaying() || IsLoopPaused()))
@@ -2499,31 +2495,12 @@ public:
             else
                 return false;
         }
-        else if(req == StoreRequest::CLEAR)
+        else
         {
             if(!SlotHasRecording(slot))
                 return false;
             store_kind_ = StoreKind::CLEAR;
         }
-        else if(temp_waiting_ && !temp_.Empty())
-            store_kind_ = StoreKind::TEMP;
-        else if(IsLoopPlaying() && !loop_.Empty() && !IsLoopSilent())
-            store_kind_ = StoreKind::LOOP;
-        else if(IsLoopRecording() || IsLoopArmed())
-            return false; // mid-record: do nothing, never clear by accident
-        else if(GetEditSlot() >= 0)
-            // Nothing waiting, but a sound is selected (chromatic): store
-            // that sound as edited (its trims, envelope, volume). Onto
-            // its own slot this saves it in place; onto another slot it
-            // copies it there. (Dec 3, Steve: "i should be able to modify
-            // a sample and then overwrite it. it seemed to clear it
-            // accidentally" — before, nothing waiting always meant CLEAR,
-            // so saving an edited slot back over itself wiped it.)
-            // Clearing still works: select an empty slot first, then
-            // hold the slot to clear (per-key: until a sound is picked, a hold clears as before).
-            store_kind_ = StoreKind::SLOT;
-        else
-            store_kind_ = StoreKind::CLEAR;
 
         KidBuffer& dst = slots_[slot];
         KidSlotMeta& meta = slot_meta_[slot];
@@ -2537,10 +2514,7 @@ public:
             char name[16];
             snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
             f_unlink(name);
-            // The old one-gesture clear also dropped a waiting sound; an
-            // explicit clear keeps it waiting, so it can go on this key.
-            if(req == StoreRequest::AUTO && selected_slot_ == slot)
-                temp_waiting_ = false;
+            // A waiting sound stays waiting, so it can go on this key.
             save_reason_ = "clear";
             const bool saved = SaveSlotMetaOrRetry();
             store_kind_ = StoreKind::NONE;
@@ -2550,62 +2524,8 @@ public:
             return true;
         }
 
-        if(store_kind_ == StoreKind::SLOT)
-        {
-            const int src_slot = selected_slot_;
-            if(src_slot == slot)
-            {
-                // Save in place: the audio is already on the card; the
-                // edits live in the metadata. Write it now.
-                slot_meta_[slot].settings = cur_settings_;
-                save_reason_ = "save in place";
-                const bool saved = SaveSlotMetaOrRetry();
-                store_kind_ = StoreKind::NONE;
-                store_active_ = false;
-                SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
-                               daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
-                return true;
-            }
-            if(slot_meta_[src_slot].source != KidSlotSource::MIC
-               || slots_[src_slot].Empty())
-            {
-                // A loop-sourced slot streams from its file and has no
-                // RAM copy to write from: copying it isn't supported.
-                // Leave the destination untouched and show the red
-                // "didn't save" flash.
-                store_kind_ = StoreKind::NONE;
-                store_active_ = false;
-                SetStoreResult(StoreResult::FAIL, slot,
-                               daisy::System::GetNow() + kStoreFailMs);
-                return true;
-            }
-        }
-
         StopAllVoices();
-        if(store_kind_ == StoreKind::SLOT)
-        {
-            // Copy the selected (edited) slot into this one, with its
-            // trims, envelope, volume and waveform.
-            const int src_slot = selected_slot_;
-            const KidBuffer& src = slots_[src_slot];
-            dst.Clear(); // ISR voices go silent while we copy
-            const size_t frames = src.Length();
-            std::copy(&src.mem[0], &src.mem[frames * 2], &dst.mem[0]);
-            dst.length_frames = frames;
-            meta = slot_meta_[src_slot];
-            // Chromatic: the live speed/FX. Per-key: the sound's own
-            // settings (FX are the whole keyboard's there, not its own).
-            if(!per_key_mode_)
-                meta.settings = cur_settings_;
-            // The copy is now the current sound (Dec 3, Steve: after an
-            // overwrite, that slot shows blue after a CHOMPI tap).
-            selected_slot_ = slot; // per-key too: it's now the picked sound
-            picked_ = true;
-            store_src_ = &dst;
-            store_src_offset_ = 0;
-            store_total_frames_ = frames;
-        }
-        else if(store_kind_ == StoreKind::TEMP)
+        if(store_kind_ == StoreKind::TEMP)
         {
             // Mic recording: RAM-loaded. Copy to the slot, inherit the temp's
             // boundaries/trims/waveform.
@@ -2686,20 +2606,6 @@ public:
         store_active_ = true;
         SetStoreResult(StoreResult::NONE, slot, 0); // new store clears old result
         return true;
-    }
-    // Deferred store start (same FatFS-in-ISR hazard as SaveSlotMeta —
-    // see RequestSaveSlotMeta). BeginStore() does synchronous SD I/O
-    // (f_unlink / f_open / SaveSlotMeta) and is called from TickHolds(),
-    // which runs in Draw() (audio ISR or main loop). So the UI only
-    // *requests* a store here; the main loop performs it via
-    // PollBeginStore(). Safe to call from any context.
-    void RequestBeginStore(int slot)
-    {
-        if(slot >= 0 && slot < (int)kKidNumSlots)
-        {
-            store_request_kind_ = StoreRequest::AUTO;
-            store_request_slot_ = slot;
-        }
     }
     // CHOMPI, then hold a key 1 s: keep the waiting sound there.
     void RequestKeep(int slot)
@@ -4992,14 +4898,14 @@ private:
 
     // Store state machine (main loop only)
     bool      store_active_ = false;
-    // Deferred store start (see RequestBeginStore): set from any context,
-    // performed by PollBeginStore() in the main loop only. -1 = none.
+    // Deferred store start (RequestKeep / RequestClear): set by the page,
+    // performed by PollBeginStore() in the main loop. -1 = none.
     int       store_request_slot_ = -1;
     // Deferred metadata save (see SaveSlotMeta): set from any context,
     // performed by PollSaveMeta() in the main loop only.
     bool      save_meta_pending_ = false;
     StoreKind store_kind_ = StoreKind::NONE;
-    StoreRequest store_request_kind_ = StoreRequest::AUTO;
+    StoreRequest store_request_kind_ = StoreRequest::KEEP;
     int       store_slot_ = 0;
     const KidBuffer* store_src_ = nullptr;
     size_t    store_src_offset_ = 0;

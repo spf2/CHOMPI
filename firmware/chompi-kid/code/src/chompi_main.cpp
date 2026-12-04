@@ -104,9 +104,8 @@ void MainLoop(void* data)
     // Chunked slot file I/O — one chunk per main-loop pass, so the UI and
     // audio never stall on the SD card.
     engine.PollSlotLoad();
-    // Deferred store start (requested from Draw via RequestBeginStore).
-    // Runs here, in the main loop only — never do FatFS I/O in the audio
-    // ISR (see KidEngine::RequestBeginStore).
+    // Deferred store start (requested by the page: RequestKeep /
+    // RequestClear). FatFS I/O stays out of the audio ISR.
     engine.PollBeginStore();
     engine.PollStore();
     engine.PollAutoTrim();

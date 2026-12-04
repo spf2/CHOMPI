@@ -36,7 +36,7 @@ int main(){
   // record a 220 Hz note and store it in slot 5
   in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
   eng->PollAutoTrim(); Run(10);
-  eng->RequestBeginStore(5); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
+  eng->RequestKeep(5); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
   Check(memfs().count("kid_06.wav") && memfs().count("kid_meta.dat"), "storing writes the WAV and kid_meta.dat");
   eng->SelectSlot(5); Run(4);
   // edit everything a slot keeps
@@ -107,7 +107,7 @@ int main(){
     Boot(); Run(20);
     in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
     eng->PollAutoTrim(); Run(10);
-    eng->RequestBeginStore(6); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
+    eng->RequestKeep(6); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
     Boot(); Run(20);
     KidSoundSettings a=eng->GetSlotSettings(5); a.speed_knob=.62f; eng->SetSlotSettings(5,a);
     KidSoundSettings b=eng->GetSlotSettings(6); b.speed_knob=.5f; eng->SetSlotSettings(6,b);
@@ -125,8 +125,6 @@ int main(){
     printf("  per-key, 5 picked: key 5 %.5f (knob %.5f, engine %.5f), key 6 %.3f\n", eng->VoiceSpeedForKey(10), live, eng->GetSpeedMagnitude(), eng->VoiceSpeedForKey(11));
     Check(fabsf(eng->VoiceSpeedForKey(10)-live)<1e-3f && Near(eng->VoiceSpeedForKey(11),1.f), "per-key: knob 1 changes only the picked sound");
     eng->QueueNoteOff(10); eng->QueueNoteOff(11); Run(400);
-    eng->RequestBeginStore(7); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
-    Check(eng->SlotHasRecording(7) && eng->GetSelectedSlot()==7, "per-key: CHOMPI + hold copies the picked sound (and picks the copy)");
     eng->SetPerKeyMode(false);
   }
   // Loop: yellow while paused plays and layers (Dec 3 fix, like TAPE)

@@ -94,32 +94,20 @@ int main(){
     printf("  loop auto-trim: window %.2f s (beat %.2f s), start %.3f\n", len_s, bf/48000.f, eng.GetLoopTrimStartFrac());
     Check(eng.GetLoopTrimEndFrac() > 0.1f, "trailing silence trimmed from the new loop");
     Check(eng.GetLoopWindowFrames() % bf == 0, "trimmed loop is a whole number of beats"); }
-  // 9. storing with nothing waiting keeps an edited slot (Dec 3)
+  // 9. keeping the waiting sound stores it with its settings; a clear empties it
   {
     eng.ClearLoop(); Run(100);
     in_amp=0.3f; eng.StartTempRecord(KidRecordSource::MIC); Run(2000); eng.StopTempRecord(); in_amp=0;
     eng.PollAutoTrim(); Run(10);
     KidSoundSettings st; st.speed_knob=0.8f; st.fx_page=2; st.fx_amount[2]=0.6f;
     eng.SetCurrentSettings(st);
-    eng.BeginStore(3); while(!eng.PollStore()){} Run(10);
+    eng.BeginStore(3, KidEngine::StoreRequest::KEEP); while(!eng.PollStore()){} Run(10);
     Check(eng.SlotHasRecording(3), "temp stored into slot 3");
     Check(eng.GetSelectedSlot()==3, "after storing, the stored slot is selected");
     Check(fabsf(eng.GetSlotSettings(3).speed_knob-0.8f)<1e-4f && eng.GetSlotSettings(3).fx_page==2,
           "the stored slot keeps the speed and FX it was stored with");
-    eng.SelectSlot(3); Run(10);
-    eng.SetSlotTrim(3, 0.2f, 0.1f);
-    eng.BeginStore(3); while(!eng.PollStore()){} Run(10);
-    Check(eng.SlotHasRecording(3) && fabsf(eng.GetSlotTrimStart(3)-0.2f)<1e-4f,
-          "saving an edited slot over itself keeps it (no clear)");
-    KidSoundSettings st2; st2.speed_knob=0.3f; eng.SetCurrentSettings(st2);
-    eng.BeginStore(5); while(!eng.PollStore()){} Run(10);
-    Check(eng.SlotHasRecording(5) && fabsf(eng.GetSlotTrimStart(5)-0.2f)<1e-4f,
-          "storing onto another slot copies the edited sound");
-    Check(eng.GetSelectedSlot()==5 && fabsf(eng.GetSlotSettings(5).speed_knob-0.3f)<1e-4f,
-          "the copy is selected and carries the current speed");
-    eng.SelectSlot(7); Run(10);
-    eng.BeginStore(5); while(!eng.PollStore()){} Run(10);
-    Check(!eng.SlotHasRecording(5), "with an empty slot selected, the hold still clears");
+    eng.BeginStore(3, KidEngine::StoreRequest::CLEAR); while(!eng.PollStore()){} Run(10);
+    Check(!eng.SlotHasRecording(3), "a clear empties the slot");
   }
   // 10. the slow end of the speed knob (Dec 3: "the knob gets quantized")
   {
@@ -158,7 +146,7 @@ int main(){
     float m=0; const bool temp_ok = eng.GetGuideBaseMidi(&m);
     printf("  recorded 220 Hz: guide reads MIDI %.2f (A3 = 57)\n", m);
     Check(temp_ok && fabsf(m-57.f)<.1f, "a recorded note gets a pitch the guide reads");
-    eng.BeginStore(12); while(!eng.PollStore()){} Run(10);
+    eng.BeginStore(12, KidEngine::StoreRequest::KEEP); while(!eng.PollStore()){} Run(10);
     eng.SelectSlot(12); Run(10);
     Check(eng.GetGuideBaseMidi(&m) && fabsf(m-57.f)<.1f, "the stored slot keeps the pitch");
     eng.QueuePitchCheck(12);
