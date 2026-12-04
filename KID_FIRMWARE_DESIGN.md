@@ -3,8 +3,17 @@
 **For:** George, age 4 — musically inclined, inexperienced, impatient.
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT), cloned to `~/workspace/chompi`.
-**Status:** Research + design only. No code written yet.
-**Date:** 2026-11-27
+**Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
+**Date:** 2026-11-27 (design), updated 2026-12-04 (controls-9)
+
+## Current state (Dec 4, controls-9)
+
+- **Controls:** the controls were redesigned from scratch on Dec 4. The Claude Doc "CHOMPI kid controls, from scratch" is the current reference for every gesture and light; the gesture descriptions in sections 3, 5 and 9 (hold CHOMPI then hold a key to store, 3 s knob holds, yellow 2 s/3 s holds, both buttons held to clear, smart sustain) are out of date.
+- **Slots and memory:** 25 slots, one per key, 7 s each, plus a 7 s waiting (temp) buffer. The loop is 12 s and keeps up to 8 layers on top of the first loop (9 levels), peeled with hold yellow + turn the big knob. 12 voices (was 7).
+- **The SD card is written, not read-only.** The firmware writes `kid_NN.wav` when a sound is kept on a key, deletes it when a key is cleared, writes `kid_meta.dat` (per-key settings: speed, FX, trim, volume, envelope, pitch) and, while the save bug is being confirmed, appends `kid_log.txt`. It never touches any other file. A keep is written in chunks to `kid_NN.tmp` and swapped in at the end, so a power cut during the write keeps the old sound (except in the instant of the swap).
+- **Held keys play once**, to the end of the trimmed sound (controls-9). The smart-sustain loop code is still in the engine but switched off (`kKidHeldKeysLoop`).
+- **Built from section 10:** per-key mode on the toggle, loop-length snapping to whole beats, the beat-blink light, loop trim on knobs 2/3, pitch detection and the pitch guide, and the waveform/playhead view are all built, not open.
+- **Debug build:** controls-9 still has the green eyes and `kid_log.txt` logging; both come out before PR 6 merges.
 
 ---
 
@@ -103,7 +112,7 @@ One mode. Every control does exactly one thing, always, from any state.
 
 Concretely:
 1. **Deterministic boot.** Every power-on: the 25 slot WAV files load from the SD card into RAM (empty slots play the sine wave), knobs at defaults, no loop playing, nothing recording, volume at a safe level. No state carries over from last time except the saved slot recordings. (Slots are short — ~7 seconds each in the 25-slot layout — because 25 slots plus a temp buffer plus the looper share the 64 MB SDRAM; TAPE uses nearly all of it for just two buffers.) **Boot LED animation (Steve Dec 1):** a one-shot chaotic rainbow flashing across the 15 white keys (~2 s), which fades out to dark (~0.8 s) and then resolves into a white smiley face — **the eyes are two panel LEDs at the top near the knobs — PTH 2 (knob 2 LED) and PTH 4 (knob 4 LED), flanking knob 3 at the centre of the knob row — the mouth ends are black keys D#3 and A#4 (upper row), the middle is white keys E3..A4 (lower row), so the mouth reads as a wide U-shaped smile with the ends lifted; white (1.0, 1.0, 1.0) for eyes and mouth, all other keys dark.** **Unlit keys go dark (Steve Dec 1):** when a key's LED is off the key reads as dark — the animation is defined by lit keys against dark unlit keys, never by the keycap colour, so the pattern (and the smile) is always readable. **Chaotic rainbow flashing (Steve Dec 1 — the rainbow is back, just chaotic, not a sweep or a fade-in):** each white key blinks independently in its own rainbow colour by POSITION (red on the left through magenta on the right, same palette as WAVE's), hard on/off (no fade, no ramp), at irregular random intervals — each key holds a state and a next-toggle time, and when the clock passes it the key flips and draws a new random interval in [100, 400] ms, so there is no steady rhythm, no left-to-right order, no pattern. Each key starts in a random state (on or off), so the first frame is already chaotic, not all-off or all-on. The pattern is fresh every boot: a small xorshift PRNG seeded from the millisecond timer at boot (varies per boot — SD load time alone jitters it; visual only, not cryptography). The smile stays white — only the flashing phase is rainbow. The smile holds ~10 s, then fades out over ~0.4 s (same fade as the timing display) and the normal state takes over. The smile is the kid-specific part — the device smiles at him when it turns on. Purely visual: input and audio work underneath it, and pressing any piano key ends the animation early (during the flashing or the smile) so the keys answer immediately. The panel LEDs stay dark during the flashing and light up as the eyes during the smile.
-2. **No destructive action is reachable.** No erase, no copy, no save, no menu, no mode switch. The SD card is read-only from the firmware's point of view.
+2. **No destructive action is reachable by accident.** No erase, no copy, no menu. (Updated Dec 4: the firmware does write the SD card, but only its own `kid_*` files, and clearing a key takes a deliberate gesture with a white blink. See "Current state".)
 3. **No hidden state.** Every control's effect is visible and immediate. There is nothing to memorize: if you can see the knob, you know what it does.
 4. **Record is safe.** Hold-to-record, release-to-stop. If power is cut mid-record, nothing is lost that matters — the next boot is a fresh mic-ready state.
 5. **Volume capped.** Master gain is limited in firmware so headphones can't get painfully loud even with the volume knob all the way up. (Exact cap: open question for Steve.)
@@ -177,7 +186,7 @@ firmware/card-profiles/tape-2.0/  factory samples (jammi_*/cubbi_*, 48 kHz 16-bi
 
 ---
 
-## 9. Build notes (v1, built Nov 28, 2026)
+## 9. Build notes (v1, built Nov 28, 2026; v1 figures, see "Current state" for today's)
 
 Built on branch `chompi-kid` (from `chompi-linux-and-sd-fixes`, so it inherits the libDaisy SD volatile/SdErrorFlag fix). WAVE skeleton copied to `firmware/chompi-kid`; the wavetable engine replaced with a minimal sampler (`KidEngine.h`, 14 slots + temp + loop + snapshot in SDRAM) and a single UI page (`KidPage.h`); `ui.h` and `chompi_main.cpp` slimmed to match. TAPE sources were reference only — nothing transplanted.
 
@@ -212,7 +221,7 @@ Built on branch `chompi-kid` (from `chompi-linux-and-sd-fixes`, so it inherits t
 
 ---
 
-## 10. Toggle modes + timing (Steve, Nov 28 — post-v1 design, NOT yet built)
+## 10. Toggle modes + timing (Steve, Nov 28; built since, see "Current state")
 
 **Toggle switch flips the keyboard mode** (Steve Nov 28). This is NOT a sequencer — both modes are live playing (press a key, a sound plays now); the toggle only changes *which* sound a key plays.
 
