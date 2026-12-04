@@ -59,6 +59,7 @@ static void Hold(uint16_t id, int ms){ Press(id); Wait(ms); Release(id); Wait(60
 static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(30); } }
 // Option B: CHOMPI, then hold a key 1 s keeps the waiting sound there.
 static void KeepOn(int slot){ Tap(CHOMPI); Hold(Key(slot), 1200); }
+static void KeepOver(int slot){ Tap(CHOMPI); Hold(Key(slot), 2200); } // over a lit key: 2 s
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
 static void PowerOn(bool perkey){
   memset(g_card.data(), 0, g_card.size());
@@ -96,8 +97,11 @@ static void Keeping(){
   Check(eng->TempWaiting(), "a tap on a lit key keeps the waiting sound (Steve: \"retain the sample\")");
   Record(1300);
   KeepOn(4); Wait(2500);
+  Check(eng->slots_[4].Length() == kept && eng->TempWaiting(),
+        "a 1 s hold on a lit key doesn't overwrite it (Steve: \"Overwrite 2 s\")");
+  KeepOver(4); Wait(2500);
   Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() < kept && !eng->TempWaiting() && FileExists("kid_05.wav"),
-        "CHOMPI, then hold a lit key 1 s, keeps the waiting sound over it");
+        "CHOMPI, then hold a lit key 2 s, keeps the waiting sound over it");
   const size_t over = eng->slots_[4].Length();
   Tap(CHOMPI); Hold(Key(4), 1500); Wait(500);
   Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() == over, "nothing waiting: letting go before 2 s doesn't clear");
@@ -277,7 +281,7 @@ static void Loops(){
   KeepOn(6); Wait(3000);
   Check(eng->GetSlotSource(6) == KidSlotSource::LOOP, "CHOMPI, then hold an empty key, keeps the picked loop there");
   { Press(Key(6)); Wait(300); Release(Key(6)); Wait(300); // stream the loop from its file
-    Record(1300); KeepOn(6); Wait(3000);
+    Record(1300); KeepOver(6); Wait(3000);
     int rs=-1; uint32_t ru=0; const auto res = eng->GetStoreResult(&rs, &ru);
     Check(eng->GetSlotSource(6) == KidSlotSource::MIC && res != KidEngine::StoreResult::FAIL && FileExists("kid_07.wav"),
           "a new sound kept over the loop's key replaces it on the card"); }

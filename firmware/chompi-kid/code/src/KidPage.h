@@ -1,7 +1,7 @@
 /** @file KidPage.h
  *  @brief The one and only UI page for the KID firmware.
  *
- *  No menu, no presets, no MIDI. The controls (controls-10, Dec 4; the
+ *  No menu, no presets, no MIDI. The controls (controls-11, Dec 4; the
  *  Claude Doc "CHOMPI kid controls, from scratch" is the spec):
  *    - Toggle switch: chromatic (one sound across the keys) or per-key
  *      (each key plays its own sound). Both modes share the 25 keys'
@@ -17,9 +17,10 @@
  *        tap a lit key      -> play that sound; with a sound waiting it
  *                              flashes white and the waiting sound stays
  *        tap an empty key   -> the theremin (chromatic, nothing waiting)
- *        hold a key 1 s     -> keep the waiting sound (or the picked loop)
- *                              there, over what it had; key and CHOMPI
- *                              blink blue until it's written
+ *        hold a key         -> keep the waiting sound (or the picked loop)
+ *                              there: 1 s on a dark key, 2 s over a lit
+ *                              key's sound; key and CHOMPI blink blue
+ *                              until it's written
  *        hold a lit key 2 s -> clear it (nothing waiting); blinks white
  *        tap yellow         -> the knobs edit the loop
  *      Two taps end the pick. Three taps arm hands-free: CHOMPI blinks
@@ -1347,7 +1348,11 @@ namespace chompi
                 const uint32_t held = now - store_key_time_;
                 if(CanKeep())
                 {
-                    if(held >= kKeepHoldMs)
+                    // Over a sound takes as long as a clear (Dec 4, Steve:
+                    // "Overwrite 2 s"): a dark key keeps it at 1 s.
+                    const uint32_t need = engine_->SlotHasRecording(store_slot_)
+                                          ? kClearHoldMs : kKeepHoldMs;
+                    if(held >= need)
                     {
                         engine_->RequestKeep(store_slot_);
                         store_blink_key_ = store_key_;
@@ -3159,7 +3164,7 @@ namespace chompi
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
         static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: two end the pick, three arm hands-free
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds that clear: CHOMPI then a key with a sound; tap then hold CHOMPI
-        static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a key (sound waiting) -> keep it there
+        static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a dark key (sound waiting) -> keep it there; a lit key takes kClearHoldMs
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
