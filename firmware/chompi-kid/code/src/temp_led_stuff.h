@@ -194,6 +194,12 @@ namespace chompi
     {
         SetPthLed(index, r * 255, g * 255, b * 255);
     }
+    // What a panel LED is set to now, 0..1 (controls-39: the knob reset
+    // fill blends from it).
+    float GetPthLedFloat(int index, int c)
+    {
+        return led_pth_data[index][c] * (11.f / 255.f);
+    }
     void SetSmtLedFloat(int index, float r, float g, float b)
     {
         SetSmtLed(index, r * 255, g * 255, b * 255);

@@ -3,8 +3,8 @@
 **For:** George, age 4: musically inclined, new to instruments, impatient.
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750, 64 MB SDRAM).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT); this firmware lives in `firmware/chompi-kid`.
-**This document:** how the firmware works today, as of branch `chompi-kid-fixes-32` (build tag `controls-38`, Dec 5, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
-**Status:** `main` has PRs 3 to 6. PR 7 (controls-31, auto beat) is open. `chompi-kid-fixes-32` sits on top of PR 7 and holds controls-32 to controls-38; none of that has run on a device yet (no binary has been made from it).
+**This document:** how the firmware works today, as of branch `chompi-kid-fades-39` (build tag `controls-39`, Dec 5, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
+**Status:** `main` has PRs 3 to 8 (through controls-38). `chompi-kid-fades-39` adds controls-39 (fades on press and turn, 3 s knob resets with a fill light). Nothing past controls-30 has run on a device yet (no binary has been made from it).
 **Goal (Steve):** easy enough to hand to a 4-year-old, while keeping the real functions: recording, editing sounds, and making loops. A Christmas present, with a plan to grow it later into levels he can work through.
 
 ---
@@ -106,16 +106,15 @@ The last sound cleared or written over is kept as a backup (`kid_undo.wav`, and 
 
 ## 5. Knobs
 
-Every knob is speed-sensitive (up to 4x as far a click when spun fast, except the stepped gestures). **Holding any knob 2 s without turning resets it** (the light flashes white for 1 s and playing notes follow at once); a turn during the hold cancels the reset.
+Every knob is speed-sensitive (up to 4x as far a click when spun fast, except the stepped gestures). **Holding any knob 3 s without turning resets it.** After half a second its light starts filling toward white, reaching white at 3 s; then it flashes white for 1 s as the reset fires, and playing notes follow at once. Turning the knob or letting go stops the fill and the light drops back, with nothing reset.
 
 The knobs act on whatever owns them: CHOMPI's sound (CHOMPI lit full blue) or the loop (yellow lit green). Recording or bringing a sound gives them to CHOMPI; making a loop or a layer, or bringing a loop back, gives them to the loop. While a new loop is armed or recording, the trim knobs rest.
 
-| Knob | Turn | Press and turn | Hold 2 s resets |
+| Knob | Turn | Press and turn | Hold 3 s resets |
 |---|---|---|---|
 | 1 (speed) | Pitch, a quarter semitone a click on a grid of the sound's real notes (faster spins step half or whole notes); left of centre plays backwards; up to 2x. One key shows the note (green on it, amber between, flashing fast above the keyboard, slow below; per-key mode lights only the picked pad). Tempo while a loop is armed or recording. Rests while the loop has the knobs. | Same as turn. | Back to the autotuned speed (1x with no pitch). |
-| 2 (start) | Start of CHOMPI's sound, or of the loop. Theremin: wobble / swell. | | Back to auto-trim's start (the loop: auto loop's start). |
-| 3 (end) | End, as knob 2. Theremin: ring time. | | Back to auto-trim's end (the loop: auto loop's end). |
-| 2 / 3 tap | Flips both to the fades for 5 s: knob 2 attack (0–1 s), knob 3 decay (5 ms–2 s). | | Attack 0 / decay 75 ms. |
+| 2 (start) | Start of CHOMPI's sound, or of the loop. Theremin: wobble / swell. | Fade in (attack, 0–1 s) of CHOMPI's sound; both rings turn cyan till let go. Nothing on the loop. | Auto-trim's start (the loop: auto loop's start) and fade in 0. |
+| 3 (end) | End, as knob 2. Theremin: ring time. | Fade out (decay, 5 ms–2 s), as knob 2. | Auto-trim's end (the loop: auto loop's end) and fade out 75 ms. |
 | 4 (effects) | Amount of the current effect. A tap steps to the next effect (section 7). | Echo: delay time. Warble: depth. Filter: resonance. | Every effect on what owns the knobs (on the loop: only that layer's). |
 | 5 (big purple) | Loop speed (varispeed, down to reverse). Scrubs while the loop is paused. | Playing: steps in 5ths and octaves (0.5x–2x). Paused: loop decay (fades each cycle). | Loop speed 1x. |
 | 6 (big black) | Master volume (capped). | Volume of what owns the knobs: CHOMPI's sound (up to 3x) or a picked layer (0–2x). | Every volume (master .7, loop .8, sound 1). |
@@ -164,7 +163,7 @@ Five effects, in this order (a tap steps to the next): **echo** (ping-pong delay
 | Blue | A sound (sample): on CHOMPI, on a key, the tape head on a sound. |
 | Green | A loop: yellow, loop keys, layer keys, the tape head on the loop. |
 | Red | Recording (CHOMPI, yellow), or "no" (the last dark key). Yellow red and white by turns: the song is recording. |
-| White | Empty CHOMPI ready to clear, reset flashes, the waveform. |
+| White | Empty CHOMPI ready to clear, a knob filling toward its reset and the reset flash, the waveform. |
 | Orange | The undo key. |
 | Yellow | Trim brackets and knobs 2/3. |
 | Amber | Pitch between notes. |
@@ -198,7 +197,7 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 - **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys and long takes stream from the card (12 stream channels, 8192-frame chunks). Long takes and the song pass through a 4 s ring in SDRAM on the way to the card: a card that falls more than 4 s behind ends the take there.
 - **Loop:** 12 s, 9 levels plus a mix buffer.
 - **Voices:** 12.
-- **Code space (controls-38):** SRAM_EXEC 226,860 B of 232 KB (95.5%, about 10 KB left); SRAM 92.1%; SDRAM 93.6% (about 4 MB free); DTCM 50%.
+- **Code space (controls-39):** SRAM_EXEC 227,052 B of 232 KB (95.6%, about 10 KB left); SRAM 92.1%; SDRAM 93.6% (about 4 MB free); DTCM 50%.
 - **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); the oldest layer's effects are lost when two oldest layers merge; warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
 - **Not in the firmware, on purpose:** MIDI, menus, presets, a sequencer, a scale lock, a factory sound kit.
 - **Parked ideas:** live note display while recording.
@@ -219,7 +218,12 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-## Change log, controls-38 back to controls-17 (Dec 4–5)
+## Change log, controls-39 back to controls-17 (Dec 4–5)
+
+- **controls-39** (Steve Dec 5: "Switch it", "ok resets are 3s", then "Just the fade"; not yet tried on the device; code space 95.6%):
+  - **Fades on press and turn.** Knob 2 pressed and turned sets the fade in, knob 3 the fade out, like every other knob's second setting. A tap on either does nothing. The old tap that flipped both knobs to the fades for 5 s (a hidden mode with a timer) is gone. A hold resets both the knob's trim point and its fade, as knobs 4 and 6 reset everything they set.
+  - **Knob resets at 3 s** (were 2 s), every knob.
+  - **Reset fill:** held without a turn, a knob's light fills toward white from 0.5 s to 3 s, then the reset flash. A turn or letting go stops it with nothing reset.
 
 - **controls-38** (Steve Dec 5: "I like that"; then only takes past 7 s go to the card; not yet tried on the device):
   - Hands-free CHOMPI takes run past 7 s onto the card, up to 60 s, and stream when played. Takes up to 7 s stay in RAM. Hold-to-record keeps its 7 s cap.

@@ -11,6 +11,7 @@ inline void LedSetup() {}
 inline void fill_led_data() {}
 inline void SetPthLedFloat(int i, float r, float g, float b) { if(i>=0&&i<kNumPthLeds){ led_pth[i][0]=r; led_pth[i][1]=g; led_pth[i][2]=b; } }
 inline void SetSmtLedFloat(int i, float r, float g, float b) { if(i>=0&&i<kNumSmtLeds){ led_smt[i][0]=r; led_smt[i][1]=g; led_smt[i][2]=b; } }
+inline float GetPthLedFloat(int i, int c) { return (i>=0&&i<kNumPthLeds) ? led_pth[i][c] : 0.f; }
 inline void SetPthLed(int i, uint8_t r, uint8_t g, uint8_t b) { SetPthLedFloat(i, r/255.f, g/255.f, b/255.f); }
 inline void SetSmtLed(int i, uint8_t r, uint8_t g, uint8_t b) { SetSmtLedFloat(i, r/255.f, g/255.f, b/255.f); }
 inline float color_xfade(float s, float e, float t) { return (1.f - t) * s + t * e; }
