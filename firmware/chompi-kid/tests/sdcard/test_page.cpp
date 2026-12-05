@@ -76,16 +76,17 @@ static void Scenario(bool perkey){
   // Per-key: kept on the first pad (controls-28: no auto-save; controls-24,
   // it stays on CHOMPI as that pad's copy).
   const int slot = perkey ? 0 : 5;
-  // Record (hold CHOMPI), then keep it: tap CHOMPI, hold the key.
+  // Record (hold CHOMPI), then keep it: two CHOMPI taps (send out), then
+  // a tap on the dark key (controls-33).
   in_amp=.3f; Press(Sw(Hardware::SwId::KEY_26)); Wait(1800); Release(Sw(Hardware::SwId::KEY_26)); in_amp=0; Wait(300);
-  Tap(Sw(Hardware::SwId::KEY_26));
-  Press(KeyForSlot(slot)); Wait(1300); Release(KeyForSlot(slot));
+  Tap(Sw(Hardware::SwId::KEY_26)); Tap(Sw(Hardware::SwId::KEY_26));
+  Tap(KeyForSlot(slot));
   Wait(2500);
   printf("  after store: kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
   Check(eng->SlotHasRecording(slot), "the recording is kept on key 6");
   // Steve's steps: power on, tap CHOMPI then the key (copies it onto
-  // CHOMPI), change speed and trim, save it back (tap CHOMPI, hold the
-  // key 2 s), wait 2 s, power off.
+  // CHOMPI), change speed and trim, save it back (two CHOMPI taps, hold
+  // the key 2 s; controls-33), wait 2 s, power off.
   PowerOn(perkey);
   Check(eng->SlotHasRecording(slot), "key 6 still has its sound after a power cycle");
   const KidSlotMeta before = eng->GetSlotMeta(slot);
@@ -95,7 +96,7 @@ static void Scenario(bool perkey){
   Turn(1, 6);   // knob 2: start trim
   Wait(300);
   Check(fabsf(eng->GetSlotMeta(slot).start_trim - before.start_trim) < 1e-6f, "the key keeps its original until saved");
-  Tap(Sw(Hardware::SwId::KEY_26));
+  Tap(Sw(Hardware::SwId::KEY_26)); Tap(Sw(Hardware::SwId::KEY_26));
   Press(KeyForSlot(slot)); Wait(2300); Release(KeyForSlot(slot));
   Wait(2000);
   const KidSlotMeta changed = eng->GetSlotMeta(slot);
@@ -124,7 +125,7 @@ static void EarlyChompi(){
   const KidSlotMeta before = eng->GetSlotMeta(slot);
   Tap(Sw(Hardware::SwId::KEY_26)); Tap(KeyForSlot(slot)); Wait(200);
   Turn(0, -5); Wait(200);
-  Tap(Sw(Hardware::SwId::KEY_26));
+  Tap(Sw(Hardware::SwId::KEY_26)); Tap(Sw(Hardware::SwId::KEY_26));
   Press(KeyForSlot(slot)); Wait(2300); Release(KeyForSlot(slot));
   Wait(2000);
   PowerOn(true);

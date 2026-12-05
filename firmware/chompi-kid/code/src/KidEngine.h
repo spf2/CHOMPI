@@ -55,9 +55,9 @@
  *     closes on a whole beat (always-extend snapping). Tempo 60-140 BPM,
  *     default 100.
  *   - FX knob (knob 4) with 4 pages: echo (delay+reverb), lo-fi, filter,
- *     warble. All default to OFF; each remembers its own amount and they
- *     stack. Post (default): the loop records dry and plays through the
- *     FX; pre: the loop bakes in the FX at record time.
+ *     warble. All default to OFF; one plays at a time. controls-32: the
+ *     effect is on what's on CHOMPI only (or the picked loop), and saving
+ *     bakes it into the sound (BakeFx), so the knob starts clean again.
  *
  *  Threading: the audio ISR calls Prepare() then Process(). The main loop
  *  (KidPage / chompi_main) calls the setters and the file state machines
@@ -166,6 +166,19 @@ static constexpr size_t kKidFileChunkFrames = 16384; // 32 KB per file-I/O chunk
 static constexpr size_t kKidStreamChunkFrames = 8192;
 static constexpr size_t kKidMaxStreams    = kKidMaxPoly;
 static constexpr size_t kKidWaveSlices    = 15; // timing-display slices (white keys)
+// controls-38 (Dec 5, Steve: "I like that"): long takes and the song.
+// A hands-free CHOMPI take (three taps) that runs past the 7 s in RAM
+// goes on writing to the card, up to 60 s; the song (three yellow taps)
+// writes the CHOMPI's whole output to the card, up to 3 minutes. Both
+// pass through a 4 s ring in SDRAM, so a slow card write never stops
+// the audio. They land on CHOMPI and play streamed from the card; RAM
+// keeps the first 7 s as a preview (pitch, auto-trim, a tap's undo).
+static constexpr size_t kKidLongTakeFrames = 48000 * 60;
+static constexpr size_t kKidSongFrames     = 48000 * 180;
+static constexpr size_t kKidLongRingFrames = 48000 * 4;
+static constexpr size_t kKidLongPeakFrames = 12000; // 0.25 s per level step
+static constexpr size_t kKidLongPeaks      = kKidSongFrames / kKidLongPeakFrames;
+static constexpr int    kKidTempTag        = -2; // stream tag: CHOMPI's long sound
 
 // Volume cap (see header comment). Knob 6 maps 0..1 -> gain 0..kKidMasterGainCap.
 static constexpr float kKidMasterGainCap = 0.7f;
@@ -311,9 +324,18 @@ struct KidLayerFileHeader
     uint8_t  reserved8[3];
     float    layer_fade;    // controls-29: older-layer gain per newer layer
                             // and per overdub pass (0 in older files = 0.9)
-    uint32_t reserved[3];
+    uint8_t  flags;         // bit 0 = auto beat's beat (controls-31)
+    uint8_t  layer_vol[9];  // controls-35: each level's volume x100 + 1
+                            // (0 in older files = 1.0)
+    uint8_t  reserved10[2];
+    // version 2 (controls-36): each level's own effects, played live
+    uint8_t  fx_page[9];    // the page knob 4 last showed for it
+    uint8_t  fx_amt[9][5];  // each page's amount x254 + 1 (0 = none),
+                            // pages as kFxEcho.. (controls-37: five)
+    uint8_t  reserved64[10];
 };
-static_assert(sizeof(KidLayerFileHeader) == 64, "layer file header is 64 bytes");
+static_assert(sizeof(KidLayerFileHeader) == 128, "layer file header is 128 bytes");
+static constexpr size_t kKidLayerHdrV1 = 64; // version 1 files: the first 64
 
 // ---- stream channel (loop-sourced slot playback) ---------------------------
 // One per voice (at most kKidMaxPoly). The main loop (PollStreams) fills
@@ -370,6 +392,7 @@ struct KidVoice
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
     float glide = 1.f;      // theremin: frequency x this, easing to 1
     float hp_x = 0.f, hp_y = 0.f; // theremin: high-pass state
+    float hp2_y = 0.f, hp_xr = 0.f, hp_yr = 0.f, hp2_yr = 0.f; // controls-35: 2nd pole, right
     float vib = 1.f;        // theremin: wobble, as a frequency ratio
     uint32_t vib_tick = 0;  // theremin: samples, for the 16-sample updates
     float vib_phase = 0.f;  // theremin: wobble LFO phase
@@ -460,13 +483,25 @@ private:
 enum class KidLoopState { EMPTY, ARMED, RECORDING, PLAYING, PAUSED, OVERDUBBING };
 enum class KidRecordSource : uint8_t { MIC, LINE_IN, RESAMPLE };
 
+// Knob 4's effect pages (controls-37, Dec 5, Steve: most fun first;
+// reverb its own effect; every effect set plays at once, stacked).
+enum : int { kFxEcho = 0, kFxWarble = 1, kFxReverb = 2, kFxLofi = 3, kFxFilter = 4, kFxPages = 5 };
+static constexpr float kKidReverbTime = .8f; // a big, dreamy space
+static constexpr float kKidReverbMix = .7f;  // the wet share at full
+
+// Main-loop code that runs rarely: kept small (the ISR's stays fast).
+#define KID_SMALL __attribute__((noinline, optimize("Os")))
+
 class KidEngine
 {
 public:
+    // controls-36: a loop layer's effects (see lfx_), and as played.
+    struct LayerFx { float amt[kFxPages]; float cur[kFxPages]; uint8_t page; };
+    struct LayerFxRt { uint8_t on; float drive, q, comp, echo, rev, dry; DjFilter* f; Warble* w; };
     KidEngine() {}
     ~KidEngine() {}
 
-    void Init(float samplerate,
+    KID_SMALL void Init(float samplerate,
               daisysp::Reverb* reverb,
               chompi::InterpolatedDelayLine::AudioSample* del_mem,
               int16_t* slot_mem, // kKidNumSlots * kKidSlotFrames * 2 int16
@@ -487,6 +522,7 @@ public:
         if(undo_mem != nullptr)
             undo_.Init(undo_mem, kKidSlotFrames);
         undo_slot_ = -1;
+        lvl_pool_ = loop_mem;
         for(int i = 0; i < kKidLoopLevels; i++)
             lvl_mem_[i] = &loop_mem[(size_t)i * kKidLoopFrames * 2];
         loop_mix_mem_ = &loop_mem[(size_t)kKidLoopLevels * kKidLoopFrames * 2];
@@ -502,12 +538,8 @@ public:
         }
 
         reverb_ = reverb;
-        reverb_->Init(samplerate);
+        InitReverb(reverb_, samplerate);
         reverb_->SetAmount(0.f);
-        reverb_->SetInputGain(.3f);
-        reverb_->SetLowpass(1.f);
-        reverb_->SetTime(.6f);
-        reverb_->SetDiffusion(.6f);
 
         del_.Init(del_mem, kKidDelayFrames);
         del_.SetDelay(delay_time_ * sr_); // default 0.375 s echo
@@ -519,6 +551,13 @@ public:
         warble_.Init(samplerate);
         warble_.SetFreq(0.f);
         warble_.SetDepth(warble_depth_);
+        for(int b = 0; b <= kKidLoopLevels; b++)
+        {
+            lfilt_[b].Init(samplerate);
+            lfilt_[b].SetControl(.5f);
+            lwarb_[b].Init(samplerate);
+            lwarb_[b].SetFreq(0.f);
+        }
 
         dcblock_mic_.Init(samplerate);
         dcblock_line_l_.Init(samplerate);
@@ -530,15 +569,12 @@ public:
         // defaults (knobs at boot)
         speed_ = 1.f; reverse_ = false; speed_glide_ = 1.f;
         fx_page_ = 0;
-        fx_amount_[0] = fx_amount_[1] = fx_amount_[3] = 0.f;
-        fx_amount_[2] = FxNeutral(2);
-        fx_amount_cur_ = 0.f;
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = fx_cur_[p] = FxNeutral(p);
         fx_bypassed_ = false;
         loop_speed_ = 1.f; loop_reverse_ = false; loop_speed_glide_ = 1.f;
         master_vol_ = .7f; master_vol_target_ = .7f;
         loop_vol_ = .8f; loop_vol_target_ = .8f;
         loop_decay_ = 0.f; loop_decay_gain_ = 1.f;
-        loop_fx_pre_ = false; fx_pre_next_ = false; // FX: post by default
         selected_slot_ = 0;
         picked_ = false;
         per_key_mode_ = false;
@@ -586,6 +622,16 @@ public:
     float GetSynthWobble() const { return synth_wobble_; }
     float GetSynthRing() const { return synth_ring_; }
     static constexpr float kSynthWobbleDef = .4f;
+    // The theremin's sound (controls-35, Dec 5, Steve: "more ethereal and
+    // chill"), here to tune on the device.
+    static constexpr float kThereVibHz = 3.f;       // wobble rate (was 5.5)
+    static constexpr float kThereVibSemis = .4f;    // wobble depth at full knob (was .55)
+    static constexpr float kThereVibDelay = .25f;   // s before the wobble starts (was 0)
+    static constexpr float kThereVibFade = .8f;     // s for it to ease in (was .3)
+    static constexpr float kThereDetune = 1.0040f;  // right side +7 cents (was none)
+    static constexpr float kThereHp = .958f;        // 2 poles at ~330 Hz (was 1 at ~250)
+    static constexpr float kThereAtk = .08f, kThereAtkWobble = .12f; // swell (was .02, .06)
+    static constexpr float kThereRel = .06f, kThereRelRing = .6f;    // fade (was .02, .55)
     static constexpr float kSynthRingDef = .3f;
 
     // ---- UI-facing setters (main loop; plain float writes, ISR-safe) --------
@@ -1038,16 +1084,24 @@ public:
     // ---- FX -----------------------------------------------------------------
     inline void SetFxPage(int p)
     {
-        // Only a real page change clears the tails: re-applying the same
-        // page (picking a sound) used to cut the echo off mid-ring.
-        if(p % 4 == fx_page_)
-            return;
-        fx_page_ = p % 4;
-        ClearFxTails();
+        const int b = FxBuf();
+        if(b >= 0) { lfx_[b].page = (uint8_t)(p % kFxPages); return; } // controls-36
+        // controls-37: the effects stack, so a page change only moves
+        // what the knob edits (no tails are cleared).
+        fx_page_ = p % kFxPages;
     }
     // Each page's "no effect" amount: 0, except the filter, whose
     // middle is open (0 = dark low-pass, 1 = bright high-pass).
-    static float FxNeutral(int page) { return (page % 4) == 2 ? .5f : 0.f; }
+    static float FxNeutral(int page) { return (page % kFxPages) == kFxFilter ? .5f : 0.f; }
+    // CHOMPI's reverb and the loop's are set up alike.
+    static void InitReverb(daisysp::Reverb* r, float sr)
+    {
+        r->Init(sr);
+        r->SetInputGain(.3f);
+        r->SetLowpass(1.f);
+        r->SetTime(kKidReverbTime);
+        r->SetDiffusion(.6f);
+    }
     // The hold-and-rotate settings back to their defaults (reset all).
     void ResetFxParams()
     {
@@ -1055,7 +1109,45 @@ public:
         SetFilterRes(.35f);
         SetWarbleDepth(1.f);
     }
-    inline int  GetFxPage() const    { return fx_page_; }
+    inline int  GetFxPage() const
+    {
+        const int b = FxBuf();
+        return b >= 0 ? lfx_[b].page : fx_page_;
+    }
+    // ---- controls-36: the loop's effects are each layer's own ----
+    // While the knobs are on the loop, knob 4 edits one layer: the one
+    // picked by a long press (under held yellow), else the newest. The
+    // settings play live and are kept with the loop; nothing is baked.
+    int FxBuf() const
+    {
+        if(!fx_on_loop_ || lvl_count_ < 1 || loop_.Empty()) return -1;
+        const int i = (fx_layer_ >= 0 && fx_layer_ < lvl_count_) ? fx_layer_ : lvl_count_ - 1;
+        return BufIdx(lvl_mem_[i]);
+    }
+    // Changes when knob 4's target or its settings change underneath it.
+    uint32_t FxKey() const { return (fx_gen_ << 4) + (uint32_t)(FxBuf() + 1); }
+    inline void SetFxLayer(int i) { fx_layer_ = i; }
+    // Tests: a level's effect setting.
+    float GetLayerFx(int i, int page) const
+    {
+        return (i >= 0 && i < lvl_count_) ? lfx_[BufIdx(lvl_mem_[i])].amt[page % kFxPages] : 0.f;
+    }
+    // The loop's echo (and the mixdown's) memory: two 1 s stereo lines.
+    // controls-37: and the loop's reverb (the mixdown borrows it).
+    void SetLoopEchoMem(InterpolatedDelayLine::AudioSample* live, InterpolatedDelayLine::AudioSample* mix,
+                        daisysp::Reverb* rev = nullptr)
+    {
+        if(rev != nullptr)
+        {
+            InitReverb(rev, sr_);
+            rev->SetAmount(1.f); // all wet: the layers' sends are its input
+            lrev_ = rev;
+        }
+        ldel_.Init(live, kKidDelayFrames);
+        mix_del_.Init(mix, kKidDelayFrames);
+        ldel_ok_ = true;
+        SetDelayTime(delay_time_);
+    }
     // Echo delay time, seconds (0.1..1, default 0.375). Set by holding
     // knob 4 and turning it on the echo page; live — the delay line
     // retunes as you turn. Session-only (resets to 0.375 s at boot).
@@ -1063,6 +1155,11 @@ public:
     {
         delay_time_ = daisysp::fclamp(sec, kKidDelayMinSec, kKidDelayMaxSec);
         del_.SetDelay(delay_time_ * sr_);
+        if(ldel_ok_)
+        {
+            ldel_.SetDelay(delay_time_ * sr_);
+            mix_del_.SetDelay(delay_time_ * sr_);
+        }
     }
     inline float GetDelayTime() const { return delay_time_; }
     // Warble depth, 0..1 (default 1 = the full 100–980 sample delay
@@ -1086,9 +1183,20 @@ public:
     inline float GetFilterRes() const { return filter_res_; }
     inline void SetFxAmount(int page, float v)
     {
-        fx_amount_[page % 4] = daisysp::fclamp(v, 0.f, 1.f);
+        const int b = FxBuf();
+        if(b >= 0)
+        {
+            lfx_[b].amt[page % kFxPages] = daisysp::fclamp(v, 0.f, 1.f);
+            loop_changed_ = true; // no longer the loop on its key
+            return;
+        }
+        fx_amount_[page % kFxPages] = daisysp::fclamp(v, 0.f, 1.f);
     }
-    inline float GetFxAmount(int page) const { return fx_amount_[page % 4]; }
+    inline float GetFxAmount(int page) const
+    {
+        const int b = FxBuf();
+        return b >= 0 ? lfx_[b].amt[page % kFxPages] : fx_amount_[page % kFxPages];
+    }
     inline void SetFxBypass(bool b) { fx_bypassed_ = b; }
     inline bool GetFxBypass() const { return fx_bypassed_; }
     inline void SetMasterVol(float v) { master_vol_target_ = daisysp::fclamp(v, 0.f, 1.f) * kKidMasterGainCap; }
@@ -1102,19 +1210,6 @@ public:
     // The loop's current decayed gain (1.0 = full volume). Falls
     // multiplicatively on each wrap while playing.
     inline float GetLoopDecayGain() const { return loop_decay_gain_; }
-    // FX pre/post looper (Steve Dec 1): the loop's stored mode and the
-    // pending setting for the next loop. ToggleFxPreNext is the
-    // hold-yellow + turn-knob-4 gesture (KidPage). A new loop takes the
-    // pending setting at record time; clearing the loop resets both to
-    // post. The overdub tap follows the loop's stored mode (not the
-    // pending setting): the FX is stateful and is applied once per
-    // block, so the record tap and the playback routing must agree
-    // within a block — the loop's mode governs both. In the normal case
-    // (the setting is not switched mid-loop) the two agree, so this
-    // matches "the tap follows the current setting" exactly.
-    inline bool GetLoopFxPre() const { return loop_fx_pre_; }
-    inline bool GetFxPreNext() const { return fx_pre_next_; }
-    inline void ToggleFxPreNext() { fx_pre_next_ = !fx_pre_next_; }
 
     // ---- keyboard mode --------------------------------------------------------
     inline void SetPerKeyMode(bool per_key) { per_key_mode_ = per_key; }
@@ -1160,6 +1255,8 @@ public:
     // Seconds of room left in the 7 s temp buffer while recording.
     inline float TempSecondsLeft() const
     {
+        if(lt_mode_ == 1) // controls-38: a hands-free take runs to 60 s
+            return (float)(kKidLongTakeFrames - (lt_spill_ ? lt_base_ + lt_w_ : temp_.Length())) / sr_;
         return (float)(temp_.capacity_frames - temp_.Length()) / sr_;
     }
 
@@ -1222,7 +1319,7 @@ public:
     // stop; the keys go back to the picked sound (or the synth).
     void DiscardTemp()
     {
-        if(!temp_waiting_) return;
+        if(!temp_waiting_ || bake_kind_ == BakeKind::TEMP) return;
         temp_waiting_ = false;
         temp_origin_ = -1;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
@@ -1261,7 +1358,8 @@ public:
     // it can't go on CHOMPI (returns false). Main loop only.
     bool LoadSlotToTemp(int slot)
     {
-        if(slot < 0 || slot >= (int)kKidNumSlots || recording_ || store_active_)
+        if(slot < 0 || slot >= (int)kKidNumSlots || recording_ || store_active_
+           || bake_kind_ == BakeKind::TEMP)
             return false;
         return CopySlotToTemp(slot);
     }
@@ -1279,6 +1377,10 @@ public:
         temp_.length_frames = frames;
         temp_meta_ = slot_meta_[slot];
         temp_meta_.source = KidSlotSource::EMPTY; // a temp has no source until kept
+        // controls-38: a long key's copy plays from the key's own file.
+        temp_long_ = slot_meta_[slot].file_frames > 0;
+        temp_long_gen_ = temp_.gen;
+        snprintf(temp_file_, sizeof(temp_file_), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
         temp_vol_set_ = true; // keep its own volume when it's kept
         auto_trim_pending_ = false;
         selected_slot_ = slot;
@@ -1398,7 +1500,11 @@ public:
     }
 
     // ---- temp recording ------------------------------------------------------
-    inline bool IsRecording() const { return recording_; }
+    // controls-38: a long take still being finished on the card counts
+    // as recording, so nothing new starts until it lands on CHOMPI.
+    inline bool IsRecording() const { return recording_ || lt_mode_ == 1; }
+    // How loud the take being recorded is now, 0..1 (controls-33).
+    inline float GetRecordLevel() const { return recording_ ? rec_level_ : 0.f; }
     inline KidRecordSource GetRecordSource() const { return record_source_; }
 
     // source: MIC (in[0]), LINE_IN (in[2]/in[3] stereo), RESAMPLE (master).
@@ -1411,7 +1517,8 @@ public:
     // A tap throws it away.
     void BeginPreroll(KidRecordSource source)
     {
-        if(preroll_.mem == nullptr || recording_)
+        rec_long_ok_ = false;
+        if(preroll_.mem == nullptr || recording_ || lt_mode_ != 0)
             return;
         preroll_.Clear();
         preroll_source_ = source;
@@ -1426,7 +1533,7 @@ public:
         if(source != KidRecordSource::RESAMPLE)
             cut_voices_ = true;
     }
-    void CancelPreroll() { prerolling_ = false; hf_armed_ = false; }
+    void CancelPreroll() { prerolling_ = false; hf_armed_ = false; rec_long_ok_ = false; }
 
     // Hands-free recording (three CHOMPI taps): armed, it keeps a short
     // pre-roll running and starts the recording at the first loud sound,
@@ -1434,14 +1541,16 @@ public:
     // then counts from that sound. Ten seconds of quiet disarms it.
     void ArmHandsFree(KidRecordSource source)
     {
-        if(recording_ || preroll_.mem == nullptr)
+        if(recording_ || preroll_.mem == nullptr || lt_mode_ != 0)
             return;
         BeginPreroll(source);
         hf_quiet_frames_ = 0;
         hf_armed_ = true;
+        rec_long_ok_ = true; // controls-38: this take may run on to the card
     }
     void DisarmHandsFree()
     {
+        rec_long_ok_ = false;
         if(hf_armed_)
         {
             hf_armed_ = false;
@@ -1453,6 +1562,16 @@ public:
 
     void StartTempRecord(KidRecordSource source)
     {
+        if(bake_kind_ == BakeKind::TEMP || lt_mode_ != 0) return; // controls-32: being baked
+        // controls-38: a hands-free take may run past 7 s onto the card.
+        if(rec_long_ok_ && lt_ring_ != nullptr)
+        {
+            LtReset();
+            lt_base_ = temp_.capacity_frames;
+            lt_max_ = kKidLongTakeFrames - lt_base_;
+            lt_mode_ = 1;
+        }
+        rec_long_ok_ = false;
         if(prerolling_ && source == preroll_source_ && preroll_.mem != nullptr)
         {
             // The pre-roll becomes the temp: swap the two buffers (no
@@ -1501,6 +1620,18 @@ public:
     void StopTempRecord()
     {
         recording_ = false;
+        if(lt_mode_ == 1)
+        {
+            // controls-38: past 7 s, the card has the rest: it lands on
+            // CHOMPI once written (PollLong). Under 7 s it's a plain take.
+            if(lt_spill_ || lt_end_)
+            {
+                lt_end_ = true;
+                rec_env_target_ = 1.f;
+                return;
+            }
+            lt_mode_ = 0;
+        }
         temp_waiting_ = temp_.Length() > 0;
         rec_env_target_ = 1.f;
         if(temp_waiting_)
@@ -1513,6 +1644,7 @@ public:
     // mid-record in the ISR, where RunAutoTrim must never run).
     void PollAutoTrim()
     {
+        if(lt_mode_ != 0) auto_trim_pending_ = false; // controls-38: LtLand does it
         // (Two audio blocks after the close, so the ISR has let go of the
         // buffers the last loop used: auto beat may write one of them.)
         if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
@@ -1526,7 +1658,6 @@ public:
             RunFirstTakeAutoBeat();
             RunLoopAutoTrim();
         }
-        FlushLayerAutoBeat(true);
         if(auto_trim_pending_)
         {
             auto_trim_pending_ = false;
@@ -1627,7 +1758,7 @@ public:
             const KidSlotMeta* m = nullptr;
             if(idx == (int)kKidNumSlots)
             {
-                if(!temp_waiting_ || recording_ || temp_.Empty())
+                if(!temp_waiting_ || recording_ || temp_.Empty() || TempLong())
                     continue;
                 b = &temp_;
                 m = &temp_meta_;
@@ -1635,7 +1766,7 @@ public:
             else
             {
                 if(slot_meta_[idx].source != KidSlotSource::MIC
-                   || slots_[idx].Empty())
+                   || slots_[idx].Empty() || slot_meta_[idx].file_frames > 0)
                     continue;
                 b = &slots_[idx];
                 m = &slot_meta_[idx];
@@ -2235,6 +2366,17 @@ public:
     inline bool IsLoopRecording() const{ return loop_state_ == KidLoopState::RECORDING || loop_state_ == KidLoopState::OVERDUBBING; }
     inline bool IsLoopClosing() const  { return close_pending_; }
     inline uint32_t GetLoopRecordStartMs() const { return record_start_ms_; }
+    // Where the playing loop is in its beat, 0..1 from each beat's start
+    // (controls-33: yellow pulses on the beat). False with no beat.
+    inline bool GetLoopBeatPhase(float* ph) const
+    {
+        if(loop_state_ != KidLoopState::PLAYING || loop_bf_ == 0) return false;
+        double rel = (double)loop_pos_ - (double)loop_start_frame_;
+        if(rel < 0.) rel = 0.;
+        const double beats = rel / (double)loop_bf_;
+        *ph = (float)(beats - (double)(uint32_t)beats);
+        return true;
+    }
     // Playhead position inside the loop's trim window, 0..1.
     inline float GetLoopPosition() const
     {
@@ -2290,7 +2432,6 @@ public:
         loop_.Clear();
         ResetLoopLevels();
         loop_pos_ = 0.f;
-        loop_fx_pre_ = false; // no loop: no stored mode (pending untouched)
     }
     // First note while armed: the loop starts here (beat 1, metronome anchor).
     void BeginLoopRecord()
@@ -2298,8 +2439,6 @@ public:
         loop_state_ = KidLoopState::RECORDING;
         record_start_ms_ = daisy::System::GetNow();
         click_frame_ = 0;
-        // The loop takes the current pre/post setting at record time.
-        loop_fx_pre_ = fx_pre_next_;
     }
     // Yellow (or blue) tap while recording: close the first take.
     // Auto loop (controls-23, Steve: "just like we have autotune, can we
@@ -2323,7 +2462,8 @@ public:
         ChooseLoopLength(len, &L, &bf);
         if(bf == 0) bf = 1;
         if(L > loop_.capacity_frames)
-            L = (loop_.capacity_frames / bf) * bf;
+            L = (close_beat_found_ ? BarBeatsFloor(loop_.capacity_frames / bf)
+                                   : loop_.capacity_frames / bf) * bf;
         if(L == 0) L = len;
         close_bf_ = bf;
         // A note played on the beat the loop ends on is beat 1 again (a kid
@@ -2351,8 +2491,11 @@ public:
         else
         {
             // The take already runs past the loop's end: what rings on past
-            // it is mixed onto the start (the next time round), up to a
-            // re-played beat 1. Safe here: the recorder only writes past len.
+            // it fades out over the start (the next time round), so the
+            // seam doesn't click. Safe here: the recorder only writes past
+            // len. (It used to be folded on whole, up to a re-played beat
+            // 1: a note still ringing then hung over beat 1 on every pass,
+            // controls-32, Dec 5, Steve: "an unpleasant hold of a note".)
             if(again > 0 && again < L)
                 FadeLoopTail(again, L);
             const size_t wrap_end = (again >= L) ? again : len;
@@ -2384,8 +2527,7 @@ public:
         if(P > 0.f)
         {
             size_t b = (size_t)lroundf(P);
-            size_t beats = (size_t)lroundf((float)len / (float)b);
-            if(beats < 1) beats = 1;
+            size_t beats = BarBeats((float)len / (float)b);
             *bf = b;
             *L = beats * b;
             return;
@@ -2397,6 +2539,21 @@ public:
         if(beats < 1) beats = 1;
         *bf = len / beats;
         *L = *bf * beats;
+    }
+    // Whole bars (controls-32, Dec 5, Steve: a melody over the beat was
+    // hard, the loop came out 7 beats and slipped): 1, 2 or 4 beats, then
+    // whole 4-beat bars. The nearest to x; halfway goes to the longer one
+    // (recording on to it keeps what was played; cutting back would fold
+    // it onto the start).
+    static size_t BarBeats(float x)
+    {
+        if(x < 1.5f) return 1;
+        if(x < 3.f) return 2;
+        return 4 * (size_t)(x / 4.f + .5f);
+    }
+    static size_t BarBeatsFloor(size_t m)
+    {
+        return m >= 4 ? (m / 4) * 4 : (m >= 2 ? 2 : 1);
     }
     // The steady beat in the key presses, in frames, or 0 if there isn't
     // one. Each beat length from 0.2 s to 2 s is scored by how near the
@@ -2476,18 +2633,16 @@ public:
     }
     // ---- Auto beat (controls-31) ----
     // Steve: "fix a wobbly beat analogous to auto tune fixing a wobbly
-    // note". When the first take or a layer closes, its audio is cut at
-    // each key press and each piece slides 75% of the way to the nearest
-    // half beat of the loop's grid (beat 1 = frame 0). Three guards
-    // (Steve's yes, Dec 5): every cut is a 5 ms crossfade; a move under
-    // 20 ms is skipped (it already sounds on time); and where the sound
-    // before the cut is still ringing, the move is held to 25 ms, so the
-    // new note's attack covers the seam. Only the take's own buffer
-    // changes (each layer has its own). Pieces keep their order; a gap
+    // note". When the first take closes, its audio is cut at each key
+    // press and each piece slides 75% of the way to the nearest half beat
+    // of the loop's grid (beat 1 = frame 0). Guards (Steve's yes, Dec 5):
+    // every cut is a 5 ms crossfade; a move under 20 ms is skipped (it
+    // already sounds on time); and a press made while the sound before it
+    // still rings isn't moved (controls-32). Layers are left as played
+    // (controls-32, Steve: "should we only auto loop the first loop?"). Pieces keep their order; a gap
     // a piece leaves is silence, an overlap cuts the earlier piece short.
     static constexpr float kAutoBeatStrength  = .75f;
     static constexpr float kAutoBeatMinMove   = .020f; // s
-    static constexpr float kAutoBeatRingMove  = .025f; // s
     static constexpr float kAutoBeatXfade     = .005f; // s
     static constexpr float kAutoBeatMinGap    = .030f; // s, pieces stay apart
     static constexpr float kAutoBeatChord     = .060f; // s, presses this close are one
@@ -2548,7 +2703,6 @@ public:
         const int32_t cs = (int32_t)cs_, ce = (int32_t)ce_;
         if(n < 1 || g < sr * .05f || ce <= cs) return false;
         const int32_t min_move = (int32_t)(sr * kAutoBeatMinMove);
-        const int32_t ring_move = (int32_t)(sr * kAutoBeatRingMove);
         const int32_t pre = (int32_t)(sr * .015f), att = (int32_t)(sr * .040f);
         for(int i = 0; i < n; i++)
         {
@@ -2563,8 +2717,11 @@ public:
                 const int32_t p = (int32_t)on[i];
                 const int before = AutoBeatPeak(m, p - pre, p, cs, ce);
                 const int hit = AutoBeatPeak(m, p, p + att, cs, ce);
+                // controls-32 (Dec 5, Steve: "an unpleasant hold of a
+                // note"): a ringing note isn't moved at all (it was moved
+                // up to 25 ms, which cut into the note still sounding).
                 if(before > 300 && before * 10 > hit)
-                    s = s > ring_move ? ring_move : (s < -ring_move ? -ring_move : s);
+                    s = 0;
             }
             sh[i] = s;
         }
@@ -2653,6 +2810,9 @@ public:
         else if(!LoopLocked()) dst = loop_mix_mem_;
         if(dst == nullptr || dst == src) return false;
         AutoBeatApply(src, dst, len, cs, ce, on, n, beat_shift_, sr_);
+        BufVol(dst) = BufVol(src);
+        lfx_[BufIdx(dst)] = lfx_[BufIdx(src)];
+        fx_gen_++;
         lvl_mem_[idx] = dst;
         if(spare >= 0) lvl_mem_[spare] = src;
         else loop_mix_mem_ = src;
@@ -2675,47 +2835,21 @@ public:
         for(int i = 0; i < n; i++) beat_on_[i] = onset_frames_[i];
         AutoBeatLevel(0, beat_on_, n, 0, loop_.Length());
     }
-    // The layer just recorded. wait: only once the ISR has run two blocks
-    // since it stopped writing (else now: the caller is about to move it).
-    __attribute__((noinline))
-    void FlushLayerAutoBeat(bool wait)
-    {
-        if(!lay_beat_pending_) return;
-        if(wait && (int32_t)(isr_blocks_ - lay_beat_block_) < 2) return;
-        lay_beat_pending_ = false;
-        if(!loop_beat_found_ || lay_odd_speed_) return;
-        int idx = -1;
-        for(int i = 0; i < lvl_count_; i++)
-            if(lvl_mem_[i] == lay_overdub_) idx = i;
-        int n = lay_onset_count_;
-        if(n > kOnsetMax) n = kOnsetMax;
-        if(idx < 1 || n < 1) return;
-        for(int i = 0; i < n; i++) beat_on_[i] = lay_onsets_[i];
-        AutoBeatLevel(idx, beat_on_, n, loop_start_frame_, loop_end_frame_);
-    }
-    // ISR: a key went down while layering, at loop frame f.
-    void LogLayerOnset(size_t f)
-    {
-        const int n = lay_onset_count_;
-        if(n >= kOnsetMax) return;
-        lay_onsets_[n] = f;
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        lay_onset_count_ = n + 1;
-    }
     inline uint32_t GetAutoBeatCount() const { return auto_beat_count_; }
 
-    // Mix loop audio [from, to) onto the loop's start, fading out over the
-    // last 5 ms so the cut never clicks. Main loop.
+    // Mix the first 40 ms of loop audio past `from` (up to `to`) onto the
+    // loop's start, fading it out, so a note ringing at the seam ends
+    // smoothly instead of being cut or hanging over beat 1. Main loop.
     void WrapLoopTail(size_t from, size_t to)
     {
         if(to <= from) return;
         size_t w = to - from;
         if(w > from) w = from;
-        const size_t fade = std::min<size_t>(240, w);
+        const size_t fold = (size_t)(sr_ * .04f);
+        if(w > fold) w = fold;
         for(size_t j = 0; j < w; j++)
         {
-            float g = 1.f;
-            if(j + fade >= w) g = (float)(w - j) / (float)(fade + 1);
+            const float g = (float)(w - j) / (float)(w + 1);
             for(int c = 0; c < 2; c++)
             {
                 const int32_t v = (int32_t)loop_.mem[j * 2 + c]
@@ -2785,14 +2919,32 @@ public:
     // Layers turned off are dropped for good first. With all 9 in use,
     // the two oldest merge into one (exactly as heard) to make room.
     // Main loop only.
-    void StartOverdub()
+    // controls-34: keep_muted leaves the muted layers in place for now (a
+    // second yellow tap may drop the new layer again); DropMutedLayers then
+    // drops them, as here, once the layer is sure. With all levels in use
+    // they go at once.
+    void StartOverdub(bool keep_muted = false)
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
-        FlushLayerAutoBeat(false); // the last layer's hits, before it moves
+        loop_changed_ = true; // a layer: no longer the loop on its key
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
+        if(keep_muted && lvl_count_ < kKidLoopLevels)
+        {
+            int16_t* nb = lvl_mem_[lvl_count_]; // a free buffer
+            std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
+            BufVol(nb) = 1.f;
+            ResetBufFx(BufIdx(nb));
+            lay_mask_ = (uint16_t)(lay_mask_ | (1u << lvl_count_));
+            lvl_count_++;
+            lvl_on_++;
+            lay_overdub_ = nb;
+            PostLayerPlan();
+            BeginOverdubPlay();
+            return;
+        }
         int16_t* kept[kKidLoopLevels];
         int16_t* freeb[kKidLoopLevels];
         int nk = 0, nf = 0;
@@ -2812,6 +2964,8 @@ public:
         }
         int16_t* nb = freeb[0];
         std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
+        BufVol(nb) = 1.f;
+        ResetBufFx(BufIdx(nb));
         int k = 0;
         for(int i = 0; i < nk; i++) lvl_mem_[k++] = kept[i];
         lvl_mem_[k++] = nb;
@@ -2821,9 +2975,38 @@ public:
         lvl_on_ = lvl_count_;
         loop_.mem = lvl_mem_[0];
         lay_overdub_ = nb;
-        lay_onset_count_ = 0;
-        lay_odd_speed_ = false;
         PostLayerPlan();
+        BeginOverdubPlay();
+    }
+    // Drop the muted layers for good, keeping the others in order (what
+    // StartOverdub has always done first).
+    void DropMutedLayers()
+    {
+        const uint16_t all = (uint16_t)((1u << lvl_count_) - 1u);
+        if(lvl_count_ == 0 || lay_mask_ == all || lay_mask_ == 0 || LoopLocked())
+            return;
+        int16_t* kept[kKidLoopLevels];
+        int16_t* freeb[kKidLoopLevels];
+        int nk = 0, nf = 0;
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            if(lay_mask_ & (1u << i)) kept[nk++] = lvl_mem_[i];
+            else freeb[nf++] = lvl_mem_[i];
+        }
+        for(int i = lvl_count_; i < kKidLoopLevels; i++)
+            freeb[nf++] = lvl_mem_[i];
+        int k = 0;
+        for(int i = 0; i < nk; i++) lvl_mem_[k++] = kept[i];
+        for(int i = 0; i < nf; i++) lvl_mem_[k++] = freeb[i];
+        lvl_count_ = nk;
+        lay_mask_ = (uint16_t)((1u << nk) - 1u);
+        lvl_on_ = nk;
+        loop_.mem = lvl_mem_[0];
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+    }
+    void BeginOverdubPlay()
+    {
         // From paused (or mid wind-down): play and layer, like TAPE. The
         // tape is put straight to full speed so the first layer isn't
         // squashed onto the stopped spot (Dec 3: before, yellow while
@@ -2846,19 +3029,26 @@ public:
         merge_upto_ = 0;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         merge_skip_mem_ = a;
-        const float fade = layer_fade_;
+        // controls-35: with each layer's own volume. b keeps its volume
+        // (so the ISR plays it as heard all through), unless it's too low
+        // to scale a into: then both are folded in and b plays at 1.
+        const float vb = BufVol(b);
+        const bool keep_vb = vb >= .25f;
+        const float fade = layer_fade_ * BufVol(a) / (keep_vb ? vb : 1.f);
+        const float bg = keep_vb ? 1.f : vb;
         static constexpr size_t kChunk = 256;
         for(size_t f0 = 0; f0 < len; f0 += kChunk)
         {
             const size_t f1 = std::min(len, f0 + kChunk);
             for(size_t j = f0 * 2; j < f1 * 2; j++)
             {
-                const int32_t v = (int32_t)((float)a[j] * fade) + (int32_t)b[j];
+                const int32_t v = (int32_t)((float)a[j] * fade + (float)b[j] * bg);
                 b[j] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
             }
             std::atomic_signal_fence(std::memory_order_seq_cst);
             merge_upto_ = f1;
         }
+        if(!keep_vb) BufVol(b) = 1.f;
         // merge_skip_mem_ stays until the ISR takes the plan without a.
     }
     // The gain each kept layer plays at: a layer on plays at 0.9 for every
@@ -2869,7 +3059,7 @@ public:
         float gain = 1.f;
         for(int i = lvl_count_ - 1; i >= 0; i--)
         {
-            if(lay_mask_ & (1u << i)) { g[i] = gain; gain *= fade; }
+            if(lay_mask_ & (1u << i)) { g[i] = gain * LvlVol(i); gain *= fade; }
             else g[i] = 0.f;
         }
     }
@@ -2912,11 +3102,15 @@ public:
         if(!skip_kept) merge_skip_mem_ = nullptr;
         plan_ready_ = false;
     }
-    // Mix the layers as heard into dst (main loop).
-    void MixdownLoop(int16_t* dst)
+    // Mix the layers as heard into dst (main loop). controls-36: with
+    // fx, only the layers with no effect (the mix job adds the others).
+    __attribute__((noinline)) void MixdownLoop(int16_t* dst, bool fx = false)
     {
         float g[kKidLoopLevels];
         LayerTargets(g);
+        if(fx)
+            for(int i = 0; i < lvl_count_; i++)
+                if(BufFxOn(BufIdx(lvl_mem_[i]))) g[i] = 0.f;
         const size_t n = loop_.Length() * 2;
         for(size_t j = 0; j < n; j++)
         {
@@ -2924,6 +3118,119 @@ public:
             for(int i = 0; i < lvl_count_; i++)
                 if(g[i] > 0.f) v += g[i] * (float)lvl_mem_[i][j];
             dst[j] = (int16_t)daisysp::fclamp(v, -32768.f, 32767.f);
+        }
+    }
+    // ---- controls-36: a kept loop sounds as heard, effects and all ----
+    // Before a loop is kept, each layer with an effect is rendered into
+    // the mixdown, a chunk per main-loop pass: its effects and its echo
+    // (the echo is the same for the layers summed or one by one), after
+    // 3 s round the loop to wind them up, as they ring when it plays.
+    KID_SMALL bool StartMixJob()
+    {
+        mix_done_ = false;
+        if(!ldel_ok_ || store_active_ || !LoopSendable() || LoopLocked()) return false;
+        LayerTargets(mix_g_);
+        float mx = 0.f;
+        bool any = false;
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            const int b = BufIdx(lvl_mem_[i]);
+            if(mix_g_[i] <= 0.f || !BufFxOn(b)) continue;
+            any = true;
+            if(lfx_[b].amt[0] > mx) mx = lfx_[b].amt[0];
+        }
+        if(!any) return false;
+        if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
+        mix_fb_ = mx * .6f;
+        MixdownLoop(loop_mix_mem_, true);
+        mix_lvl_ = -1;
+        // controls-37: the job borrows the loop's reverb, so the ISR
+        // leaves it alone meanwhile (a brief dropout of the loop's
+        // reverb while it is kept; two blocks to be sure).
+        mix_block_ = isr_blocks_;
+        mix_job_ = true;
+        NextMixLayer();
+        return true;
+    }
+    KID_SMALL void NextMixLayer()
+    {
+        while(++mix_lvl_ < lvl_count_)
+        {
+            const int b = BufIdx(lvl_mem_[mix_lvl_]);
+            if(mix_g_[mix_lvl_] <= 0.f || !BufFxOn(b)) continue;
+            mix_filt_.Init(sr_);
+            mix_warb_.Init(sr_);
+            mix_del_.FullClear();
+            mix_rclear_ = true; // the reverb starts empty for each layer
+            LayerFxParams(mix_rt_, lfx_[b].amt, lfx_[b].amt, &mix_filt_, &mix_warb_);
+            const size_t len = loop_.Length();
+            mix_left_ = (size_t)(sr_ * 3.f);
+            mix_pos_ = (len - mix_left_ % len) % len;
+            mix_wind_ = true;
+            return;
+        }
+        if(lrev_ != nullptr) lrev_->Clear(); // the live reverb starts again
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        mix_job_ = false;
+        mix_done_ = true;
+    }
+    KID_SMALL void PollMixJob()
+    {
+        if(!mix_job_) return;
+        if((int32_t)(isr_blocks_ - mix_block_) < 2) return;
+        if(mix_rclear_)
+        {
+            if(lrev_ != nullptr) lrev_->Clear();
+            mix_rclear_ = false;
+        }
+        const size_t len = loop_.Length();
+        const int16_t* src = lvl_mem_[mix_lvl_];
+        int16_t* dst = loop_mix_mem_;
+        const float g = mix_g_[mix_lvl_];
+        const LayerFxRt& f = mix_rt_;
+        for(int n = 0; n < 4800; n++) // ~0.1 s of audio a pass
+        {
+            float l = (float)src[mix_pos_ * 2] * (1.f / 32768.f);
+            float r = (float)src[mix_pos_ * 2 + 1] * (1.f / 32768.f);
+            LayerFxSample(f, l, r);
+            l *= g;
+            r *= g;
+            float ol = l * f.dry, or_ = r * f.dry;
+            if(f.on & 8)
+            {
+                const InterpolatedDelayLine::AudioSample d = mix_del_.Read();
+                const float dl = s162f(d.l), dr = s162f(d.r);
+                const float din = (l + r) * .5f * f.echo + dr * mix_fb_;
+                const InterpolatedDelayLine::AudioSample w = {
+                    (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
+                    (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
+                mix_del_.Write(w);
+                ol += dl * .5f;
+                or_ += dr * .5f;
+            }
+            if(f.on & 16)
+            {
+                float wl = l * f.rev, wr = r * f.rev;
+                lrev_->Process(&wl, &wr);
+                ol += wl;
+                or_ += wr;
+            }
+            l = ol;
+            r = or_;
+            if(mix_wind_)
+            {
+                if(++mix_pos_ >= len) mix_pos_ = 0;
+                if(--mix_left_ == 0) mix_wind_ = false; // at the loop's top
+                continue;
+            }
+            int16_t* o = &dst[mix_pos_ * 2];
+            o[0] = (int16_t)daisysp::fclamp((float)o[0] + l * 32768.f, -32768.f, 32767.f);
+            o[1] = (int16_t)daisysp::fclamp((float)o[1] + r * 32768.f, -32768.f, 32767.f);
+            if(++mix_pos_ >= len)
+            {
+                NextMixLayer();
+                return;
+            }
         }
     }
     // The waveform of the loop as heard.
@@ -2963,19 +3270,35 @@ public:
         if(max_peak > 0.f)
             for(size_t s = 0; s < kKidWaveSlices; s++) loop_wave_peaks_[s] /= max_peak;
     }
+    // controls-34: a second yellow tap right after the first drops the
+    // layer the first one started (the double tap sends the loop out).
+    void CancelOverdub()
+    {
+        if(loop_state_ != KidLoopState::OVERDUBBING) return;
+        loop_state_ = KidLoopState::PLAYING; // the ISR stops writing first
+        if(lay_overdub_ == nullptr || lvl_count_ < 2 || lvl_mem_[lvl_count_ - 1] != lay_overdub_)
+            return;
+        isr_overdub_mem_ = nullptr;
+        lay_overdub_ = nullptr;
+        lvl_count_--;
+        lay_mask_ = (uint16_t)(lay_mask_ & ((1u << lvl_count_) - 1u));
+        lvl_on_ = 0;
+        for(int i = 0; i < lvl_count_; i++)
+            if(lay_mask_ & (1u << i)) lvl_on_++;
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+    }
+    // A loop that can go to a key: one is heard (playing, layering or
+    // paused).
+    inline bool LoopSendable() const
+    {
+        return !loop_.Empty() && !IsLoopSilent() && (IsLoopPlaying() || IsLoopPaused());
+    }
     void StopOverdub()
     {
         if(loop_state_ == KidLoopState::OVERDUBBING)
         {
             loop_state_ = KidLoopState::PLAYING;
-            // controls-31: the layer's hits go onto the beat once the ISR
-            // has stopped writing it (PollAutoTrim, two blocks on).
-            if(loop_beat_found_ && !lay_odd_speed_ && lay_onset_count_ > 0
-               && lay_overdub_ != nullptr)
-            {
-                lay_beat_block_ = isr_blocks_;
-                lay_beat_pending_ = true;
-            }
         }
     }
     void ToggleLoopPlay()
@@ -3036,6 +3359,17 @@ public:
         }
     }
     // The gain layer i plays at now (0 = off), for the layer keys.
+    // controls-35 (Dec 5, Steve): one layer's own volume, 0..2 (knob 6,
+    // pressed, with the layer picked by a long press under yellow).
+    float GetLayerVol(int i) const { return (i >= 0 && i < lvl_count_) ? LvlVol(i) : 1.f; }
+    void SetLayerVol(int i, float v)
+    {
+        if(i < 0 || i >= lvl_count_ || LoopLocked()) return;
+        LvlVol(i) = daisysp::fclamp(v, 0.f, 2.f);
+        loop_changed_ = true;
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+    }
     float GetLoopLayerGain(int i) const
     {
         if(i < 0 || i >= lvl_count_) return 0.f;
@@ -3098,23 +3432,273 @@ public:
         close_pending_ = false;
         loop_scrub_ = 0.f;
         loop_scrub_turns_ = 0.f;
-        // Clearing the loop resets the FX pre/post setting to post (the
-        // default) — both the loop's stored mode and the pending setting.
-        loop_fx_pre_ = false; fx_pre_next_ = false;
     }
+    // ---- long takes and the song (controls-38, Dec 5, Steve: "I like
+    // that") ----------------------------------------------------------------
+    // Both write a WAV to the card from the main loop, out of a 4 s ring
+    // the audio ISR fills (a take keeps its first 7 s in temp_ and spills
+    // only what comes after; the song writes all of itself, and its first
+    // 7 s also go to the pre-roll buffer for CHOMPI's preview). When the
+    // file is done it becomes kid_tk.wav and lands on CHOMPI, which plays
+    // it streamed. A take that ends by 7 s stays a plain RAM take.
+    inline void SetLongMem(int16_t* ring, int16_t* scratch)
+    {
+        lt_ring_ = ring;
+        lt_scratch_ = scratch;
+    }
+    inline bool TempLong() const { return temp_long_ && temp_.gen == temp_long_gen_; }
+    static bool MetaLong(const KidSlotMeta& m)
+    {
+        return m.source == KidSlotSource::MIC && m.file_frames > 0;
+    }
+    inline bool SlotLong(int slot) const
+    {
+        return slot >= 0 && slot < (int)kKidNumSlots && MetaLong(slot_meta_[slot]);
+    }
+    // Seconds of CHOMPI's sound (the whole long take, not the preview).
+    inline float TempTotalSeconds() const
+    {
+        return (TempLong() ? (float)temp_meta_.file_frames : (float)temp_.Length()) / sr_;
+    }
+    // The song (three yellow taps): the CHOMPI's whole output, no mic.
+    KID_SMALL bool StartSong()
+    {
+        if(lt_ring_ == nullptr || preroll_.mem == nullptr || lt_mode_ != 0
+           || recording_ || prerolling_ || hf_armed_)
+            return false;
+        LtReset();
+        preroll_.Clear();
+        lt_base_ = 0;
+        lt_max_ = kKidSongFrames;
+        rec_env_ = 0.f;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        lt_mode_ = 2;
+        return true;
+    }
+    inline void StopSong() { if(lt_mode_ == 2) lt_end_ = true; }
+    inline bool IsSongRecording() const { return lt_mode_ == 2 && !lt_end_; }
+    inline bool IsSongBusy() const { return lt_mode_ == 2; }
+    inline float SongSeconds() const { return lt_mode_ == 2 ? (float)lt_w_ / sr_ : 0.f; }
+    inline uint32_t SongLandedCount() const { return song_landed_; }
+    // Main loop: write what the ISR has put in the ring; when the take
+    // or the song has ended and all of it is on the card, land it.
+    KID_SMALL void PollLong()
+    {
+        const uint8_t mode = lt_mode_;
+        if(mode == 0 || (mode == 1 && !lt_spill_ && !lt_end_))
+            return;
+        UINT bw = 0;
+        if(!lt_open_)
+        {
+            f_unlink(kLtTmp);
+            if(f_open(&lt_file_, kLtTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+                return LtFail();
+            WriteWavHeader(&lt_file_, 0);
+            lt_open_ = true;
+            lt_out_ = 0;
+        }
+        // A take: its first 7 s from RAM, then the ring.
+        const size_t head = mode == 1 ? lt_base_ : 0;
+        const int16_t* src = nullptr;
+        size_t n = 0;
+        const bool from_ram = lt_out_ < head;
+        if(from_ram)
+        {
+            n = head - lt_out_;
+            if(n > 8192) n = 8192;
+            src = &temp_.mem[lt_out_ * 2];
+        }
+        else
+        {
+            const bool ending = lt_end_;
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            const uint32_t avail = lt_w_ - lt_r_;
+            if(avail >= 4096 || (ending && avail > 0))
+            {
+                n = avail < 8192 ? avail : 8192;
+                const size_t at = lt_r_ % kKidLongRingFrames;
+                if(at + n > kKidLongRingFrames) n = kKidLongRingFrames - at;
+                src = &lt_ring_[at * 2];
+            }
+            else if(!ending)
+                return;
+        }
+        if(n > 0)
+        {
+            if(f_write(&lt_file_, src, n * 4, &bw) != FR_OK || bw != n * 4)
+                return LtFail();
+            PeakScan(lt_pk_, src, n, lt_out_);
+            lt_out_ += n;
+            if(!from_ram)
+                lt_r_ = lt_r_ + n;
+            return;
+        }
+        // All of it is on the card: the header gets its length, and it
+        // becomes CHOMPI's sound.
+        f_lseek(&lt_file_, 0);
+        WriteWavHeader(&lt_file_, lt_out_);
+        const bool ok = f_close(&lt_file_) == FR_OK;
+        lt_open_ = false;
+        CloseSlotStreams(kKidTempTag);
+        f_unlink(kLtWav);
+        if(!ok || f_rename(kLtTmp, kLtWav) != FR_OK)
+            return LtFail();
+        LtLand(lt_out_);
+    }
+private:
+    static constexpr const char* kLtTmp = "kid_tk.tmp";
+    static constexpr const char* kLtWav = "kid_tk.wav";
+    void LtReset()
+    {
+        lt_w_ = 0;
+        lt_r_ = 0;
+        lt_out_ = 0;
+        lt_spill_ = false;
+        lt_end_ = false;
+        memset(lt_pk_, 0, sizeof(lt_pk_));
+    }
+    inline bool LtPush(int16_t l, int16_t r)
+    {
+        const uint32_t w = lt_w_;
+        if(w >= lt_max_ || w - lt_r_ >= kKidLongRingFrames)
+            return false;
+        const size_t i = (w % kKidLongRingFrames) * 2;
+        lt_ring_[i] = l;
+        lt_ring_[i + 1] = r;
+        lt_w_ = w + 1;
+        return true;
+    }
+    // Loudness per quarter second (0..255), for the end of the sound and
+    // the waveform on the keys.
+    static void PeakScan(uint8_t* pk, const int16_t* m, size_t n, size_t at)
+    {
+        size_t b = at / kKidLongPeakFrames, k = at % kKidLongPeakFrames;
+        for(size_t i = 0; i < n && b < kKidLongPeaks; i++)
+        {
+            const int a = abs((int)m[i * 2]), c = abs((int)m[i * 2 + 1]);
+            const uint8_t u = (uint8_t)((a > c ? a : c) >> 7);
+            if(u > pk[b]) pk[b] = u;
+            if(++k == kKidLongPeakFrames) { k = 0; b++; }
+        }
+    }
+    // The card let it down: a take keeps its first 7 s (in RAM); a song
+    // is lost. Logged, and CHOMPI flashes red like a failed save.
+    KID_SMALL void LtFail()
+    {
+        const uint8_t mode = lt_mode_;
+        recording_ = false;
+        lt_end_ = true;
+        if(lt_open_) f_close(&lt_file_);
+        lt_open_ = false;
+        f_unlink(kLtTmp);
+        QueueLog(mode == 2 ? "song: card write failed\r\n" : "long take: card write failed\r\n");
+        lt_mode_ = 0;
+        lt_spill_ = false;
+        lt_end_ = false;
+        if(mode == 1)
+        {
+            temp_long_ = false;
+            temp_waiting_ = temp_.Length() > 0;
+            if(temp_waiting_) { RunAutoTrim(); RunPitchDetect(); }
+        }
+    }
+    // The long sound lands on CHOMPI: its first 7 s are the RAM preview
+    // (auto-trim and pitch run there), its end and waveform come from
+    // the levels written to the card.
+    KID_SMALL void LtLand(size_t total)
+    {
+        const uint8_t mode = lt_mode_;
+        if(mode == 2)
+        {
+            // The preview: swap in the song's first 7 s (the old sound's
+            // voices stop: Clear() bumps the generation).
+            temp_.Clear();
+            int16_t* m = temp_.mem;
+            temp_.mem = preroll_.mem;
+            temp_.length_frames = preroll_.length_frames;
+            preroll_.mem = m;
+            preroll_.Clear();
+        }
+        temp_meta_ = KidSlotMeta();
+        temp_vol_set_ = false;
+        temp_origin_ = -1;
+        RunAutoTrim();
+        if(mode == 1) RunPitchDetect(); // a song has many notes: no pitch
+        const size_t len = temp_.Length();
+        temp_long_ = false;
+        if(total > len && len > 0)
+        {
+            const float k = (float)len / (float)total;
+            temp_meta_.sound_start *= k;
+            temp_meta_.start_trim = temp_meta_.sound_start;
+            const size_t nb = (total + kKidLongPeakFrames - 1) / kKidLongPeakFrames;
+            float end = LongShape(lt_pk_, nb < kKidLongPeaks ? nb : kKidLongPeaks, total,
+                                  temp_meta_.wave_peaks, &temp_long_peak_);
+            if(end < temp_meta_.sound_start + .01f) end = 1.f;
+            temp_meta_.sound_end = end;
+            temp_meta_.end_trim = 1.f - end;
+            temp_meta_.file_frames = total;
+            strcpy(temp_file_, kLtWav);
+            temp_long_gen_ = temp_.gen;
+            temp_long_ = true;
+        }
+        else
+        {
+            f_unlink(kLtWav);
+        }
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        temp_waiting_ = len > 0;
+        auto_trim_pending_ = false;
+        lt_spill_ = false;
+        lt_end_ = false;
+        lt_mode_ = 0;
+        if(mode == 2) song_landed_++;
+    }
+    // From quarter-second levels: the waveform (15 slices, as
+    // ComputeWaveform), the loudest level (0..1), and where the sound
+    // ends (the last quarter second above 5% of the loudest), 0..1.
+    KID_SMALL static float LongShape(const uint8_t* pk, size_t nb, size_t total, float* wave, float* loud)
+    {
+        uint8_t mx = 0;
+        size_t last = 0;
+        for(size_t b = 0; b < nb; b++)
+            if(pk[b] > mx) mx = pk[b];
+        for(size_t b = 0; b < nb; b++)
+            if(pk[b] > mx / 20) last = b;
+        for(size_t s = 0; s < kKidWaveSlices; s++)
+        {
+            const size_t b0 = s * nb / kKidWaveSlices;
+            size_t b1 = (s + 1) * nb / kKidWaveSlices;
+            if(b1 <= b0) b1 = b0 + 1;
+            uint8_t p = 0;
+            for(size_t b = b0; b < b1 && b < nb; b++)
+                if(pk[b] > p) p = pk[b];
+            wave[s] = mx > 0 ? (float)p / (float)mx : 0.f;
+        }
+        *loud = (float)mx / 255.f;
+        const float end = (float)((last + 1) * kKidLongPeakFrames) / (float)total;
+        return end > 1.f ? 1.f : end;
+    }
+public:
     // ---- streaming (loop-sourced slots) ---------------------------------------
     // Claim a channel for a loop-sourced slot (main loop only: opens the
     // file). Returns the channel index, or -1 if none is free / open fails.
     int ClaimStreamChannel(int slot)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return -1;
+        char name[16];
+        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        return ClaimStreamFile(name, slot);
+    }
+    // controls-38: any file, tagged (a slot, or kKidTempTag for CHOMPI's
+    // long sound) so a rename can close what reads it.
+    int ClaimStreamFile(const char* name, int tag)
+    {
         for(size_t c = 0; c < kKidMaxStreams; c++)
         {
             if(streams_[c].state != KidStreamChannel::State::FREE)
                 continue;
             KidStreamChannel& ch = streams_[c];
-            char name[16];
-            snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
             if(f_open(&ch.file, name, FA_READ) != FR_OK)
                 return -1;
             uint32_t data_bytes = 0;
@@ -3125,11 +3709,26 @@ public:
             }
             ch.data_start = f_tell(&ch.file);
             ch.total_frames = data_bytes / 4;
-            ch.slot = slot;
+            ch.slot = tag;
             ch.chunk[0] = ch.chunk[1] = -1;
             ch.state = KidStreamChannel::State::ACTIVE;
             return (int)c;
         }
+        return -1;
+    }
+    // controls-38: the stream a key press needs, if any: CHOMPI's long
+    // sound, a long recorded key, or a kept loop (main loop only).
+    KID_SMALL int ClaimNoteStream(int midi)
+    {
+        const int slot = GetSlotForKey(midi);
+        const bool temp_key = !per_key_mode_
+            || (temp_origin_ >= 0 ? slot == temp_origin_ : slot == temp_pad_);
+        if(temp_waiting_ && !temp_.Empty() && temp_key)
+            return TempLong() ? ClaimStreamFile(temp_file_, kKidTempTag) : -1;
+        if(slot < 0 || slot >= (int)kKidNumSlots)
+            return -1;
+        if(slot_meta_[slot].source == KidSlotSource::LOOP || MetaLong(slot_meta_[slot]))
+            return ClaimStreamChannel(slot);
         return -1;
     }
     // Mark a channel for closing (ISR-safe: only sets a flag; PollStreams
@@ -3297,6 +3896,8 @@ public:
     void BeginSlotLoad()
     {
         LoadSlotMeta(); // slots default to EMPTY if there is no meta file
+        f_unlink(kLtWav); // controls-38: an unkept long take is gone at power off
+        f_unlink(kLtTmp);
         load_slot_ = 0;
         load_open_ = false;
         load_frames_read_ = 0;
@@ -3382,7 +3983,10 @@ public:
             // Mic slot (or a v1 card with no meta file): load into RAM.
             if(meta.source == KidSlotSource::EMPTY)
                 meta.source = KidSlotSource::MIC; // backward compat: v1 slots
-            meta.file_frames = 0;
+            // controls-38: a take longer than RAM holds streams from the
+            // card; RAM keeps its first 7 s (its waveform is in the meta).
+            meta.file_frames = load_data_bytes_ / 4 > slot.capacity_frames
+                                   ? load_data_bytes_ / 4 : 0;
             slot.Clear();
             load_frames_read_ = 0;
             load_open_ = true;
@@ -3398,7 +4002,8 @@ public:
         {
             f_close(&load_file_);
             load_open_ = false;
-            ComputeWaveform(&slot, meta.wave_peaks);
+            if(meta.file_frames == 0)
+                ComputeWaveform(&slot, meta.wave_peaks);
             load_slot_++;
             return false;
         }
@@ -3416,7 +4021,7 @@ public:
             load_open_ = false;
             if(slot.Empty())
                 meta = KidSlotMeta(); // file unreadable -> empty slot
-            else
+            else if(meta.file_frames == 0)
                 ComputeWaveform(&slot, meta.wave_peaks);
             load_slot_++;
         }
@@ -3446,6 +4051,7 @@ public:
     }
     inline void SetStoreResult(StoreResult r, int slot, uint32_t until)
     {
+        if(slot == loop_pad_) loop_pad_ = -1; // its key changed
         store_result_ = r;
         store_result_slot_ = slot;
         store_result_until_ = until;
@@ -3467,9 +4073,11 @@ public:
         {
             // CHOMPI, then hold a key: keeps the waiting sound there,
             // over whatever the key had.
-            if(temp_waiting_ && !temp_.Empty())
+            // controls-34: CHOMPI sends only its sound, yellow only the
+            // loop (both can be there at once).
+            if(!store_keep_loop_ && temp_waiting_ && !temp_.Empty())
                 store_kind_ = StoreKind::TEMP;
-            else if(!loop_.Empty() && !IsLoopSilent() && (IsLoopPlaying() || IsLoopPaused()))
+            else if(store_keep_loop_ && LoopSendable())
                 store_kind_ = StoreKind::LOOP; // what's heard: the levels that are on
             else
                 return false;
@@ -3518,13 +4126,14 @@ public:
             dst.length_frames = frames;
             meta = temp_meta_;
             meta.source = KidSlotSource::MIC;
-            meta.file_frames = 0;
             // Gentle auto-balance: the slot's starting volume, from the
             // recording's own peak (deadband + gain limits — see
             // BalanceGainForPeak), unless knob 6 already set the waiting
             // sound's volume. Knob 6 can change it any time.
             if(!temp_vol_set_)
-                meta.volume = BalanceGainForPeak(BufferPeak(&temp_, 0, frames));
+                meta.volume = BalanceGainForPeak(TempLong() ? temp_long_peak_
+                                                 : BufferPeak(&temp_, 0, frames));
+            meta.file_frames = TempLong() ? temp_meta_.file_frames : 0;
             // controls-24, CHOMPI is the workbench: the sound stays on
             // CHOMPI after it's saved, now as a copy of this key, so he
             // can go on tweaking it and save again.
@@ -3548,6 +4157,8 @@ public:
             store_src_offset_ = 0;
             store_total_frames_ = frames;
             lay_store_ = false;
+            if(TempLong())
+                return BeginLongStore(slot);
         }
         else // LOOP: streamed from SD. The stored file is the loop as heard
              // (its trim window); the slot keeps no RAM copy.
@@ -3556,7 +4167,6 @@ public:
             // written to the card are the ones heard.
             if(loop_state_ == KidLoopState::OVERDUBBING)
                 StopOverdub();
-            FlushLayerAutoBeat(false); // the file gets the layer as heard next
             dst.Clear();
             meta = KidSlotMeta();
             meta.source = KidSlotSource::LOOP;
@@ -3571,7 +4181,8 @@ public:
             // The loop as heard (every layer that's on) is mixed down once
             // and written from that copy, so layering or muting while it
             // writes can't change the file.
-            MixdownLoop(loop_mix_mem_);
+            if(!mix_done_) MixdownLoop(loop_mix_mem_);
+            mix_done_ = false;
             loop_store_view_.mem = loop_mix_mem_;
             loop_store_view_.capacity_frames = loop_.capacity_frames;
             loop_store_view_.length_frames = loop_.Length();
@@ -3595,7 +4206,7 @@ public:
             KidLayerFileHeader& h = lay_hdr_;
             memset(&h, 0, sizeof(h));
             memcpy(h.magic, "KLAY", 4);
-            h.version = 1;
+            h.version = 2;
             h.count = (uint32_t)lvl_count_;
             h.mask = lay_mask_;
             h.length_frames = (uint32_t)loop_.Length();
@@ -3605,9 +4216,17 @@ public:
             h.beat_frames = (uint32_t)loop_bf_;
             h.tempo_bpm = loop_tempo_bpm_;
             h.loop_vol = loop_vol_target_;
-            h.fx_pre = loop_fx_pre_ ? 1 : 0;
+            h.fx_pre = 0; // controls-32: effects are baked in, never live on a kept loop
             h.layer_fade = layer_fade_;
-            h.reserved[0] = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
+            h.flags = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
+            for(int i = 0; i < lvl_count_ && i < 9; i++)
+            {
+                h.layer_vol[i] = (uint8_t)(1.5f + 100.f * LvlVol(i));
+                const LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
+                h.fx_page[i] = x.page;
+                for(int p = 0; p < kFxPages; p++)
+                    h.fx_amt[i][p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
+            }
         }
 
         // Write the WAV in the background (tmp file, then rename, so a power
@@ -3636,11 +4255,13 @@ public:
         return true;
     }
     // CHOMPI, then hold a key 1 s: keep the waiting sound there.
-    void RequestKeep(int slot)
+    void RequestKeep(int slot, bool loop = false)
     {
         if(slot >= 0 && slot < (int)kKidNumSlots)
         {
+            store_keep_loop_ = loop;
             store_request_kind_ = StoreRequest::KEEP;
+            store_bake_checked_ = false;
             store_request_slot_ = slot;
         }
     }
@@ -3699,6 +4320,21 @@ public:
         char name[16];
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
         CloseSlotStreams(slot);
+        // controls-38: CHOMPI's long sound may be this key's file (a copy
+        // of it) or the old backup: it follows the file, or, with the old
+        // backup about to go, CHOMPI lets go of it.
+        if(TempLong())
+        {
+            CloseSlotStreams(kKidTempTag);
+            if(strcmp(temp_file_, kUndoFile) == 0)
+            {
+                temp_waiting_ = false;
+                temp_.Clear();
+                temp_origin_ = -1;
+            }
+            else if(strcmp(temp_file_, name) == 0)
+                strcpy(temp_file_, kUndoFile);
+        }
         f_unlink(kUndoFile);
         undo_file_ = f_rename(name, kUndoFile) == FR_OK;
         // A kept loop's layers go with it (controls-26).
@@ -3718,8 +4354,8 @@ public:
         undo_meta_ = slot_meta_[slot];
         // A loop sound has no RAM copy: without its file there's nothing
         // to bring back. A mic sound comes back from RAM.
-        const bool ok = undo_meta_.source == KidSlotSource::LOOP ? undo_file_
-                                                                 : undo_.Length() > 0;
+        const bool ok = (undo_meta_.source == KidSlotSource::LOOP || MetaLong(undo_meta_))
+                            ? undo_file_ : undo_.Length() > 0;
         undo_slot_ = ok ? slot : -1;
     }
     bool DoUndo(int slot)
@@ -3762,6 +4398,15 @@ public:
         // The files swap too.
         char name[16];
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        // controls-38: CHOMPI's long sound follows its file.
+        if(TempLong())
+        {
+            CloseSlotStreams(kKidTempTag);
+            if(strcmp(temp_file_, name) == 0)
+                strcpy(temp_file_, kUndoFile);
+            else if(strcmp(temp_file_, kUndoFile) == 0)
+                strcpy(temp_file_, name);
+        }
         f_unlink(kUndoSwap);
         const bool had = f_rename(name, kUndoSwap) == FR_OK;
         if(undo_file_)
@@ -3825,6 +4470,14 @@ public:
             KidStreamChannel& ch = streams_[c];
             if(ch.state == KidStreamChannel::State::CLOSING && ch.slot == slot)
             {
+                // controls-38: a voice still on it lets go now, so it never
+                // reads the channel once another file reuses it.
+                for(size_t v = 0; v < kKidMaxPoly; v++)
+                    if(voices_[v].stream_ch == (int)c)
+                    {
+                        voices_[v].stream_ch = -1;
+                        voices_[v].active = false;
+                    }
                 f_close(&ch.file);
                 ch.state = KidStreamChannel::State::FREE;
                 ch.slot = -1;
@@ -3837,8 +4490,29 @@ public:
     // Draw() / the audio ISR.
     bool PollBeginStore()
     {
+        PollBake();
+        PollMixJob();
         if(store_request_slot_ < 0)
             return true;
+        // controls-32: a keep first bakes the effect into a sound kept.
+        // controls-36: a loop's layers keep theirs (played live), and the
+        // mixdown the key plays is rendered with them.
+        if(store_request_kind_ == StoreRequest::KEEP && !store_bake_checked_)
+        {
+            store_bake_checked_ = true;
+            if(!store_keep_loop_ && RequestBake(BakeKind::TEMP))
+                return false;
+            if(store_keep_loop_ && StartMixJob())
+                return false;
+        }
+        if(IsBaking() || mix_job_)
+            return false;
+        // controls-38: a long take still going onto the card lands first;
+        // a long sound kept from its file waits for the card to be free.
+        if(lt_mode_ == 1 || (store_request_kind_ == StoreRequest::KEEP && !store_keep_loop_
+                             && TempLong() && (store_active_ || IsLoadingSlots())))
+            return false;
+        store_bake_checked_ = false;
         const int slot = store_request_slot_;
         const StoreRequest req = store_request_kind_;
         store_request_slot_ = -1;
@@ -3849,10 +4523,13 @@ public:
     bool PollStore()
     {
         PollLoopReopen(); // controls-26: a loop key read back runs here too
+        PollLong();       // controls-38: a long take or the song, to the card
         if(!store_active_)
             return true;
         if(lay_phase_)
             return PollLayerStore();
+        if(store_from_file_)
+            return PollLongStore();
 
         const size_t left = store_total_frames_ - store_frames_written_;
         size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
@@ -3910,6 +4587,217 @@ public:
         }
         return false;
     }
+    // ---- keeping a long sound (controls-38) ---------------------------------
+    // The take's own file just changes its name; a copy of another key's
+    // long sound, or one with its effect, is written from the card a chunk
+    // per main-loop pass (the effect rendered as a bake would, with its
+    // echo's tail). RAM keeps the first 7 s for the key, as for any sound.
+    KID_SMALL bool BeginLongStore(int slot)
+    {
+        char tmp[16];
+        snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(slot + 1));
+        snprintf(store_final_name_, sizeof(store_final_name_), "kid_%02d.wav",
+                 (int)(uint8_t)(slot + 1));
+        store_t0_ = daisy::System::GetNow();
+        const bool fx = FxIsOn() && !fx_on_loop_;
+        CloseSlotStreams(kKidTempTag);
+        store_active_ = true;
+        if(!fx && strcmp(temp_file_, kLtWav) == 0)
+        {
+            f_unlink(store_final_name_);
+            if(f_rename(kLtWav, store_final_name_) != FR_OK)
+                return LongStoreFail(false);
+            strcpy(temp_file_, store_final_name_);
+            char lay[16];
+            LayName(lay, slot);
+            f_unlink(lay);
+            FinishStore();
+            return true;
+        }
+        uint32_t bytes = 0;
+        if(f_open(&load_file_, temp_file_, FA_READ) != FR_OK)
+            return LongStoreFail(false);
+        if(!ParseWavHeader(&load_file_, &bytes)
+           || f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+        {
+            f_close(&load_file_);
+            return LongStoreFail(false);
+        }
+        const size_t total = bytes / 4;
+        size_t a = 0, b = total;
+        if(fx)
+        {
+            // The effect bakes the trimmed window (and its tail), as a
+            // RAM sound's does; the trims then open fully.
+            a = (size_t)(temp_meta_.start_trim * (float)total);
+            b = total - (size_t)(temp_meta_.end_trim * (float)total);
+            if(b <= a || b > total) { a = 0; b = total; }
+            f_lseek(&load_file_, f_tell(&load_file_) + a * 4);
+            slots_[slot].Clear(); // the preview becomes the baked start
+            fx_hold_ = true;
+            bake_kind_ = BakeKind::FILE;
+            memset(job_pk_, 0, sizeof(job_pk_));
+        }
+        WriteWavHeader(&store_file_, 0);
+        store_total_frames_ = b - a;
+        store_frames_written_ = 0;
+        store_out_ = 0;
+        store_from_file_ = true;
+        store_fx_ = fx;
+        store_fx_phase_ = fx ? 0 : 1;
+        store_fx_block_ = isr_blocks_;
+        SetStoreResult(StoreResult::NONE, slot, 0);
+        return true;
+    }
+    KID_SMALL bool PollLongStore()
+    {
+        if(store_fx_phase_ == 0)
+        {
+            if((int32_t)(isr_blocks_ - store_fx_block_) < 2)
+                return false; // the ISR lets go of the effect first
+            ClearFxTails();
+            for(int p = 0; p < kFxPages; p++) fx_cur_[p] = fx_amount_[p];
+            store_fx_phase_ = 1;
+        }
+        int16_t* m = lt_scratch_;
+        size_t n = 0;
+        UINT bx = 0;
+        if(store_fx_phase_ == 1)
+        {
+            const size_t left = store_total_frames_ - store_frames_written_;
+            n = left < 4096 ? left : 4096;
+            if(n > 0 && (f_read(&load_file_, m, n * 4, &bx) != FR_OK || bx != n * 4))
+                return LongStoreFail(true);
+            store_frames_written_ += n;
+            if(n == 0)
+            {
+                if(!store_fx_)
+                    return LongStoreDone();
+                store_fx_phase_ = 2;
+                store_quiet_ = 0;
+                store_tail_end_ = store_out_ + (size_t)(sr_ * 3.f);
+            }
+        }
+        if(store_fx_phase_ == 2)
+        {
+            const size_t left = store_tail_end_ - store_out_;
+            n = left < 4096 ? left : 4096;
+            memset(m, 0, n * 4);
+        }
+        if(store_fx_)
+        {
+            const float g = temp_meta_.volume > .01f ? temp_meta_.volume : .01f;
+            float bl[64], br[64];
+            for(size_t o = 0; o < n; o += 64)
+            {
+                const size_t k = n - o < 64 ? n - o : 64;
+                for(size_t i = 0; i < k; i++)
+                {
+                    bl[i] = (float)m[(o + i) * 2] * (g / 32768.f);
+                    br[i] = (float)m[(o + i) * 2 + 1] * (g / 32768.f);
+                }
+                ApplyFx(bl, br, k);
+                float pk = 0.f;
+                for(size_t i = 0; i < k; i++)
+                {
+                    m[(o + i) * 2] = f2s16(daisysp::fclamp(bl[i] / g, -1.f, 1.f));
+                    m[(o + i) * 2 + 1] = f2s16(daisysp::fclamp(br[i] / g, -1.f, 1.f));
+                    pk = fmaxf(pk, fmaxf(fabsf(bl[i]), fabsf(br[i])));
+                }
+                if(store_fx_phase_ == 2)
+                    store_quiet_ = pk < .0005f ? store_quiet_ + k : 0;
+            }
+            // The key's RAM preview: the baked start.
+            KidBuffer& dst = slots_[store_slot_];
+            if(store_out_ < dst.capacity_frames)
+            {
+                const size_t c = dst.capacity_frames - store_out_ < n
+                                     ? dst.capacity_frames - store_out_ : n;
+                memcpy(&dst.mem[store_out_ * 2], m, c * 4);
+            }
+            PeakScan(job_pk_, m, n, store_out_);
+        }
+        if(n > 0)
+        {
+            if(f_write(&store_file_, m, n * 4, &bx) != FR_OK || bx != n * 4)
+                return LongStoreFail(true);
+            store_out_ += n;
+        }
+        if(store_fx_phase_ == 2
+           && (n == 0 || store_out_ >= store_tail_end_ || store_quiet_ >= (size_t)(sr_ * .1f)))
+            return LongStoreDone();
+        return false;
+    }
+    KID_SMALL bool LongStoreDone()
+    {
+        const size_t total = store_out_ - (store_fx_ ? store_quiet_ : 0);
+        f_close(&load_file_);
+        f_lseek(&store_file_, 0);
+        WriteWavHeader(&store_file_, total);
+        char tmp[16];
+        snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+        if(f_close(&store_file_) != FR_OK)
+            return LongStoreFail(false);
+        f_unlink(store_final_name_);
+        if(f_rename(tmp, store_final_name_) != FR_OK)
+            return LongStoreFail(false);
+        KidSlotMeta& meta = slot_meta_[store_slot_];
+        KidBuffer& dst = slots_[store_slot_];
+        if(store_fx_)
+        {
+            dst.length_frames = total < dst.capacity_frames ? total : dst.capacity_frames;
+            meta.file_frames = total > dst.capacity_frames ? total : 0;
+            meta.start_trim = meta.end_trim = 0.f;
+            meta.sound_start = 0.f;
+            const size_t nb = (total + kKidLongPeakFrames - 1) / kKidLongPeakFrames;
+            float loud = 0.f;
+            meta.sound_end = LongShape(job_pk_, nb < kKidLongPeaks ? nb : kKidLongPeaks,
+                                       total, meta.wave_peaks, &loud);
+            EndFileBake();
+            CopySlotToTemp(store_slot_); // CHOMPI keeps the key's copy, baked
+        }
+        else if(TempLong())
+        {
+            strcpy(temp_file_, store_final_name_);
+        }
+        store_from_file_ = false;
+        char lay[16];
+        LayName(lay, store_slot_);
+        f_unlink(lay);
+        FinishStore();
+        return true;
+    }
+    // The card failed: the key keeps the first 7 s in RAM (it won't
+    // survive a power cycle), and shows red like any failed save.
+    KID_SMALL bool LongStoreFail(bool open)
+    {
+        if(open)
+        {
+            f_close(&load_file_);
+            f_close(&store_file_);
+            char tmp[16];
+            snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+            f_unlink(tmp);
+        }
+        slot_meta_[store_slot_].file_frames = 0;
+        if(store_fx_ && bake_kind_ == BakeKind::FILE)
+            EndFileBake();
+        store_from_file_ = false;
+        store_active_ = false;
+        store_kind_ = StoreKind::NONE;
+        QueueLog("long sound: card write failed\r\n");
+        SetStoreResult(StoreResult::FAIL, store_slot_, daisy::System::GetNow() + kStoreFailMs);
+        return true;
+    }
+    KID_SMALL void EndFileBake()
+    {
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
+        ClearFxTails();
+        bake_kind_ = BakeKind::NONE;
+        bake_count_++;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        fx_hold_ = false;
+    }
     static void LayName(char* out, int slot)
     {
         snprintf(out, 16, "kid_%02d.lay", (int)(uint8_t)(slot + 1));
@@ -3919,6 +4807,7 @@ public:
     // concerned: show it.
     void FinishStore()
     {
+        const bool was_loop = store_kind_ == StoreKind::LOOP;
         store_active_ = false;
         store_kind_ = StoreKind::NONE;
         lay_phase_ = false;
@@ -3941,6 +4830,11 @@ public:
         const bool saved = SaveSlotMetaOrRetry();
         SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, store_slot_,
                        daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
+        if(was_loop && saved)
+        {
+            loop_pad_ = store_slot_; // the loop, as it is, is on this key
+            loop_changed_ = false;
+        }
     }
     // controls-26: open kid_NN.lyt and write the header. False if the
     // card won't take it (the key still plays the mix; it just reopens
@@ -4016,7 +4910,9 @@ public:
     // back from one: no new loop or layer until it's done.
     inline bool LoopLocked() const
     {
-        return (store_active_ && lay_store_) || reopen_active_ || reopen_request_slot_ >= 0;
+        return (store_active_ && lay_store_) || reopen_active_ || reopen_request_slot_ >= 0
+            || bake_kind_ == BakeKind::LOOP // controls-32: its levels are being baked
+            || mix_job_; // controls-36: its effects are being rendered
     }
     inline bool IsLoopReopening() const { return reopen_active_ || reopen_request_slot_ >= 0; }
     inline int GetReopenSlot() const { return reopen_active_ ? reopen_slot_ : reopen_request_slot_; }
@@ -4032,10 +4928,74 @@ public:
            || IsLoopReopening())
             return false;
         reopen_request_slot_ = slot;
+        reopen_switch_ = false;
         return true;
+    }
+    inline bool ReopenWasPadSwitch() const { return reopen_switch_; }
+    // ---- controls-35: per-key, a green pad is the loop that plays ----
+    // (Dec 5, Steve: "ok".) A tap on a green pad swaps its loop in at
+    // the next bar of the loop playing now (at once if none plays); a tap
+    // on the pad whose loop is in the looper stops it (or starts it
+    // again); a tap on the pad waiting to swap in calls the swap off.
+    // A loop that isn't on a key as it is (new, or a layer or an effect
+    // since) is never swapped out: false, and the pad plays its mix over
+    // it, as before. False too while the looper records or is busy.
+    inline int GetLoopPad() const { return loop_pad_; }
+    inline int GetLoopSwitchSlot() const { return switch_slot_; }
+    bool LoopPadTap(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots
+           || slot_meta_[slot].source != KidSlotSource::LOOP
+           || loop_state_ == KidLoopState::ARMED || IsLoopRecording()
+           || LoopLocked() || store_active_ || store_request_slot_ >= 0 || IsLoadingSlots())
+            return false;
+        if(slot == switch_slot_)
+        {
+            switch_slot_ = -1;
+            return true;
+        }
+        if(slot == loop_pad_ && !loop_.Empty())
+        {
+            switch_slot_ = -1;
+            ToggleLoopPlay();
+            return true;
+        }
+        if(!loop_.Empty() && !IsLoopSilent() && (loop_pad_ < 0 || loop_changed_))
+            return false;
+        switch_slot_ = slot;
+        switch_bar_ = LoopBar();
+        switch_pos_ = loop_pos_;
+        return true;
+    }
+    // Which bar (4 beats, or the whole loop if shorter) the playhead is in.
+    int32_t LoopBar() const
+    {
+        const size_t win = loop_end_frame_ > loop_start_frame_ ? loop_end_frame_ - loop_start_frame_ : 0;
+        size_t bar = loop_bf_ * 4;
+        if(bar == 0 || bar > win) bar = win;
+        if(bar == 0) return 0;
+        const size_t pos = (size_t)loop_pos_;
+        return pos < loop_start_frame_ ? -1 : (int32_t)((pos - loop_start_frame_) / bar);
+    }
+    void PollLoopSwitch()
+    {
+        if(switch_slot_ < 0) return;
+        const bool heard = loop_state_ == KidLoopState::PLAYING && !loop_pause_pending_
+                           && !IsLoopSilent();
+        // A new bar, or the loop came round (one bar or shorter).
+        const double pos = loop_pos_;
+        const bool wrapped = pos < switch_pos_;
+        switch_pos_ = pos;
+        if(heard && !wrapped && LoopBar() == switch_bar_) return;
+        if(RequestLoopReopen(switch_slot_))
+        {
+            switch_slot_ = -1;
+            reopen_switch_ = true;
+        }
     }
     void PollLoopReopen()
     {
+        PollLoopSwitch();
         if(reopen_request_slot_ >= 0 && !reopen_active_)
             BeginLoopReopen();
         else if(reopen_active_)
@@ -4060,13 +5020,17 @@ public:
         LayName(name, slot);
         if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
         {
-            UINT br = 0;
-            if(f_read(&reopen_file_, &h, sizeof(h), &br) == FR_OK && br == sizeof(h)
-               && memcmp(h.magic, "KLAY", 4) == 0 && h.version == 1
+            UINT br = 0, br2 = 0;
+            if(f_read(&reopen_file_, &h, kKidLayerHdrV1, &br) == FR_OK && br == kKidLayerHdrV1
+               && memcmp(h.magic, "KLAY", 4) == 0 && (h.version == 1 || h.version == 2)
+               && (h.version == 1
+                   || (f_read(&reopen_file_, (uint8_t*)&h + kKidLayerHdrV1, sizeof(h) - kKidLayerHdrV1, &br2) == FR_OK
+                       && br2 == sizeof(h) - kKidLayerHdrV1))
                && h.count >= 1 && h.count <= (uint32_t)kKidLoopLevels
                && h.length_frames > 0 && h.length_frames <= kKidLoopFrames
                && h.end_frame <= h.length_frames && h.start_frame < h.end_frame
-               && f_size(&reopen_file_) >= sizeof(h) + (FSIZE_t)h.count * h.length_frames * 4)
+               && f_size(&reopen_file_) >= (h.version == 2 ? sizeof(h) : kKidLayerHdrV1)
+                                               + (FSIZE_t)h.count * h.length_frames * 4)
                 ok = true;
             else
                 f_close(&reopen_file_);
@@ -4156,11 +5120,9 @@ public:
         loop_start_beat_ = 0;
         loop_end_beat_ = loop_bf_ > 0 ? (int)(h.length_frames / loop_bf_) : 1;
         if(loop_end_beat_ < 1) loop_end_beat_ = 1;
-        loop_fx_pre_ = h.fx_pre != 0;
-        // controls-31: layers on a reopened loop go onto its beat only if
-        // auto loop found that beat (older files: no).
-        loop_beat_found_ = (h.reserved[0] & 1u) != 0 && loop_bf_ > 0;
-        lay_beat_pending_ = false;
+        // (reserved[0] bit 0, controls-31: auto loop found a beat. Layers
+        // no longer go onto it, controls-32, so it isn't read back.)
+        loop_beat_found_ = false;
         // controls-29: the loop's own fade (files kept before it: 0.9).
         layer_fade_ = (h.layer_fade >= kLayerFadeMin && h.layer_fade <= 1.f)
                           ? h.layer_fade : kLayerFadeDefault;
@@ -4174,11 +5136,23 @@ public:
         close_pending_ = false;
         loop_trim_pending_ = false;
         lvl_count_ = (int)h.count;
+        for(int i = 0; i < lvl_count_ && i < 9; i++)
+        {
+            LvlVol(i) = h.layer_vol[i] ? (float)(h.layer_vol[i] - 1) * .01f : 1.f;
+            LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
+            x.page = (uint8_t)(h.fx_page[i] % kFxPages); // a version 1 file: zeros, none
+            for(int p = 0; p < kFxPages; p++)
+                x.amt[p] = x.cur[p] = h.fx_amt[i][p] ? (float)(h.fx_amt[i][p] - 1) * (1.f / 254.f)
+                                                     : FxNeutral(p);
+        }
+        fx_gen_++;
         uint16_t mask = (uint16_t)(h.mask & ((1u << lvl_count_) - 1u));
         lay_overdub_ = nullptr;
         loop_.mem = lvl_mem_[0];
         loop_.length_frames = h.length_frames;
         lay_mask_ = mask;
+        loop_pad_ = reopen_slot_; // controls-35: its key's loop, as kept
+        loop_changed_ = false;
         int on = 0;
         for(int i = 0; i < lvl_count_; i++) if(mask & (1u << i)) on++;
         lvl_on_ = on;
@@ -4249,7 +5223,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-31";
+    static constexpr const char* kKidFwTag = "controls-38";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -4791,24 +5765,21 @@ public:
 
     // ---- the audio callback ---------------------------------------------------
     // Signal flow (per block):
-    //   voices -> mix (dry) ; loop playback -> loopmix (dry, overdub writes
-    //   old*0.9 + tap*0.8 at the same position) ; loop first-record writes
-    //   the tap ; master = mix + loopmix * loop_vol ; FX on the master in
-    //   post mode, on the voices only in pre mode ; temp record takes the
-    //   post-FX master (resample), the mic, or the line-in ; final gain
-    //   (capped) + limiter -> headphone + line out.
-    // The record tap is the dry mix in post mode (the default) and the
-    // post-FX voice mix in pre mode. In pre mode the loop plays back
-    // bypassing the master FX (its effect is already baked in); in post
-    // mode it plays through the master FX. The FX is stateful and is
-    // applied exactly once per block, so the tap and the playback routing
-    // agree within a block: the first record takes the pending setting,
-    // the overdub takes the loop's stored mode.
+    //   voices -> mix ; the voices playing what's on CHOMPI (the waiting
+    //   sound, or the theremin) go through the FX first, unless the loop is
+    //   picked (controls-32) ; loop playback -> loopmix (dry, through the FX
+    //   only while picked; overdub writes old*0.9 + tap*0.8 at the same
+    //   position) ; loop first-record and overdub write the voices as heard
+    //   (the tap) ; master = mix + loopmix * loop_vol ; temp record takes the
+    //   master (resample), the mic, or the line-in ; final gain (capped) +
+    //   limiter -> headphone + line out. The FX is stateful and is applied
+    //   exactly once per block.
     void Process(const float* const* in, float** out, size_t size)
     {
         // Working mix buffers (block size is 24; 64 is a safe margin).
         float mix_l[64], mix_r[64];
         float loop_l[64], loop_r[64];
+        float chm_l[64], chm_r[64]; // controls-32: the voices playing what's on CHOMPI
         last_block_ = size;
         if(size > 64) size = 64;
         isr_blocks_ = isr_blocks_ + 1;
@@ -4818,6 +5789,8 @@ public:
         {
             mix_l[i] = 0.f;
             mix_r[i] = 0.f;
+            chm_l[i] = 0.f;
+            chm_r[i] = 0.f;
             loop_l[i] = 0.f;
             loop_r[i] = 0.f;
         }
@@ -4851,8 +5824,11 @@ public:
                 // doesn't stop"): it was .06 to 3.06 s, so a ringing
                 // theremin took up to 20 s to die away; now it is gone in
                 // about 0.15 s (short) to 4 s (ringing).
-                atk_sec = .02f + .06f * synth_wobble_;
-                dec_sec = .02f + .55f * synth_ring_ * synth_ring_;
+                // controls-35 (Dec 5, Steve: "more ethereal and chill"):
+                // a slower swell (was .02 + .06 x wobble) and a softer
+                // release (was .02 + .55 x ring^2).
+                atk_sec = kThereAtk + kThereAtkWobble * synth_wobble_;
+                dec_sec = kThereRel + kThereRelRing * synth_ring_ * synth_ring_;
             }
             const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
             const float r = voice.fast_release ? kKidFastReleaseSec : dec_sec;
@@ -4911,10 +5887,25 @@ public:
                     voice.env_target = 0.f;
                 }
             }
+            // controls-38: its file was closed under it (renamed, or a new
+            // sound): it can't wait for audio that won't come.
+            if(voice.stream_ch >= 0
+               && streams_[voice.stream_ch].state != KidStreamChannel::State::ACTIVE)
+            {
+                voice.stream_ch = -1;
+                voice.active = false;
+                continue;
+            }
             // Per-slot volume, read live: a voice follows knob 6 while
             // it plays. Temp voices use the waiting sound's volume.
             const float slot_vol = (voice.slot >= 0) ? slot_meta_[voice.slot].volume
                                  : voice.is_temp ? temp_meta_.volume : 1.f;
+            // controls-32 (Dec 5, Steve: "effects should apply to what's in
+            // the chompi editor, not everything"): only CHOMPI's sound (or
+            // the theremin, when CHOMPI is empty) goes through the effect.
+            const bool on_chompi = !fx_on_loop_ && (voice.is_temp || voice.sine);
+            float* vl = on_chompi ? chm_l : mix_l;
+            float* vr = on_chompi ? chm_r : mix_r;
             for(size_t i = 0; i < size; i++)
             {
                 // A streamed (loop-slot) voice waits for its audio: until
@@ -4930,8 +5921,8 @@ public:
                 voice.env += coef * (voice.env_target - voice.env);
                 float s_l = 0.f, s_r = 0.f;
                 RenderVoiceSample(voice, &s_l, &s_r);
-                mix_l[i] += s_l * voice.env * slot_vol;
-                mix_r[i] += s_r * voice.env * slot_vol;
+                vl[i] += s_l * voice.env * slot_vol;
+                vr[i] += s_r * voice.env * slot_vol;
             }
             if(voice.env < .001f && voice.env_target == 0.f)
             {
@@ -4944,37 +5935,21 @@ public:
             }
         }
 
-        // --- FX routing for this block (pre/post looper, Steve Dec 1) ---
-        // rec_pre: the record tap is the post-FX voice mix (pre) or the
-        // dry voice mix (post). The first record takes the pending
-        // setting; the overdub takes the loop's stored mode (the FX is
-        // stateful — one ApplyFx call per block — so the tap and the
-        // playback routing must agree within a block).
-        // play_pre: a pre-mode loop bypasses the master FX at playback
-        // (its effect is baked in); a post-mode loop plays through it.
-        // fx_voices_only: the FX is applied to the voice mix only (the
-        // loop is added dry afterwards); otherwise it is applied to the
-        // master (voices + loop). Exactly one ApplyFx call per block
-        // either way.
-        const bool rec_pre = (loop_state_ == KidLoopState::RECORDING && fx_pre_next_)
-                          || (loop_state_ == KidLoopState::OVERDUBBING && loop_fx_pre_);
-        const bool play_pre = loop_fx_pre_
-                           && (IsLoopPlaying() || IsLoopPaused());
-        const bool fx_voices_only = rec_pre || play_pre;
-        float fx_l[64], fx_r[64];
-        if(fx_voices_only)
+        // --- the effect: on CHOMPI's voices, or on the picked loop ---
+        // (controls-32). Voices are heard (and recorded into the loop) as
+        // they sound: the dry ones plus CHOMPI's through the effect. While
+        // a bake runs (fx_hold_), the effect is the bake's: all dry.
+        if(!fx_on_loop_ && !fx_hold_)
+            ApplyFx(chm_l, chm_r, size);
+        for(size_t i = 0; i < size; i++)
         {
-            for(size_t i = 0; i < size; i++)
-            {
-                fx_l[i] = mix_l[i];
-                fx_r[i] = mix_r[i];
-            }
-            ApplyFx(fx_l, fx_r, size);
+            mix_l[i] += chm_l[i];
+            mix_r[i] += chm_r[i];
         }
-        // The record tap: post-FX voices in pre mode, dry voices in post.
-        const float* rec_l = rec_pre ? fx_l : mix_l;
-        const float* rec_r = rec_pre ? fx_r : mix_r;
+        const float* rec_l = mix_l;
+        const float* rec_r = mix_r;
 
+        PrepLayerFx(); // controls-36: each layer's own effects
         // --- looper playback (dry) + overdub write ---
         // The overdub write uses the record tap (not the loop playback),
         // so the loop never feeds back into itself. Read and write share
@@ -5005,9 +5980,6 @@ public:
             }
             const float spd = loop_speed_glide_ * loop_speed_eff_;
             const bool overdub = (loop_state_ == KidLoopState::OVERDUBBING);
-            // controls-31: a layer recorded off 1x (or reversed) keeps its
-            // timing: its hits don't map onto the grid as written.
-            if(overdub && (spd < .97f || spd > 1.03f)) lay_odd_speed_ = true;
             for(size_t i = 0; i < size; i++)
             {
                 float l = 0.f, r = 0.f;
@@ -5076,11 +6048,7 @@ public:
         }
         daisysp::fonepole(loop_vol_, loop_vol_target_, .001f);
 
-        // --- looper first record: the record tap ---
-        // Post (default): the dry mix (voices only) — the live FX knob
-        // stays live on the loop instead of being baked in twice. Pre:
-        // the post-FX voice mix — whatever FX is on at record time is
-        // baked into the loop audio.
+        // --- looper first record: the record tap (the voices as heard) ---
         if(loop_state_ == KidLoopState::RECORDING)
         {
             for(size_t i = 0; i < size; i++)
@@ -5110,29 +6078,14 @@ public:
             }
         }
 
-        // --- master: FX on the master in post, on the voices only in pre ---
-        if(fx_voices_only)
+        // --- master: the loop, with its echo (controls-36: the layers'
+        // other effects are already on them) ---
+        RunLoopReverb(loop_l, loop_r, size); // before the echo clears the sends
+        RunLoopEcho(loop_l, loop_r, size);
+        for(size_t i = 0; i < size; i++)
         {
-            // The voices already went through the FX above; the loop is
-            // added dry (it bypasses the master FX — its effect is baked
-            // in, in pre mode — or there is no loop playing). The resample
-            // tap below still captures the post-FX master: what he hears
-            // is what gets recorded.
-            for(size_t i = 0; i < size; i++)
-            {
-                mix_l[i] = fx_l[i] + loop_l[i];
-                mix_r[i] = fx_r[i] + loop_r[i];
-            }
-        }
-        else
-        {
-            // Post (default): voices + loop through the master FX.
-            for(size_t i = 0; i < size; i++)
-            {
-                mix_l[i] += loop_l[i];
-                mix_r[i] += loop_r[i];
-            }
-            ApplyFx(mix_l, mix_r, size);
+            mix_l[i] += loop_l[i];
+            mix_r[i] += loop_r[i];
         }
 
         // --- input (mic / line-in), DC-blocked ONCE per sample ---
@@ -5183,7 +6136,13 @@ public:
                     prerolling_ = false;
                     break;
                 }
-                if(recording_ && temp_.Length() >= temp_.capacity_frames)
+                if(recording_ && !lt_spill_ && temp_.Length() >= temp_.capacity_frames)
+                {
+                    // controls-38: a hands-free take goes on, onto the card.
+                    if(lt_mode_ == 1 && !lt_end_)
+                        lt_spill_ = true;
+                }
+                if(recording_ && !lt_spill_ && temp_.Length() >= temp_.capacity_frames)
                 {
                     recording_ = false;
                     temp_waiting_ = temp_.Length() > 0;
@@ -5212,11 +6171,24 @@ public:
                     l = f2s16(m);
                     r = f2s16(m);
                 }
-                const size_t w = rb.Length();
-                rb.mem[w * 2] = l;
-                rb.mem[w * 2 + 1] = r;
-                rb.length_frames = w + 1;
-                if(hf_armed_)
+                if(recording_ && lt_spill_)
+                {
+                    if(!LtPush(l, r))
+                    {
+                        // 60 s, or the card fell 4 s behind: the take ends.
+                        recording_ = false;
+                        lt_end_ = true;
+                        rec_env_target_ = 1.f;
+                        break;
+                    }
+                }
+                else
+                {
+                    const size_t w = rb.Length();
+                    rb.mem[w * 2] = l;
+                    rb.mem[w * 2 + 1] = r;
+                    rb.length_frames = w + 1;
+                }
                 {
                     const float a = fabsf((float)l) > fabsf((float)r)
                                         ? fabsf((float)l) : fabsf((float)r);
@@ -5225,6 +6197,39 @@ public:
             }
             if(hf_armed_ && prerolling_ && !recording_)
                 HandsFreeBlock(hf_peak * (1.f / 32768.f), size);
+            // controls-33: the level CHOMPI's red follows (a peak that
+            // falls back over ~150 ms), from the pre-roll on, so it's
+            // there the moment a hold turns into a recording.
+            {
+                const float pk = hf_peak * (1.f / 32768.f);
+                const float held = rec_level_ * expf(-(float)size / (.15f * sr_));
+                rec_level_ = pk > held ? pk : held;
+            }
+        }
+
+        // --- the song (controls-38): the whole output, to the card ---
+        if(lt_mode_ == 2 && !lt_end_)
+        {
+            for(size_t i = 0; i < size; i++)
+            {
+                rec_env_ += (1.f - rec_env_) * .02f; // ~1 ms de-click in
+                const int16_t l = f2s16(daisysp::fclamp(mix_l[i] * rec_env_, -1.f, 1.f));
+                const int16_t r = f2s16(daisysp::fclamp(mix_r[i] * rec_env_, -1.f, 1.f));
+                // The first 7 s also go to the pre-roll buffer: CHOMPI's
+                // preview when the song lands (CHOMPI may be playing now).
+                const size_t w = preroll_.Length();
+                if(w < preroll_.capacity_frames)
+                {
+                    preroll_.mem[w * 2] = l;
+                    preroll_.mem[w * 2 + 1] = r;
+                    preroll_.length_frames = w + 1;
+                }
+                if(!LtPush(l, r))
+                {
+                    lt_end_ = true;
+                    break;
+                }
+            }
         }
 
         // --- final gain (capped) + limiter -> headphone + line out ---
@@ -5361,6 +6366,7 @@ private:
         {
             hf_armed_ = false;
             prerolling_ = false;
+            rec_long_ok_ = false;
             return;
         }
         if(pb.Length() >= kHfSlideFrames)
@@ -5382,35 +6388,55 @@ private:
             // The glide and the wobble move slowly, so they're worked out
             // every 16 samples; the tone itself uses a fast sine (all 8
             // voices on the theremin must stay cheap in the audio ISR).
+            // controls-35 (Dec 5, Steve: "more ethereal and chill ... too
+            // boomy and wobbles too fast"): the wobble is slower (3 Hz,
+            // was 5.5) and shallower (.4 semitone at full, was .55), and
+            // waits .25 s before easing in over .8 s (was at once, .3 s).
             if((voice.vib_tick++ & 15u) == 0)
             {
                 const float w = synth_wobble_;
                 voice.glide = 1.f + (voice.glide - 1.f) * synth_glide_coef16_;
                 voice.vib_age += 16.f / sr_;
-                voice.vib_phase += TWOPI_F * 5.5f * 16.f / sr_;
+                voice.vib_phase += TWOPI_F * kThereVibHz * 16.f / sr_;
                 if(voice.vib_phase >= TWOPI_F) voice.vib_phase -= TWOPI_F;
-                const float fade = voice.vib_age < .3f ? voice.vib_age / .3f : 1.f;
-                const float semis = .55f * w * fade * FastSin(voice.vib_phase);
+                const float fade = daisysp::fclamp((voice.vib_age - kThereVibDelay) / kThereVibFade, 0.f, 1.f);
+                const float semis = kThereVibSemis * w * fade * FastSin(voice.vib_phase);
                 voice.vib = 1.f + semis * .0577623f; // 2^(x/12) ~ 1 + x ln2/12
             }
             const float hz = voice.sine_freq * fabsf(voice.speed) * voice.glide * voice.vib;
             voice.sine_phase_l += TWOPI_F * hz / sr_;
             if(voice.sine_phase_l >= TWOPI_F) voice.sine_phase_l -= TWOPI_F;
-            // Thin and sci-fi, not boomy (Dec 4, Steve): an octave up
-            // (see StartVoice), a faint third harmonic for an edge instead
-            // of the octave below's weight, and a gentle high-pass at
-            // about 250 Hz so low pitches on knob 1 don't get boomy.
-            float p3 = 3.f * voice.sine_phase_l;
-            while(p3 >= TWOPI_F) p3 -= TWOPI_F;
-            const float x = (FastSin(voice.sine_phase_l) + .07f * FastSin(p3)) * .3f;
-            voice.hp_y = .968f * (voice.hp_y + x - voice.hp_x);
-            voice.hp_x = x;
-            *l = voice.hp_y;
-            *r = voice.hp_y;
+            // A pure sine (the faint 3rd harmonic is gone), and the right
+            // side a few cents sharp, so the two drift slowly in and out:
+            // a wide, airy shimmer instead of one hard tone.
+            voice.sine_phase_r += TWOPI_F * hz * kThereDetune / sr_;
+            if(voice.sine_phase_r >= TWOPI_F) voice.sine_phase_r -= TWOPI_F;
+            const float xl = FastSin(voice.sine_phase_l) * .3f;
+            const float xr = FastSin(voice.sine_phase_r) * .3f;
+            // No boom: two high-pass poles at about 330 Hz (was one at
+            // about 250), so low notes and knob 1 bent down stay light.
+            const float c = kThereHp;
+            const float yl = c * (voice.hp_y + xl - voice.hp_x);
+            voice.hp2_y = c * (voice.hp2_y + yl - voice.hp_y);
+            voice.hp_y = yl;
+            voice.hp_x = xl;
+            const float yr = c * (voice.hp_yr + xr - voice.hp_xr);
+            voice.hp2_yr = c * (voice.hp2_yr + yr - voice.hp_yr);
+            voice.hp_yr = yr;
+            voice.hp_xr = xr;
+            *l = voice.hp2_y;
+            *r = voice.hp2_yr;
             return;
         }
 
         const bool streamed = voice.stream_ch >= 0;
+        if(streamed && voice.is_temp && voice.src_gen != temp_.gen)
+        {
+            voice.env_target = 0.f; // controls-38: CHOMPI has a new sound
+            voice.env = 0.f;
+            *l = *r = 0.f;
+            return;
+        }
         if(!streamed)
         {
             const KidBuffer* src = voice.src;
@@ -5625,11 +6651,20 @@ private:
         // Per-key: an empty pad is silent and dark (Dec 4, Steve:
         // "Silent", "Lit means full"); the theremin plays only in
         // chromatic mode.
-        // A fresh take waiting on CHOMPI plays on the empty pads; a copy
-        // of a pad (controls-24) plays only on that pad.
-        // controls-28: a fresh take plays only on the pad the page names.
-        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty() && temp_origin_ < 0
-                              && GetSlotForKey(midi_note) == temp_pad_))
+        // A fresh take waiting on CHOMPI plays only on the pad the page
+        // names (controls-28); a copy of a pad (controls-24) only on that pad.
+        const int pk_slot = GetSlotForKey(midi_note);
+        const bool temp_key = !per_key_mode_
+            || (temp_origin_ >= 0 ? pk_slot == temp_origin_ : pk_slot == temp_pad_);
+        // controls-32: CHOMPI's sound is silent while its effect is baked
+        // in (a moment, at a keep).
+        if(bake_kind_ == BakeKind::TEMP && temp_key)
+        {
+            if(stream_ch >= 0)
+                MarkStreamClosing(stream_ch);
+            return;
+        }
+        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty() && temp_origin_ < 0 && temp_key))
         {
             const int s = GetSlotForKey(midi_note);
             if(!SlotHasRecording(s))
@@ -5695,9 +6730,6 @@ private:
         // (presses within 60 ms) counts once.
         if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
             LogLoopOnset(loop_.Length());
-        // controls-31: and while layering, where in the loop it landed.
-        else if(loop_state_ == KidLoopState::OVERDUBBING)
-            LogLayerOnset((size_t)(loop_pos_ < 0.0 ? 0.0 : loop_pos_));
 
         KidVoice& voice = voices_[free_idx];
         // A stolen voice may hold a stream channel: release it.
@@ -5730,14 +6762,22 @@ private:
         // the one key you pick).
         // controls-24: the pad copied onto CHOMPI plays the copy, so its
         // edits are heard on it before they're saved.
-        if(temp_waiting_ && !temp_.Empty()
-           && !(per_key_mode_
-                && (temp_origin_ >= 0 ? GetSlotForKey(midi_note) != temp_origin_
-                                      : GetSlotForKey(midi_note) != temp_pad_)))
+        bool long_failed = false;
+        if(temp_waiting_ && !temp_.Empty() && temp_key)
         {
             use_temp = true;
             src = &temp_;
             meta = &temp_meta_;
+            if(TempLong())
+            {
+                // controls-38: a long take plays from the card.
+                src = nullptr;
+                if(stream_ch >= 0 && streams_[stream_ch].slot == kKidTempTag)
+                    voice.stream_ch = stream_ch;
+                else
+                    long_failed = true;
+                voice.src_gen = temp_.gen;
+            }
         }
         else
         {
@@ -5757,6 +6797,14 @@ private:
             {
                 src = &slots_[slot];
                 voice.oneshot = true; // mic recordings play once
+                if(MetaLong(slot_meta_[slot]))
+                {
+                    src = nullptr; // controls-38: a long take, from the card
+                    if(stream_ch >= 0 && streams_[stream_ch].slot == slot)
+                        voice.stream_ch = stream_ch;
+                    else
+                        long_failed = true;
+                }
             }
             else
             {
@@ -5794,9 +6842,12 @@ private:
         // pre-rendered default tone (above). A loop slot whose stream
         // failed to open stays silent (it has a recording; a tone
         // would lie that the slot is empty).
-        const bool stream_failed =
+        const bool stream_failed = long_failed ||
             (!use_temp && slot_meta_[voice.slot].source == KidSlotSource::LOOP
              && voice.stream_ch < 0);
+        // A channel claimed for a sound this press didn't end up playing.
+        if(stream_ch >= 0 && voice.stream_ch != stream_ch)
+            MarkStreamClosing(stream_ch);
         if(src != nullptr)
             voice.src_gen = src->gen;
         {
@@ -5842,7 +6893,7 @@ private:
                 voice.vib = 1.f;
                 voice.vib_tick = 0;
                 voice.sine_phase_l = voice.sine_phase_r = 0.f;
-                voice.hp_x = voice.hp_y = 0.f;
+                voice.hp_x = voice.hp_y = voice.hp2_y = voice.hp_xr = voice.hp_yr = voice.hp2_yr = 0.f;
                 synth_last_hz_ = hz;
             }
             else
@@ -5906,6 +6957,7 @@ private:
     }
 
     // ---- looper helpers --------------------------------------------------------
+    __attribute__((noinline))
     void ReadLoopSample(float spd, float* l, float* r)
     {
         const size_t len = loop_.Length();
@@ -5946,7 +6998,7 @@ private:
         const float frac = (float)(fpos - (double)ipos);
         // Controls-23: the sum of the layers, each at its own gain, which
         // glides to its target over 10 ms so a layer never clicks on or off.
-        float nl = 0.f, nr = 0.f;
+        float nl = 0.f, nr = 0.f, el = 0.f, er = 0.f, rl = 0.f, rr = 0.f;
         const int n = isr_count_;
         const float step = 1.f / (float)kKidLoopXfadeFrames;
         for(int k = 0; k < n; k++)
@@ -5961,14 +7013,196 @@ private:
             if(g == 0.f) continue;
             const int16_t* m = isr_mem_[k];
             if(m == merge_skip_mem_ && ipos < merge_upto_) continue; // folded into the next
-            nl += g * ((float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac);
-            nr += g * ((float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac);
+            float sl = (float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac;
+            float sr = (float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac;
+            const LayerFxRt& f = isr_fx_[k];
+            if(f.on)
+            {
+                // controls-36: the layer's own effects, then its echo send.
+                sl *= (1.f / 32768.f);
+                sr *= (1.f / 32768.f);
+                LayerFxSample(f, sl, sr);
+                if(f.on & 8)
+                {
+                    el += g * sl * f.echo;
+                    er += g * sr * f.echo;
+                }
+                if(f.on & 16) // controls-37: its reverb send
+                {
+                    rl += g * sl * f.rev;
+                    rr += g * sr * f.rev;
+                }
+                sl *= f.dry;
+                sr *= f.dry;
+                sl *= 32768.f;
+                sr *= 32768.f;
+            }
+            nl += g * sl;
+            nr += g * sr;
         }
         nl *= (1.f / 32768.f);
         nr *= (1.f / 32768.f);
         *l = nl;
         *r = nr;
+        if(lsend_n_ < 64)
+        {
+            lsend_l_[lsend_n_] = el;
+            lsend_r_[lsend_n_] = er;
+            lrsend_l_[lsend_n_] = rl;
+            lrsend_r_[lsend_n_] = rr;
+            lsend_n_++;
+        }
         loop_pos_ += spd;
+    }
+
+    // ---- controls-36: the layers' effects -------------------------------------
+    // A layer's lo-fi, filter and warble on one frame (in -1..1), as the
+    // effect on CHOMPI does them.
+    __attribute__((noinline))
+    static void LayerFxSample(const LayerFxRt& f, float& l, float& r)
+    {
+        if(f.on & 1)
+        {
+            l = roundf(daisysp::SoftClip(l * f.drive) * f.q) / f.q * f.comp;
+            r = roundf(daisysp::SoftClip(r * f.drive) * f.q) / f.q * f.comp;
+        }
+        if(f.on & 2) f.f->Process(l, r, &l, &r);
+        if(f.on & 4) f.w->Process(l, r, &l, &r);
+    }
+    // One layer's settings as played (a = each page's amount).
+    KID_SMALL void LayerFxParams(LayerFxRt& f, const float* a, const float* t, DjFilter* flt, Warble* w)
+    {
+        f.on = 0;
+        f.dry = 1.f;
+        if(fx_bypassed_) return;
+        const float lo = a[kFxLofi], fl = a[kFxFilter], wa = a[kFxWarble];
+        const float ec = a[kFxEcho], rv = a[kFxReverb];
+        if(lo > .001f || t[kFxLofi] > .001f)
+        {
+            f.on |= 1;
+            f.drive = 1.f + lo * 12.f;
+            f.q = powf(2.f, 16.f - lo * 10.f);
+            f.comp = 1.f - lo * .3f;
+        }
+        if(fabsf(fl - .5f) > .001f || fabsf(t[kFxFilter] - .5f) > .001f)
+        {
+            f.on |= 2;
+            f.f = flt;
+            flt->SetControl(fl);
+            flt->SetRes(filter_res_);
+        }
+        if(wa > .001f || t[kFxWarble] > .001f)
+        {
+            f.on |= 4;
+            f.w = w;
+            w->SetFreq(wa);
+            w->SetDepth(warble_depth_);
+        }
+        if(ldel_ok_ && (ec > .001f || t[kFxEcho] > .001f))
+        {
+            f.on |= 8;
+            f.echo = ec;
+            f.dry *= 1.f - ec * .25f;
+        }
+        if(lrev_ != nullptr && (rv > .001f || t[kFxReverb] > .001f))
+        {
+            f.on |= 16;
+            f.rev = rv * kKidReverbMix;
+            f.dry *= 1.f - f.rev;
+        }
+    }
+    // Once a block, before the loop is read: each playing layer's effects.
+    __attribute__((noinline))
+    void PrepLayerFx()
+    {
+        lsend_n_ = 0;
+        float mx = 0.f, mr = 0.f;
+        for(int k = 0; k < isr_count_; k++)
+        {
+            const int b = BufIdx(isr_mem_[k]);
+            LayerFx& x = lfx_[b];
+            for(int p = 0; p < kFxPages; p++) daisysp::fonepole(x.cur[p], x.amt[p], .002f);
+            LayerFxParams(isr_fx_[k], x.cur, x.amt, &lfilt_[b], &lwarb_[b]);
+            if(isr_target_[k] <= 0.f) continue;
+            if((isr_fx_[k].on & 8) && x.cur[kFxEcho] > mx) mx = x.cur[kFxEcho];
+            if((isr_fx_[k].on & 16) && x.cur[kFxReverb] > mr) mr = x.cur[kFxReverb];
+        }
+        lbus_target_ = mx;
+        lrev_target_ = mr;
+    }
+    // controls-37: the loop's reverb, what the layers sent this block, at
+    // the loop's volume. It rings on 8 s after the last reverb is turned
+    // down, then is cleared. A keep's mixdown borrows it (mix_job_): the
+    // loop's reverb drops out meanwhile.
+    __attribute__((noinline))
+    void RunLoopReverb(float* ll, float* lr, size_t size)
+    {
+        if(lrev_ == nullptr || mix_job_) return;
+        if(lrev_target_ > .001f)
+            lrev_tail_ = (int32_t)(sr_ * 8.f);
+        else if(lrev_tail_ <= 0)
+        {
+            if(lrev_on_)
+            {
+                lrev_->Clear();
+                lrev_on_ = false;
+            }
+            return;
+        }
+        else
+            lrev_tail_ -= (int32_t)size;
+        lrev_on_ = true;
+        const float out = loop_vol_ * loop_decay_gain_;
+        for(size_t i = 0; i < size; i++)
+        {
+            float sl = i < lsend_n_ ? lrsend_l_[i] : 0.f;
+            float sr = i < lsend_n_ ? lrsend_r_[i] : 0.f;
+            lrev_->Process(&sl, &sr);
+            ll[i] += sl * out;
+            lr[i] += sr * out;
+        }
+    }
+    // The loop's echo: what the layers sent this block, at the loop's
+    // volume. It rings on 4 s after the last echo is turned down, then is
+    // cleared (so turning one up later doesn't replay old audio).
+    __attribute__((noinline))
+    void RunLoopEcho(float* ll, float* lr, size_t size)
+    {
+        if(!ldel_ok_) return;
+        if(lbus_target_ > .001f)
+            lbus_tail_ = (int32_t)(sr_ * 4.f);
+        else if(lbus_tail_ <= 0)
+        {
+            if(lbus_on_)
+            {
+                ldel_.FullClear();
+                lbus_on_ = false;
+                lbus_lvl_ = 0.f;
+            }
+            lsend_n_ = 0;
+            return;
+        }
+        else
+            lbus_tail_ -= (int32_t)size;
+        lbus_on_ = true;
+        daisysp::fonepole(lbus_lvl_, lbus_target_, .002f);
+        const float fb = lbus_lvl_ * .6f;
+        const float out = loop_vol_ * loop_decay_gain_ * .5f;
+        for(size_t i = 0; i < size; i++)
+        {
+            const float sl = i < lsend_n_ ? lsend_l_[i] : 0.f;
+            const float sr = i < lsend_n_ ? lsend_r_[i] : 0.f;
+            const InterpolatedDelayLine::AudioSample d = ldel_.Read();
+            const float dl = s162f(d.l), dr = s162f(d.r);
+            const float din = (sl + sr) * .5f + dr * fb;
+            const InterpolatedDelayLine::AudioSample w = {
+                (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
+                (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
+            ldel_.Write(w);
+            ll[i] += dl * out;
+            lr[i] += dr * out;
+        }
+        lsend_n_ = 0;
     }
 
     // ---- FX ---------------------------------------------------------------------
@@ -5979,44 +7213,236 @@ private:
         warble_.Init(sr_);
         warble_.SetFreq(0.f);
         warble_.SetDepth(warble_depth_);
-        // Start from the page's own "off" so the new page fades in from
-        // no effect (the filter used to sweep up from dark low-pass).
-        fx_amount_cur_ = FxNeutral(fx_page_);
-        dly_amt_ = 0.f;
-        reverb_amt_ = 0.f;
+        // Start from each effect's own "off" so it fades in from no
+        // effect (the filter used to sweep up from dark low-pass).
+        for(int p = 0; p < kFxPages; p++) fx_cur_[p] = FxNeutral(p);
+        fx_echo_on_ = fx_rev_on_ = false;
         fx_active_ = false;
     }
 
-    void ApplyFx(float* l, float* r, size_t size)
+    // ---- Effects bake (controls-32, Dec 5, Steve: "effects should apply
+    // to what's in the chompi editor, not everything") ----
+    // The effect is live only on what's on CHOMPI. Keeping it on a key
+    // (and picking something else after the loop) renders the effect into
+    // the audio, a chunk per main-loop pass, with the engine's own effect
+    // (the ISR leaves it alone meanwhile: fx_hold_, two blocks to be
+    // sure), then sets the knob's effect back to none. A sound gets its
+    // trimmed window plus the echo's tail (up to 3 s, while room is left)
+    // and its trims open fully; a loop's levels are each rendered round
+    // the loop (the end's tail runs on over the start).
+public:
+    enum class BakeKind : uint8_t { NONE, TEMP, LOOP, FILE };
+    inline void SetFxOnLoop(bool b) { fx_on_loop_ = b; }
+    inline bool IsBaking() const { return bake_kind_ != BakeKind::NONE; }
+    inline uint32_t BakeCount() const { return bake_count_; }
+    bool FxIsOn() const
+    {
+        if(fx_bypassed_) return false;
+        for(int p = 0; p < kFxPages; p++)
+            if(fabsf(fx_amount_[p] - FxNeutral(p)) > .001f) return true;
+        return false;
+    }
+    bool RequestBake(BakeKind k)
+    {
+        if(IsBaking() || !FxIsOn()) return false;
+        if(k == BakeKind::TEMP)
+        {
+            // controls-38: a long sound's effect is baked as it's kept,
+            // from the card (store_fx_), not here.
+            if(!temp_waiting_ || temp_.Empty() || recording_ || fx_on_loop_ || TempLong()) return false;
+            temp_.gen = temp_.gen + 1; // voices stop reading it
+        }
+        else
+        {
+            if(!fx_on_loop_ || loop_.Empty() || lvl_count_ < 1 || LoopLocked()
+               || loop_state_ == KidLoopState::RECORDING || loop_state_ == KidLoopState::ARMED)
+                return false;
+            if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
+            loop_changed_ = true; // no longer the loop on its key
+        }
+        fx_hold_ = true;
+        bake_block_ = isr_blocks_;
+        bake_phase_ = 0;
+        bake_lvl_ = 0;
+        bake_kind_ = k;
+        return true;
+    }
+    __attribute__((noinline))
+    void PollBake()
+    {
+        if(!IsBaking() || bake_kind_ == BakeKind::FILE) return; // FILE: PollLongStore
+        if(bake_phase_ == 0)
+        {
+            if((int32_t)(isr_blocks_ - bake_block_) < 2) return;
+            BakeStart();
+        }
+        float bl[64], br[64];
+        const bool loop = bake_kind_ == BakeKind::LOOP;
+        int16_t* m = loop ? lvl_mem_[bake_lvl_] : temp_.mem;
+        const size_t cap = loop ? loop_.Length() : temp_.capacity_frames;
+        const float g = bake_gain_ > .01f ? bake_gain_ : .01f;
+        for(int chunk = 0; chunk < 75; chunk++) // ~0.1 s of audio a pass
+        {
+            // Phase 1: the loop's last stretch, to wind the effect up (not
+            // written). Phase 2: the audio. Phase 3: a sound's echo tail.
+            size_t n = 64;
+            if(bake_phase_ != 3 && bake_end_ - bake_pos_ < n) n = bake_end_ - bake_pos_;
+            if(bake_phase_ == 3 && cap - bake_w_ < n) n = cap - bake_w_;
+            for(size_t i = 0; i < n; i++)
+            {
+                if(bake_phase_ == 3) { bl[i] = br[i] = 0.f; continue; }
+                bl[i] = (float)m[(bake_pos_ + i) * 2] * (g / 32768.f);
+                br[i] = (float)m[(bake_pos_ + i) * 2 + 1] * (g / 32768.f);
+            }
+            if(n > 0) ApplyFx(bl, br, n);
+            float pk = 0.f;
+            if(bake_phase_ != 1)
+                for(size_t i = 0; i < n; i++)
+                {
+                    m[(bake_w_ + i) * 2] = f2s16(daisysp::fclamp(bl[i] / g, -1.f, 1.f));
+                    m[(bake_w_ + i) * 2 + 1] = f2s16(daisysp::fclamp(br[i] / g, -1.f, 1.f));
+                    pk = fmaxf(pk, fmaxf(fabsf(bl[i]), fabsf(br[i])));
+                }
+            bake_pos_ += n;
+            if(bake_phase_ != 1) bake_w_ += n;
+            if(bake_phase_ == 3)
+            {
+                bake_quiet_ = pk < .0005f ? bake_quiet_ + n : 0;
+                if(n == 0 || bake_w_ >= bake_tail_end_ || bake_quiet_ >= (size_t)(sr_ * .1f))
+                {
+                    temp_.length_frames = bake_w_ - bake_quiet_;
+                    temp_meta_.start_trim = 0.f;
+                    temp_meta_.end_trim = 0.f;
+                    BakeFinish();
+                    return;
+                }
+            }
+            else if(bake_pos_ >= bake_end_)
+            {
+                if(bake_phase_ == 1) { bake_phase_ = 2; bake_pos_ = 0; bake_end_ = cap; continue; }
+                if(!loop)
+                {
+                    bake_phase_ = 3;
+                    bake_quiet_ = 0;
+                    const size_t room = cap > bake_w_ ? cap - bake_w_ : 0;
+                    const size_t tail = (size_t)(sr_ * 3.f);
+                    bake_tail_end_ = bake_w_ + (room < tail ? room : tail);
+                    continue;
+                }
+                if(++bake_lvl_ >= lvl_count_)
+                {
+                    PostLayerPlan();
+                    loop_peaks_dirty_ = true;
+                    BakeFinish();
+                    return;
+                }
+                BakeStart();
+                return;
+            }
+        }
+    }
+private:
+    void BakeStart()
+    {
+        // The effects as set, from their start (no fade in).
+        ClearFxTails();
+        for(int p = 0; p < kFxPages; p++) fx_cur_[p] = fx_amount_[p];
+        bake_w_ = 0;
+        if(bake_kind_ == BakeKind::LOOP)
+        {
+            const size_t len = loop_.Length();
+            const size_t wind = (size_t)(sr_ * 1.5f);
+            bake_phase_ = 1;
+            bake_pos_ = len > wind ? len - wind : 0;
+            bake_end_ = len;
+            bake_gain_ = loop_vol_target_;
+        }
+        else
+        {
+            const size_t len = temp_.Length();
+            size_t a = (size_t)(temp_meta_.start_trim * (float)len);
+            size_t b = len - (size_t)(temp_meta_.end_trim * (float)len);
+            if(b <= a || b > len) { a = 0; b = len; }
+            bake_phase_ = 2;
+            bake_pos_ = a;
+            bake_end_ = b;
+            bake_gain_ = temp_meta_.volume;
+        }
+    }
+    void BakeFinish()
+    {
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
+        ClearFxTails();
+        if(bake_kind_ == BakeKind::TEMP) temp_.gen = temp_.gen + 1;
+        bake_kind_ = BakeKind::NONE;
+        bake_count_++;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        fx_hold_ = false;
+    }
+    volatile bool fx_on_loop_ = false; // the loop is picked: the effect is on it
+    volatile bool fx_hold_ = false;    // a bake has the effect: the ISR plays dry
+    BakeKind bake_kind_ = BakeKind::NONE;
+    uint8_t bake_phase_ = 0;
+    uint32_t bake_block_ = 0;
+    int bake_lvl_ = 0;
+    size_t bake_pos_ = 0, bake_end_ = 0, bake_w_ = 0, bake_quiet_ = 0, bake_tail_end_ = 0;
+    float bake_gain_ = 1.f;
+    uint32_t bake_count_ = 0;
+    bool store_bake_checked_ = false;
+private:
+    // controls-37 (Dec 5, Steve: "agree with your fx suggestions
+    // including stacking"): every effect set plays at once, as on a loop
+    // layer, in the order lo-fi, filter, warble, echo, reverb. Each
+    // glides to its own setting.
+    __attribute__((noinline)) void ApplyFx(float* l, float* r, size_t size)
     {
         if(fx_bypassed_)
             return; // all FX off, amounts preserved
-        const float amount = fx_amount_[fx_page_];
-        const float off = FxNeutral(fx_page_);
-        if(fabsf(amount - off) <= .001f && fabsf(fx_amount_cur_ - off) <= .001f)
+        bool any = false;
+        for(int p = 0; p < kFxPages; p++)
+        {
+            daisysp::fonepole(fx_cur_[p], fx_amount_[p], .002f);
+            const float off = FxNeutral(p);
+            if(fabsf(fx_amount_[p] - off) > .001f || fabsf(fx_cur_[p] - off) > .001f)
+                any = true;
+        }
+        if(!any)
         {
             // No effect. Once it has faded out, clear the echo and
-            // reverb, so turning it back up later doesn't replay
-            // what was in the delay line back then.
+            // reverb, so turning one back up later doesn't replay
+            // what was in it back then.
             if(fx_active_)
                 ClearFxTails();
             return;
         }
         fx_active_ = true;
-
-        daisysp::fonepole(fx_amount_cur_, amount, .002f);
-
-        if(fx_page_ == 0)
+        // Lo-fi, filter and warble as a layer's (bits 1, 2, 4).
+        LayerFxRt f;
+        LayerFxParams(f, fx_cur_, fx_amount_, &filter_, &warble_);
+        f.on &= 7;
+        // Echo: a ping-pong delay. Delay time adjustable (hold-and-rotate
+        // on knob 4, 0.1..1 s, default 0.375 s).
+        const float e = fx_cur_[kFxEcho];
+        const bool echo = e > .001f || fx_amount_[kFxEcho] > .001f;
+        if(!echo && fx_echo_on_) del_.FullClear(); // turned down: no replay
+        fx_echo_on_ = echo;
+        // Reverb: a big space, the wet share up to kKidReverbMix.
+        const float rv = fx_cur_[kFxReverb];
+        const bool rev = rv > .001f || fx_amount_[kFxReverb] > .001f;
+        if(!rev && fx_rev_on_) reverb_->Clear();
+        fx_rev_on_ = rev;
+        if(rev)
         {
-            // Echo: delay + reverb. Delay time adjustable (hold-and-
-            // rotate on knob 4, 0.1..1 s, default 0.375 s).
-            daisysp::fonepole(dly_amt_, fx_amount_cur_, .002f);
-            daisysp::fonepole(reverb_amt_, fx_amount_cur_, .002f);
-            reverb_->SetAmount(reverb_amt_ * reverb_amt_ * .5f);
-            reverb_->SetTime(.6f);
-            for(size_t i = 0; i < size; i++)
+            reverb_->SetAmount(rv * kKidReverbMix);
+            reverb_->SetTime(kKidReverbTime);
+        }
+        const float fb = e * .6f;
+        const float wet = e * .5f;
+        for(size_t i = 0; i < size; i++)
+        {
+            if(f.on) LayerFxSample(f, l[i], r[i]);
+            if(echo)
             {
-                const float fb = dly_amt_ * .6f;
                 const InterpolatedDelayLine::AudioSample d = del_.Read();
                 const float dl = s162f(d.l), dr = s162f(d.r);
                 const float mono = (l[i] + r[i]) * .5f;
@@ -6025,48 +7451,10 @@ private:
                     (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                     (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
                 del_.Write(w);
-                const float wet = dly_amt_ * .5f;
                 l[i] = l[i] * (1.f - wet * .5f) + dl * wet;
                 r[i] = r[i] * (1.f - wet * .5f) + dr * wet;
-                reverb_->Process(&l[i], &r[i]);
             }
-        }
-        else if(fx_page_ == 1)
-        {
-            // Lo-fi: saturation + bit crush.
-            const float drive = 1.f + fx_amount_cur_ * 12.f;
-            const float bits = 16.f - fx_amount_cur_ * 10.f; // -> 6 bits at max
-            const float q = powf(2.f, bits);
-            const float comp = 1.f - fx_amount_cur_ * .3f;
-            for(size_t i = 0; i < size; i++)
-            {
-                float sl = daisysp::SoftClip(l[i] * drive);
-                float sr = daisysp::SoftClip(r[i] * drive);
-                sl = roundf(sl * q) / q;
-                sr = roundf(sr * q) / q;
-                l[i] = sl * comp;
-                r[i] = sr * comp;
-            }
-        }
-        else if(fx_page_ == 2)
-        {
-            // Filter: DJ filter, 0 = dark low-pass, .5 = open, 1 = bright
-            // high-pass. Resonance adjustable (hold-and-rotate on knob 4,
-            // 0..0.9, default 0.35).
-            filter_.SetControl(fx_amount_cur_);
-            filter_.SetRes(filter_res_);
-            for(size_t i = 0; i < size; i++)
-                filter_.Process(l[i], r[i], &l[i], &r[i]);
-        }
-        else
-        {
-            // Warble: wobbly pitch / chorus (TAPE's menu-only effect,
-            // promoted to a 4th magic page). Amount = mix + how often
-            // (SetFreq); depth = the pitch excursion (hold-and-rotate
-            // on knob 4, 0..1, default 1 = the full 100–980 range).
-            warble_.SetFreq(fx_amount_cur_);
-            for(size_t i = 0; i < size; i++)
-                warble_.Process(l[i], r[i], &l[i], &r[i]);
+            if(rev) reverb_->Process(&l[i], &r[i]);
         }
     }
 
@@ -6305,6 +7693,7 @@ private:
     float synth_last_hz_ = 0.f;
     float synth_glide_coef16_ = 0.f;
     volatile bool hf_armed_ = false;
+    volatile float rec_level_ = 0.f; // recording level, peak held ~150 ms
     uint32_t hf_quiet_frames_ = 0;
     static constexpr float  kHfThreshold = .08f;  // "loud": peak after mic gain
     static constexpr size_t kHfPreFrames = 1920;  // 40 ms kept before the sound
@@ -6347,11 +7736,29 @@ private:
     int16_t* volatile isr_overdub_mem_ = nullptr;
     const int16_t* volatile merge_skip_mem_ = nullptr;
     volatile size_t merge_upto_ = 0;
-    void ResetLoopLevels()
+    // A buffer's effects back to none (a new layer starts dry).
+    KID_SMALL void ResetBufFx(int b)
     {
-        lay_beat_pending_ = false; // controls-31: no layer to straighten
+        LayerFx& x = lfx_[b];
+        for(int p = 0; p < kFxPages; p++) x.amt[p] = x.cur[p] = FxNeutral(p);
+        x.page = 0;
+        fx_gen_++;
+    }
+    KID_SMALL bool BufFxOn(int b) const
+    {
+        for(int p = 0; p < kFxPages; p++)
+            if(fabsf(lfx_[b].amt[p] - FxNeutral(p)) > .001f) return true;
+        return false;
+    }
+    KID_SMALL void ResetLoopLevels()
+    {
+        loop_pad_ = -1; // a new loop (or none): on no key yet
+        for(int i = 0; i <= kKidLoopLevels; i++)
+        {
+            buf_vol_[i] = 1.f;
+            ResetBufFx(i);
+        }
         loop_beat_found_ = false;
-        lay_onset_count_ = 0;
         lvl_count_ = 0;
         lvl_on_ = 0;
         lay_mask_ = 0;
@@ -6400,7 +7807,7 @@ private:
     float tempo_bpm_ = kKidTempoDefBpm;
     float loop_tempo_bpm_ = kKidTempoDefBpm;
     int   fx_page_ = 0;
-    float fx_amount_[4] = {0.f, 0.f, .5f, 0.f};
+    float fx_amount_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
     bool  fx_active_ = false; // an effect was audible (tails to clear)
     bool  fx_bypassed_ = false;
     float delay_time_ = kKidDelayDefSec; // echo delay time, seconds (main loop)
@@ -6435,17 +7842,6 @@ private:
     // on jump-to-start; pausing/resuming does not reset it.
     float loop_decay_ = 0.f;
     float loop_decay_gain_ = 1.f;
-    // FX pre/post looper (Steve Dec 1): the loop's stored mode and the
-    // pending setting for the next loop. Post (false, the default) = the
-    // loop records the dry mix and plays through the master FX (what you
-    // hear is what you get). Pre (true) = the loop records the post-FX
-    // master (the FX is baked into the loop audio) and plays back
-    // bypassing the master FX, so the baked effect is what you hear with
-    // no doubling. Per-loop: a new loop takes fx_pre_next_ at record
-    // time (BeginLoopRecord); clearing the loop resets both to post.
-    // Session-only, not stored in kid_meta.dat.
-    bool loop_fx_pre_ = false;
-    bool fx_pre_next_ = false;
     int   selected_slot_ = 0;
     volatile bool cut_voices_ = false; // main loop -> ISR: cut every note now
     bool  picked_ = false; // a sound was picked (CHOMPI + key) or stored
@@ -6469,8 +7865,8 @@ private:
     uint32_t undo_count_ = 0;
 
     // FX slew state (ISR only)
-    float fx_amount_cur_ = 0.f;
-    float dly_amt_ = 0.f, reverb_amt_ = 0.f;
+    float fx_cur_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f}; // as played (glides)
+    bool  fx_echo_on_ = false, fx_rev_on_ = false;
 
     // Recording (ISR writes temp_/loop_ lengths; main loop reads flags)
     bool recording_ = false;
@@ -6501,11 +7897,6 @@ private:
     bool loop_beat_found_ = false;           // this loop's beat came from the keys
     volatile uint32_t isr_blocks_ = 0;       // audio blocks run (ISR counts)
     volatile uint32_t loop_close_block_ = 0; // the block the first take closed in
-    size_t lay_onsets_[kOnsetMax] = {0};     // key presses on the layer, loop frames
-    volatile int lay_onset_count_ = 0;
-    volatile bool lay_odd_speed_ = false;
-    bool lay_beat_pending_ = false;
-    uint32_t lay_beat_block_ = 0;
     uint32_t auto_beat_count_ = 0;           // takes straightened (for the flash)
     size_t beat_on_[kOnsetMax];              // main-loop scratch
     int32_t beat_shift_[kOnsetMax];
@@ -6572,6 +7963,62 @@ private:
     bool      save_meta_pending_ = false;
     StoreKind store_kind_ = StoreKind::NONE;
     StoreRequest store_request_kind_ = StoreRequest::KEEP;
+    // Each loop buffer's own volume (controls-35), by buffer, so it moves
+    // with the buffer when layers are dropped or merged.
+    int16_t*  lvl_pool_ = nullptr;
+    float     buf_vol_[kKidLoopLevels + 1];
+    __attribute__((noinline)) int BufIdx(const int16_t* p) const
+    {
+        return (int)((p - lvl_pool_) / ((ptrdiff_t)kKidLoopFrames * 2));
+    }
+    float& BufVol(const int16_t* p) const { return const_cast<float&>(buf_vol_[BufIdx(p)]); }
+    // ---- controls-36: each layer's own effects, played live (Dec 5,
+    // Steve: "Do that"). By buffer, like its volume. amt = the knob's
+    // setting for each page, cur = what plays (it glides to amt, as the
+    // effect on CHOMPI does), page = the page knob 4 last showed for it.
+    LayerFx  lfx_[kKidLoopLevels + 1];
+    DjFilter lfilt_[kKidLoopLevels + 1];
+    Warble   lwarb_[kKidLoopLevels + 1];
+    // What the ISR plays this block, per playing layer (and the mixdown's
+    // one layer): bit 0 lo-fi, 1 filter, 2 warble, 3 echo send.
+    LayerFxRt isr_fx_[kKidLoopLevels];
+    int      fx_layer_ = -1;   // the layer the knob edits (-1 = the newest)
+    uint32_t fx_gen_ = 0;      // the layers' effects were replaced
+    // The loop's one echo: each layer sends into it as much as its echo is
+    // turned up (a ping-pong delay, as on CHOMPI, without the reverb).
+    InterpolatedDelayLine ldel_, mix_del_;
+    bool     ldel_ok_ = false;
+    float    lsend_l_[64], lsend_r_[64];
+    float    lrsend_l_[64], lrsend_r_[64]; // controls-37: the reverb sends
+    daisysp::Reverb* lrev_ = nullptr;      // the loop's reverb
+    float    lrev_target_ = 0.f;
+    int32_t  lrev_tail_ = 0;
+    bool     lrev_on_ = false;
+    size_t   lsend_n_ = 0;
+    float    lbus_lvl_ = 0.f, lbus_target_ = 0.f;
+    int32_t  lbus_tail_ = 0;
+    bool     lbus_on_ = false;
+    // A keep renders the effects into the mixdown, a chunk per main-loop
+    // pass, one layer at a time (a layer's effects are its own).
+    bool     mix_job_ = false, mix_done_ = false;
+    bool     mix_wind_ = false;
+    bool     mix_rclear_ = false;
+    uint32_t mix_block_ = 0;
+    int      mix_lvl_ = -1;
+    size_t   mix_pos_ = 0, mix_left_ = 0;
+    float    mix_g_[kKidLoopLevels];
+    float    mix_fb_ = 0.f;
+    LayerFxRt mix_rt_;
+    DjFilter mix_filt_;
+    Warble   mix_warb_;
+    float& LvlVol(int i) const { return BufVol(lvl_mem_[i]); }
+    int       loop_pad_ = -1;        // controls-35: the key the loop is on, as kept
+    bool      loop_changed_ = false; // a layer or an effect since it was kept
+    int       switch_slot_ = -1;     // a green pad waiting for the next bar
+    int32_t   switch_bar_ = 0;
+    double    switch_pos_ = 0.;
+    bool      reopen_switch_ = false; // the reopen is a green pad's swap
+    bool      store_keep_loop_ = false; // controls-34: the keep is the loop's
     int       store_slot_ = 0;
     const KidBuffer* store_src_ = nullptr;
     size_t    store_src_offset_ = 0;
@@ -6605,6 +8052,34 @@ private:
     alignas(32) FIL reopen_file_;
     KID_FIL_PAD(reopen_file_pad_);
     bool      undo_lay_ = false; // kid_undo.lay holds the backup's layers
+    // controls-38: long takes and the song (see PollLong).
+    int16_t*  lt_ring_ = nullptr;     // 4 s stereo ring (SDRAM)
+    int16_t*  lt_scratch_ = nullptr;  // file job chunk (SDRAM)
+    volatile uint8_t  lt_mode_ = 0;   // 0 none, 1 a hands-free take, 2 the song
+    volatile bool     lt_spill_ = false; // the take is past 7 s: into the ring
+    volatile bool     lt_end_ = false;   // it has ended: finish the file
+    volatile uint32_t lt_w_ = 0;      // frames into the ring (ISR)
+    volatile uint32_t lt_r_ = 0;      // frames out of it (main loop)
+    uint32_t  lt_max_ = 0;            // the most the ring takes
+    size_t    lt_base_ = 0;           // a take's frames in RAM before the ring
+    size_t    lt_out_ = 0;            // frames written to the file
+    bool      lt_open_ = false;
+    bool      rec_long_ok_ = false;   // the next take may spill (hands-free)
+    uint8_t   lt_pk_[kKidLongPeaks] = {};
+    uint8_t   job_pk_[kKidLongPeaks + 16] = {};
+    alignas(32) FIL lt_file_;
+    KID_FIL_PAD(lt_file_pad_);
+    bool      temp_long_ = false;     // CHOMPI's sound is long (with temp_long_gen_)
+    uint32_t  temp_long_gen_ = 0;
+    char      temp_file_[16] = {0};   // where it is on the card
+    float     temp_long_peak_ = 0.f;  // its loudest level, 0..1
+    volatile uint32_t song_landed_ = 0;
+    // A long sound kept from a file (copied, or with its effect baked in).
+    bool      store_from_file_ = false;
+    bool      store_fx_ = false;
+    uint8_t   store_fx_phase_ = 0;    // 0 waiting for the ISR, 1 audio, 2 tail
+    uint32_t  store_fx_block_ = 0;
+    size_t    store_tail_end_ = 0, store_quiet_ = 0, store_out_ = 0;
 };
 
 } // namespace chompi

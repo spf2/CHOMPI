@@ -1,12 +1,273 @@
-# CHOMPI — Kid Firmware Design Brief ("KID" firmware)
+# CHOMPI kid firmware ("KID"): spec
 
-**For:** George, age 4 — musically inclined, inexperienced, impatient.
-**Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750).
-**Source:** `CHOMPI-Club/CHOMPI` (MIT), cloned to `~/workspace/chompi`.
-**Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
-**Date:** 2026-11-27 (design), updated 2026-12-05 (controls-31)
+**For:** George, age 4: musically inclined, new to instruments, impatient.
+**Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750, 64 MB SDRAM).
+**Source:** `CHOMPI-Club/CHOMPI` (MIT); this firmware lives in `firmware/chompi-kid`.
+**This document:** how the firmware works today, as of branch `chompi-kid-fixes-32` (build tag `controls-38`, Dec 5, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
+**Status:** `main` has PRs 3 to 6. PR 7 (controls-31, auto beat) is open. `chompi-kid-fixes-32` sits on top of PR 7 and holds controls-32 to controls-38; none of that has run on a device yet (no binary has been made from it).
+**Goal (Steve):** easy enough to hand to a 4-year-old, while keeping the real functions: recording, editing sounds, and making loops. A Christmas present, with a plan to grow it later into levels he can work through.
 
-## Current state (Dec 5, controls-31)
+---
+
+## 1. Design principles
+
+These are Steve's rules for the controls. A new feature should fit them; if it can't, that's a reason to question the feature.
+
+1. **Power-on always lands in the same working state.** Nothing can get stuck, nothing can be erased by accident, and there is no menu to get lost in. A power cycle is the reset-all.
+2. **The two modes differ only in how keys play.** The toggle switch picks chromatic (one sound across all keys, like a piano) or per-key (each key plays its own sound, like a drum pad). Every other gesture, light and rule is the same in both.
+3. **Verb on CHOMPI, noun on a key.** CHOMPI taps say what to do (one tap: bring here; two taps: send out; three taps: listen hands-free) and the next key says what to do it to.
+4. **Show the path.** The hardware is sparse and has no screen, so lights act out what happens: a blink travels from the key to CHOMPI when a sound is brought, from CHOMPI into the key when it's sent; a key fills ("pours") when it takes a sound and drains when it's emptied or written over. Visual metaphors aren't decoration; they are how a 4-year-old learns the device.
+5. **Hold alone is a big, deliberate action; hold plus turn is a shift.** Holding CHOMPI records. Holding a knob resets it. Holding a lit key writes over it. Holding a button while turning a knob changes what the knob does, for that moment only, and the turn cancels the hold's own action.
+6. **The knobs edit what he just made or brought.** Record a sound or bring one to CHOMPI and the knobs are on that sound; make a loop, a layer, or bring a loop back and they're on the loop. No mode, no latch.
+7. **Lit means full.** A key with a sound is lit, an empty key is dark (and silent in per-key mode). Blue means a sound (sample), green means a loop, red means recording.
+8. **Nothing is lost by accident.** A new take waits on CHOMPI until he keeps it. Writing over a lit key takes a 2 s hold he can let go of. The last clear or overwrite can be undone. One key is always left empty.
+9. **Help, then let him adjust.** Autotune, auto-trim, auto loop and auto beat make a first try sound right; the knobs can always change what they did, and holding a knob puts the automatic value back.
+
+---
+
+## 2. Hardware
+
+| Control | What it is | Used for |
+|---|---|---|
+| 25 piano keys | Two rows, MIDI 48–72 (C3–C5): 15 white, 10 black. No velocity. Each has an RGB LED. | Playing; picking a key for CHOMPI's verbs; layer keys under held yellow; all the displays. |
+| CHOMPI key (KEY_26) | Function key, bottom right. RGB LED. | Recording, and the verb for every sound move. |
+| Blue key (KEY_27) | Function key ("play"). | Loop play / pause. |
+| Yellow key (KEY_28) | Function key ("loop"). | Loop record, layers, sending a loop out. |
+| 6 knobs | Endless encoders with push switches and RGB rings. Knobs 1–4 small; 5 big purple; 6 big black. | See section 5. |
+| Toggle switch | Two positions. | Chromatic vs per-key. |
+| Mic, line-in | Built-in mic; 3.5 mm line-in with jack detect. | Recording source. |
+| Outputs | Headphones and line out. | 48 kHz stereo; master gain capped at 0.7. |
+| microSD | Card slot. | Firmware, kept sounds, loops, settings. |
+| Battery | LiPo with charger IC. | Boot face shows its level; 3 V lockout. |
+
+Hidden at boot (never exposed to the kid): CHOMPI + blue + yellow held = shipping mode (power off for storage). Holding knob 6 at boot does nothing (no test page).
+
+---
+
+## 3. CHOMPI: the workbench
+
+CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or nothing. The knobs edit what's on CHOMPI; the keys play it in chromatic mode. A kept key is never edited in place: bring it to CHOMPI, change it, send it back.
+
+**CHOMPI's light:** blue breathing slowly (about 2 s a breath) = a take not yet kept; solid blue = a sound that matches a key; dim blue (a quarter) = there's a sound, but the loop has the knobs; dark = empty; red = recording; blinking red = hands-free armed; crisp quick blink = a verb is waiting for its key (3 s).
+
+### Recording
+- **Hold CHOMPI = record**, walkie-talkie style, up to 7 s. Capture starts at the press (pre-roll), so nothing is lost; for the first 0.6 s the hold shows the pick lights, then CHOMPI fades to red and at 1 s the hold counts as a recording. Letting go stops it. A tap never shows red.
+- **Three quick taps = hands-free.** CHOMPI blinks red; recording starts at the first loud sound (keeping about 40 ms before it) and stops on a CHOMPI tap, or at 60 s. Ten seconds of quiet disarms it.
+- **Long takes (hands-free only):** a take that ends by 7 s is an ordinary sound in RAM. Past 7 s it carries on seamlessly onto the card, up to 60 s. RAM keeps its first 7 s (for auto-trim, pitch and a quick start); the whole take lands on CHOMPI and plays streamed from the card, on CHOMPI and on any key it's kept on, through power cycles. Keeping it renames its file (nothing copied); a long key brought to CHOMPI and sent elsewhere is copied on the card; with effects on, they're baked in as it's written (the trimmed window plus up to 3 s of tail). Holding CHOMPI still stops at 7 s.
+- **Source is automatic:** a playing loop records the device's own output (resample); otherwise line-in if a cable is plugged in, otherwise the mic. No setting.
+- **Red follows the level** while recording: a dim glow at about −50 dBFS up to full at −6 dBFS.
+- The mic is heard in the headphones only while recording from it, never on the speaker or in a loop. Notes still sounding are cut when a mic take starts so the speaker doesn't leak into it.
+- When the take stops: **auto-trim** sets the start and end around the sound (non-destructive; the knobs can open it back up), **pitch detection** (YIN, strict, "no pitch" when unsure) runs, and on the chromatic keys a pitched sound is **autotuned** (section 4). The new take waits on CHOMPI, breathing blue.
+
+### One tap: bring here
+After one tap the keys with a sound blink for 3 s. Then:
+- **A lit key:** its sound (with its trims, pitch, fades, volume and speed) comes to CHOMPI at once, on the press; a blue blink runs from the key along the white keys to CHOMPI. The key keeps its original until something is sent back to it.
+- **A green (loop) key:** the loop goes back into the looper (section 6); the blink runs to yellow.
+- **A dark key:** empties CHOMPI. In chromatic mode the keys go back to the theremin.
+- **The orange key:** undo (below).
+- **No key** (just the tap): CHOMPI's sound comes back under the knobs if the loop had them.
+- Bringing a sound throws away a take that wasn't kept. A new recording replaces whatever is on CHOMPI.
+
+### Two taps: send out
+CHOMPI blinks crisp in the colour of what it holds (blue a sound, white when empty). Then:
+- **A dark key:** CHOMPI's sound goes there at once. The blink runs from CHOMPI into the key, which fills with blue over 0.3 s as CHOMPI dims (the pour), then blinks until the card write is done.
+- **A lit key, held 2 s:** the key's colour drains for 1 s, then CHOMPI's pours in. Let go early and it runs back, twice as fast, and nothing is written. A tap on a lit key does nothing, so a stray tap can't wipe a sound.
+- **CHOMPI empty + a lit key held 2 s:** clears the key (it drains over 2 s).
+- **The last dark key:** flashes red. One key always stays empty, so CHOMPI can always be emptied and keys can always be cleared; 24 of the 25 keys hold sounds.
+- After a keep, the sound stays on CHOMPI as that key's copy, so he can keep tweaking and send it again.
+- Keeping a sound bakes in CHOMPI's effects (section 7), then every effect goes back to none.
+
+### Undo
+The last sound cleared or written over is kept as a backup (`kid_undo.wav`, and in RAM for mic sounds). After one CHOMPI tap that key glows orange, breathing, when a tap would undo it. The tap swaps the key's sound with the backup, so a second undo takes it back. One level only; a new clear or overwrite replaces it. An undo that would fill the last dark key is refused.
+
+---
+
+## 4. Sounds and keys
+
+### Chromatic mode (toggle one way)
+- One sound across all 25 keys at their pitches: CHOMPI's sound, or the **theremin** when CHOMPI is empty.
+- **Autotune:** a new pitched sound starts with knob 1 set so every key plays its labeled note (the shift folds into half an octave either way, so the sound's own note plays at about its natural speed with only the cents corrected). Speech is tuned too when YIN finds a pitch. No pitch (drums, noise) = 1x.
+- **The theremin:** a soft sine pair (the right side 7 cents sharp) with a slow wobble that eases in, high-passed so the low keys aren't boomy. On the theremin, knob 2 is wobble and swell, knob 3 is how long it rings.
+- At rest the keys show the note guide when knob 1 moves; otherwise dark.
+
+### Per-key mode (toggle the other way)
+- Each key plays its own sound at its natural pitch. **Empty pads are silent and dark.**
+- Keys with a sound are dim blue, loops dim green, always lit.
+- A take not yet kept plays on one pad, the leftmost empty one, which breathes blue with CHOMPI. A key's copy on CHOMPI plays on that key.
+- **Green pads play loops:** a tap swaps that loop into the looper at the next bar of the playing loop (the pad blinks green till then; tap again to call it off). The playing loop's pad is bright green; a tap on it stops the loop, another starts it. A loop that isn't on a key as it is now (new, or changed since) is never swapped out; the pad plays its mix over it instead.
+
+### How a key plays a sound (both modes)
+- **A tap plays it once,** through to its trim end, even if the key is let go (ring-out).
+- **Holding a pitched sound sustains it:** the attack plays once, then a stretch of its steady part loops (cut on whole pitch periods, 80 ms blend, evened out so it doesn't swell back at each pass), fading at the recording's own rate. A short steady part (under 0.3 s) or a sound with no pitch loops the whole trimmed sound while held.
+- A **loop kept on a key** loops when played (press to start, press again to stop) and streams from the card.
+- 12 voices.
+
+---
+
+## 5. Knobs
+
+Every knob is speed-sensitive (up to 4x as far a click when spun fast, except the stepped gestures). **Holding any knob 2 s without turning resets it** (the light flashes white for 1 s and playing notes follow at once); a turn during the hold cancels the reset.
+
+The knobs act on whatever owns them: CHOMPI's sound (CHOMPI lit full blue) or the loop (yellow lit green). Recording or bringing a sound gives them to CHOMPI; making a loop or a layer, or bringing a loop back, gives them to the loop. While a new loop is armed or recording, the trim knobs rest.
+
+| Knob | Turn | Press and turn | Hold 2 s resets |
+|---|---|---|---|
+| 1 (speed) | Pitch, a quarter semitone a click on a grid of the sound's real notes (faster spins step half or whole notes); left of centre plays backwards; up to 2x. One key shows the note (green on it, amber between, flashing fast above the keyboard, slow below; per-key mode lights only the picked pad). Tempo while a loop is armed or recording. Rests while the loop has the knobs. | Same as turn. | Back to the autotuned speed (1x with no pitch). |
+| 2 (start) | Start of CHOMPI's sound, or of the loop. Theremin: wobble / swell. | | Back to auto-trim's start (the loop: auto loop's start). |
+| 3 (end) | End, as knob 2. Theremin: ring time. | | Back to auto-trim's end (the loop: auto loop's end). |
+| 2 / 3 tap | Flips both to the fades for 5 s: knob 2 attack (0–1 s), knob 3 decay (5 ms–2 s). | | Attack 0 / decay 75 ms. |
+| 4 (effects) | Amount of the current effect. A tap steps to the next effect (section 7). | Echo: delay time. Warble: depth. Filter: resonance. | Every effect on what owns the knobs (on the loop: only that layer's). |
+| 5 (big purple) | Loop speed (varispeed, down to reverse). Scrubs while the loop is paused. | Playing: steps in 5ths and octaves (0.5x–2x). Paused: loop decay (fades each cycle). | Loop speed 1x. |
+| 6 (big black) | Master volume (capped). | Volume of what owns the knobs: CHOMPI's sound (up to 3x) or a picked layer (0–2x). | Every volume (master .7, loop .8, sound 1). |
+
+**With yellow held:** knob 6 = loop volume (any time); knob 5 = loop fade (how much older layers fade under newer ones, 1.0 to 0.4).
+
+**Trim display:** when the trim knobs move (or a loop closes or pauses), the 15 white keys show the waveform (brightness = level), the trim window as yellow brackets, and a tape head (blue on a sound, green on the loop; on a sound only if it lasts over 1 s), gliding between keys. It stays up for one pass, then fades; pressing a key hides it.
+
+---
+
+## 6. The loop (yellow and blue)
+
+The looper holds one loop of up to 12 s, as up to 9 levels (the first take plus 8 layers), each in its own buffer.
+
+**Yellow's light:** blinking red = armed; solid red = a fresh loop recording; red fading across each pass = a layer recording; dim green = playing, nothing being kept, pulsing on each beat; green full = the loop has the knobs.
+
+- **Make a loop:** tap yellow to arm; the loop starts at the first key played (that note is beat 1). Tap yellow (or blue) to close it.
+- **Auto loop:** the beat is found from the key presses, and the loop is rounded to whole bars (1, 2 or 4 beats, then whole 4-beat bars). An early tap records on to the bar; a late tap cuts back and fades the first 40 ms past the end onto the start. With fewer than two notes or no steady beat, it ends where yellow was let go. The tempo (knob 1 while recording, 60–140 BPM, default 100) only sets the click then.
+- **Auto beat:** on the first take only, each note slides 75% of the way to the nearest half beat (5 ms crossfades; moves under 20 ms skipped; a note over one still ringing isn't moved). Yellow flashes bright green when it does.
+- **Metronome:** knob 1's light blinks red on the beat while a loop records. No sound.
+- **Layers:** tap yellow on a playing loop to record a layer at once; tap again to stop it. Two quick taps don't leave a stray layer (the second tap drops it and opens the send).
+- **Hold yellow:** the white keys from the left show the levels (bright green on, dim muted). Tap one to mute or unmute it; hold one 0.6 s to pick it (it brightens, the others step back) for its own volume (knob 6) and effects (knob 4). A new layer drops the muted ones; with 9 full, the two oldest merge as heard.
+- **Fresh loop:** blue stops the loop (a tape wind-down; blue again winds up). Yellow on a stopped loop waits 0.4 s for a second tap, then arms a fresh loop and the old one is gone (keep it on a key first). Muting every layer also lets yellow start fresh.
+- **Send the loop to a key:** two quick yellow taps; yellow blinks green; a dark key takes it at once, a lit key after a 2 s hold (it drains, then fills green). There is no clear from yellow. The key gets `kid_NN.wav` (the mix as heard, effects rendered) and `kid_NN.lay` (every level, its mutes, volumes, effects, trim, beat, tempo, fade).
+- **Bring a loop back:** CHOMPI, then a green key: the loop playing now is dropped, the levels load back from the card (the key and yellow blink green), and it plays from the top with everything as kept, loop speed 1x.
+- **Play / pause:** blue tap, with a tape wind-down and wind-up.
+- **Record the song:** three quick yellow taps record everything the CHOMPI plays (the loop, keys, CHOMPI, effects; no mic) to the card, up to 3 minutes, until yellow is tapped again. Yellow goes red and white by turns while it records. The first two taps act as always, with no wait (a layer starts at the first tap); the third takes that layer back and closes the send. Holding yellow still works for the layer keys and volume. When it stops, the song lands on CHOMPI like a take (no pitch, so no autotune) and plays streamed; send it to a key to keep it. While the song records, CHOMPI can't record (it still brings and sends).
+
+---
+
+## 7. Effects (knob 4)
+
+Five effects, in this order (a tap steps to the next): **echo** (ping-pong delay), **warble** (tape wobble), **reverb**, **lo-fi**, **filter** (left = dark low-pass, right = bright high-pass). Each has its own amount, all start at none, and the ring shows the current one's colour, brighter with its amount.
+
+- **On CHOMPI's sound:** every effect that's turned up plays at once, stacked: lo-fi, filter, warble, then echo, then reverb. Changing page doesn't cut a tail. Keeping the sound on a key bakes them all in (the trimmed window plus up to 3 s of tail), then every effect goes back to none so it isn't heard twice.
+- **On the loop:** each layer has its own effects, played live and kept with the loop: lo-fi, filter and warble per layer, plus echo and reverb sends into the loop's one shared echo and one shared reverb. Knob 4 edits the newest layer, or the one picked under held yellow. A new layer starts dry. Muting a layer stops its sends; tails ring out.
+- **Shared settings:** delay time, filter resonance and warble depth (press and turn) are one setting for CHOMPI and every layer.
+- Keys and other loops play dry; effects only touch what's being edited.
+
+---
+
+## 8. Lights at a glance
+
+| Colour | Means |
+|---|---|
+| Blue | A sound (sample): on CHOMPI, on a key, the tape head on a sound. |
+| Green | A loop: yellow, loop keys, layer keys, the tape head on the loop. |
+| Red | Recording (CHOMPI, yellow), or "no" (the last dark key). Yellow red and white by turns: the song is recording. |
+| White | Empty CHOMPI ready to clear, reset flashes, the waveform. |
+| Orange | The undo key. |
+| Yellow | Trim brackets and knobs 2/3. |
+| Amber | Pitch between notes. |
+
+- **Movement:** slow breathing = waiting for you (unkept take); crisp quick blink = do something now (a verb waiting for its key, or a write in progress); travelling blink = a sound moving; fill / drain = a key taking or losing a sound.
+- **Boot face:** after a chaotic rainbow on the white keys, a face shows the battery: smile with green eyes (fine), straight mouth with amber eyes (low), frown with blinking red eyes (empty, shutting down). Eyes breathe while charging. Any key ends it.
+- **Never exact silence:** a dither at about −94 dBFS keeps amps from muting, so the first note after a pause isn't clipped.
+
+---
+
+## 9. Card files
+
+The firmware writes only its own files, only on deliberate actions:
+
+| File | What |
+|---|---|
+| `kid_NN.wav` (01–25) | A kept sound, or a kept loop's mix. Written as `kid_NN.tmp` and renamed, so a power cut keeps the old one. |
+| `kid_NN.lay` | A kept loop's levels (128-byte header v2, then every level). |
+| `kid_undo.wav`, `kid_undo.lay` | The undo backup. |
+| `kid_tk.wav` (`kid_tk.tmp` while writing) | CHOMPI's long take or song, not yet kept. Gone at the next boot; keeping renames it to `kid_NN.wav`. |
+| `kid_meta.dat` | Per-key settings: speed, trims, fades, volume, pitch, waveform. |
+| `kid_swap.tmp` | Briefly, during an undo. |
+| `kid_log.txt` | Only in a debug build (`KID_LOG=1`). |
+
+At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s keeps its first 7 s in RAM and streams the rest). No presets, no settings file, no factory samples.
+
+---
+
+## 10. Memory and limits
+
+- **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys and long takes stream from the card (12 stream channels, 8192-frame chunks). Long takes and the song pass through a 4 s ring in SDRAM on the way to the card: a card that falls more than 4 s behind ends the take there.
+- **Loop:** 12 s, 9 levels plus a mix buffer.
+- **Voices:** 12.
+- **Code space (controls-38):** SRAM_EXEC 226,860 B of 232 KB (95.5%, about 10 KB left); SRAM 92.1%; SDRAM 93.6% (about 4 MB free); DTCM 50%.
+- **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); the oldest layer's effects are lost when two oldest layers merge; warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
+- **Not in the firmware, on purpose:** MIDI, menus, presets, a sequencer, a scale lock, a factory sound kit.
+- **Parked ideas:** live note display while recording.
+
+---
+
+## 11. Build
+
+- Toolchain: GNU Arm Embedded **10.3** (xPack GCC 10.3.1 here). Newer GCC breaks SD communication on the Daisy; don't upgrade.
+- `make` in `firmware/chompi-kid/code/src/` makes `CHOMPI.bin`, loaded from the SD card. The Makefile links the prebuilt `libdaisy.a`; rebuild libDaisy after changing its source.
+- Main sources: `KidEngine.h` (audio, recording, looper, effects, card I/O), `KidPage.h` (gestures and lights; built for size), `KidYin.h` (pitch detection), `chompi_main.cpp` (callbacks, memory placement, boot), `hardware.h`, `ui.h`.
+- Host tests in `firmware/chompi-kid/tests/` (`sdcard`, `click`, `meta`, `trim`, plus `test_yin.cpp`) run the engine and page against a fake card and hardware.
+- The libDaisy SD fix (volatile DMA flags, upstream sync) is in all three vendored copies.
+
+---
+
+# History
+
+Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
+
+## Change log, controls-38 back to controls-17 (Dec 4–5)
+
+- **controls-38** (Steve Dec 5: "I like that"; then only takes past 7 s go to the card; not yet tried on the device):
+  - Hands-free CHOMPI takes run past 7 s onto the card, up to 60 s, and stream when played. Takes up to 7 s stay in RAM. Hold-to-record keeps its 7 s cap.
+  - Three quick yellow taps record the song (the whole output, no mic) to the card until yellow is tapped, up to 3 minutes; it lands on CHOMPI. Yellow alternates red and white meanwhile.
+  - Long sounds keep on keys (file renamed or copied on the card; effects baked from the card), survive power cycles, go through undo, and come back to CHOMPI.
+  - The effect code is now one shared function, not inlined at each use (about 6 KB back); the new features cost about 10 KB net.
+
+- **controls-37** (Steve Dec 5: "agree with your fx suggestions including stacking"; not yet tried on the device):
+  - Knob 4's pages, most fun first: echo (delay only), warble, reverb, lo-fi, filter. Tap steps through them; each keeps its own amount.
+  - Reverb is its own effect now (it used to ride with the echo). Its colour is lilac to white.
+  - CHOMPI's sound plays every effect that is turned up, stacked: lo-fi, filter, warble, echo, reverb. A page change no longer cuts tails. Keeping a sound bakes them all, then every page goes back to none.
+  - Loop layers have a reverb send into a second, loop-only reverb (SRAM, 64 KB), like the shared loop echo. Keeping a loop renders the reverb into the key's mix using that same reverb, so the loop's live reverb drops out for the moment the mix is made.
+  - .lay header v2 now stores five amounts per level (still 128 bytes; v2 never shipped).
+  - Press and turn: echo = delay time, warble = depth, filter = resonance; reverb and lo-fi have none.
+
+
+
+- **controls-36** (Steve Dec 5: "Do that"; not yet tried on the device; code space 91.4%):
+  - **Each layer keeps its own effects, played live.** A loop is never baked any more. While the knobs are on the loop, knob 4 edits one layer: the newest, or the one picked with a long press under held yellow (as for its volume). Each layer has its own lo-fi, filter and warble, and its own echo amount, which sends that layer into the loop's one shared echo (a ping-pong delay like CHOMPI's, without the reverb; its feedback follows the highest echo among the layers heard). The knob shows that layer's page and amount; a tap on knob 4 changes its page, and the other pages it has set keep playing. Holding knob 4 puts only that layer's effects back to none (the delay time, resonance and depth stay). A new layer starts dry. Muting a layer stops its echo send; the echo rings out, and is cleared 4 s after the last echo is turned down.
+  - **Kept with the loop.** The layers file (`kid_NN.lay`) is version 2: its header is 128 bytes, with each level's page and four amounts (version 1 files still open, with no effects). The mix the key plays (`kid_NN.wav`) is rendered with the effects: before the write, each layer with an effect is run through its effects and its echo after 3 s round the loop to wind them up, a chunk per main-loop pass (the loop can't be layered meanwhile). Warble is random, so its wobble in the mix isn't the one heard.
+  - **Still shared:** the echo's delay time, the filter's resonance and the warble's depth (knob 4 held and turned) are one setting for CHOMPI and every layer. When nine layers are full and the oldest two merge, the oldest one's effects are lost. CHOMPI's sound still bakes its effect when kept, as before.
+
+- **controls-35** (Steve Dec 5: "ok i think that's all good", then "long press selects"; not yet tried on the device; code space 97.9% at -O3; the page code is now built for size, 88.9%):
+  - **Green pads play loops (per-key).** A tap on a green pad swaps its loop into the looper at the next bar of the loop playing now (4 beats, or the whole loop if shorter; at once if nothing plays). The pad blinks green until then; a second tap on it calls the swap off. The loop reads back from the card at the bar, so there is a short gap while it loads (its length depends on the card and the loop). The playing loop's pad is bright green; a tap on it stops the loop (no trim display over the pads) and another starts it. A loop that isn't on a key exactly as kept (new, or a layer or an effect change since) is never swapped out: the pad plays its mix over it, as before; likewise while a loop or layer records. The swap puts the knobs on the new loop without the trim display. Chromatic mode is unchanged.
+  - **Key colours.** Keys with a sound are dim blue, keys with a loop dim green (0.3 of full), not dim white: after a CHOMPI tap in both modes, and at rest in per-key mode. Chromatic at rest keeps the note guide.
+  - **A calmer theremin** (Steve: "more ethereal and chill ... too boomy and wobbles too fast"). The wobble is slower (3 Hz, was 5.5) and shallower (0.4 semitone at full knob 2, was 0.55); it waits 0.25 s, then eases in over 0.8 s (was at once over 0.3 s). The tone is a pure sine (the faint 3rd harmonic is gone) with the right side 7 cents sharp, so the two sides drift in and out slowly. Two high-pass poles at about 330 Hz (was one at about 250) take out the boom; the lowest keys are about 8 dB quieter than before. The swell in is 80 to 200 ms with knob 2 (was 20 to 80), the fade out a little softer (gone in about 0.4 s short to 4.5 s ringing). All the values are constants at the top of the theremin section (kThere...) to tune on the device. No reverb yet.
+  - **One layer's volume.** Holding yellow, a quick tap on a layer key mutes or unmutes it (now on the release); holding it 0.6 s picks that layer and mutes nothing: it shows bright, the others step back to 0.4, and the knobs go to the loop. Then knob 6 pressed and turned sets that layer's own volume (0 to 2x); holding knob 6 puts it back to 1. A new layer, a new loop, a CHOMPI tap or a loop key brought back ends the pick. Each layer's volume is kept with the loop on its key (in the layers file header) and comes back with it. Trim stays on the whole loop.
+
+- **controls-34** (Steve Dec 5: "i think so" to moving loops to yellow, then "yeah" to the knobs following what he just made; not yet tried on the device; code space 95.2%):
+  - **The knobs follow what he just made or brought.** Recording a sound, or bringing a key's sound to CHOMPI, puts the knobs on CHOMPI's sound; starting or closing a loop, recording a layer, or bringing a loop key back puts them on the loop. Whichever light is lit full owns the knobs: CHOMPI blue, or yellow green (0.7, pulsing to full on the beat); the other dims (CHOMPI's blue to a quarter, yellow's green to 0.2). Nothing is thrown away: a sound waiting on CHOMPI stays while the loop has the knobs (it used to be dropped when the loop was picked). A CHOMPI tap with no key brings CHOMPI's sound back under the knobs. No latch or mode. While a new loop is armed or recording the trim knobs rest. Knob 1 rests while the loop has the knobs (its speed is the big knob). Knob 4's effect goes with the knobs and is baked into whichever it leaves (a layer being recorded keeps it until the layer ends). Hold yellow + knob 6 (volume) and hold yellow + big knob (fade) work as before.
+  - **Loops live on yellow.** CHOMPI, then a green loop key: the blink runs from the key to yellow, which blinks green until the loop is back in the looper (replacing the loop there). CHOMPI tap + yellow is gone; CHOMPI never shows green. Two quick yellow taps (within 0.4 s) send the loop out: yellow blinks green, a dark key takes it at once (the blink runs from yellow into the key, which fills green), a lit key after a 2 s hold (it drains, then fills green; let go early and it runs back). There is no clear from yellow. Yellow again closes the send. Two CHOMPI taps now send only CHOMPI's sound.
+  - **No layer starts late.** On a playing loop the first yellow tap starts its layer at once, as before; a second tap within 0.4 s drops that layer again and opens the send. Layers muted under held yellow now stay until the layer is sure (0.4 s), so a double tap doesn't lose them. On a stopped loop the first tap would throw the loop away for a fresh one, so there it waits 0.4 s for a second tap before arming (a key played in that 0.4 s isn't caught; a fresh loop arms and waits for its first key anyway). Arming at empty, closing a recording and stopping a layer act at once.
+
+- **controls-33** (Steve Dec 5: "yea with 1,2,4,5"; not yet tried on the device; code space 95.2%):
+  - **Verb on CHOMPI, noun on the key.** One CHOMPI tap = bring here: the keys with a sound blink (crisp, 250 ms); a tap on one brings its sound to CHOMPI at once, on the press, and a blue blink runs from the key along the white keys to CHOMPI (bottom right), which lights when it arrives. It replaces controls-23's three blinks on the picked key, in both modes. A dark key empties CHOMPI, the orange key undoes, yellow picks the loop, a loop key reopens in the looper, as before. Two taps = send out: CHOMPI blinks crisp in the colour of what it holds (blue, green for the picked loop, white when empty); the lit keys stay lit. A plain tap on a dark key saves there at once: the blink runs from CHOMPI along the white keys into the key, which fills with blue (or green) over 0.3 s as CHOMPI dims (the pour), then blinks until the card write is done, as before. Over a lit key it takes a 2 s hold: the key's colour drains for 1 s, then CHOMPI's pours in as CHOMPI dims; let go early and it runs back, twice as fast, and nothing is written. With CHOMPI empty the same hold clears the key: CHOMPI white, the key drains over 2 s. A tap on a lit key does nothing, so a stray tap can't wipe a sound. The last dark key flashes red when sent to. Yellow after two taps does nothing. Three taps arm hands-free (two in controls-32). The 1 s and 2 s holds after one tap, and the white clear blink, are gone. In per-key mode the take's pad breathes with CHOMPI after one tap and blinks with it after two; a pad's copy on CHOMPI plays on that pad (no temp pad), as before.
+  - **Recording follows the mic** (Steve: 4): while recording, CHOMPI's red is as bright as the input (a peak held about 150 ms, on a square-root curve from about -50 dBFS, a dim glow, to -6 dBFS, full). The level is tracked from the pre-roll on, so it's there when a hold becomes a recording.
+  - **Yellow's heartbeat** (Steve: 5): while the loop plays, yellow's dim green pulses brighter at the start of each beat (from the loop's beat and playhead, so it follows the loop speed), dimming with the loop fade.
+
+
+- **controls-32** (Steve Dec 5: "Code all seven"; not yet tried on the device; code space 93.5%):
+  - **Unsaved blink** (Steve: "Do that", reversing an earlier pick to drop the preview pad; his principle: the modes should differ only in chromatic vs per-key key playback): a fresh take not yet kept on a key makes CHOMPI breathe blue (a smooth fade, 2 s a breath; Steve: "i think this works"), in both modes; solid blue once kept. After a CHOMPI tap the 3 s pick window is a crisp, quick on/off blink instead, so "waiting" and "do something now" read apart. In per-key mode the take still plays on the leftmost empty pad (controls-28), which breathes in step with CHOMPI (and blinks with it in the pick window). Keeping is CHOMPI, then hold any pad. (A first try played the take on the CHOMPI tap instead; dropped, since chromatic mode has nothing like it.)
+  - **Double tap = hands-free** (Steve: "Double tap hands-free"; it was a triple tap, and two taps only ended the pick): the first tap opens the pick window, the second within 0.4 s arms hands-free, with no added wait. A third quick tap disarms it, as any tap does while armed. Emptying CHOMPI stays CHOMPI, then a dark key. The dead tap-then-hold-to-discard code (unreachable since controls-24) is removed.
+  - **Red only as a hold becomes a recording** (Steve: tapping CHOMPI to save "turns indicator red for a second", then "the transition to red should take 0.4s", "fade starts at 0.6s"): holding CHOMPI shows the pick lights, no red, for 0.6 s, then fades to full red by 1 s, the moment the hold counts as a recording (it was a dim red at once, full at 1 s). A tap never shows red. The pre-roll still captures from the press, so a recording keeps its start.
+  - **Loop volume on yellow + knob 6**, any time (the loop picked or not): 0.01 a detent, 0 to 1. It replaces the yellow + knob 4 pre/post switch, which is gone.
+  - **Effects only on CHOMPI or the picked loop** ("effects should apply to what's in the chompi editor, not everything"): knob 4's effect is on CHOMPI's sound (a waiting take, a copy of a key, the theremin), or on the loop when the loop is picked; keys, other loops and layers play dry. Keeping a sound bakes the effect in (its trimmed window plus the echo's tail, up to 3 s while room is left, then trims open fully); the loop is baked when he picks something else (each level round the loop, the end's tail over the start). After a bake knob 4's effect goes back to none, so it isn't heard twice. A layer being recorded on a picked loop is stopped first. FX pre/post is gone (the `.lay` header field is always written 0).
+  - **Auto loop rounds to whole bars** ("it's hard to play a melody over a beat"): 1, 2 or 4 beats, then whole 4-beat bars (7 beats played becomes 8; halfway goes to the longer one).
+  - **Auto beat on the first take only**: layers are left as played, and a press over a note still ringing is not moved (was held to 25 ms). A reopened loop key never straightens its layers (the header bit is still written, not read).
+  - **Seam fade** ("an unpleasant hold of a note"): when a late tap cuts the take back, only the first 40 ms past the end is mixed onto the start, fading out, instead of everything up to a re-played beat 1.
 
 - **Auto beat** (controls-31, Steve Dec 5: "i wonder if it makes sense to try to fix a wobbly beat analogous to auto tune fixing a wobbly note?", then "Build controls-31"): when the first take or a layer closes, its own audio is cut at each key press and each piece slides 75% of the way to the nearest half beat of the loop's grid (beat 1 = the loop's first frame). Three guards, his yes: every cut is a 5 ms crossfade; a move under 20 ms is skipped; and where the sound just before the press is still ringing (above a tenth of the new hit), the move is held to 25 ms so the new attack covers the seam. Pieces keep their order and stay 30 ms apart; a gap a piece leaves is silence. Only the take's own buffer changes (the straightened copy is built in a spare level buffer and swapped in), so the layers under a layer are untouched, and the original timing is not kept. It runs only when auto loop found a real beat from the keys (not on one-note or beatless loops, nor on a layer recorded off 1x speed). Layer presses are logged at their loop position. A loop key remembers whether its beat came from the keys (bit 0 of the layers file header's first reserved word), so a reopened loop's new layers are straightened too; older loop keys aren't. Yellow flashes bright green for 150 ms when a take is straightened. Always on, no control. Code space 93%.
 - **Red means recording** (controls-30, Steve Dec 5: "i get confused about recording a new loop vs playing over loops w/o adding a new layer"): the yellow key's light is red whenever what he plays is being kept: blinking red when armed, solid red while a fresh loop records, red fading across each pass while a layer records (was green). Green (dim) means the loop is just playing and nothing is kept.
@@ -36,9 +297,9 @@
 - **Throwing a waiting sound away** (controls-19, Steve Dec 4: "clearing chompi buffer doesn't go back to theremin, it seems to keep last played sample"): with one sound across the keys, the keys go back to the theremin at normal pitch (it picks an empty key, as CHOMPI then an empty key does). It used to go back to the sound picked before. With all 25 keys full, or in per-key mode, it goes back to the picked sound as before.
 - **CHOMPI is the workbench** (controls-24, Dec 5, Steve: "i've been thinking i want editing to only work on the chompi key", then "yeah let's try this"): the knobs edit only what's on CHOMPI, never a kept key in place. What's on CHOMPI: a new recording; a copy of a key's sound (CHOMPI, then a tap on a lit key copies it, with its trims, pitch, fades, volume and speed; the key keeps its original until saved); or the loop (CHOMPI, then yellow; green). Saving is a keep: CHOMPI, then hold a key (1 s on a dark key, 2 s over a lit one, as before), and the old sound goes to the undo backup. After a save the sound stays on CHOMPI as a copy of that key, so he can go on tweaking and save again. Unsaved changes are dropped when something else goes on CHOMPI (a new recording, another key, the loop). In one-sound mode the keys play what's on CHOMPI; in per-key mode the copied pad plays the copy, other pads their own sounds, empty pads stay silent. Undo (CHOMPI, then the orange key) also works with that key's copy on CHOMPI, and the copy follows the undo. Clearing a key now needs CHOMPI empty first. A kept loop sound streams from the card and can't be copied onto CHOMPI; since controls-26, CHOMPI then its key reopens it in the looper instead (below). This replaces controls-23's per-key edit (knobs changing a pad in place).
 - **Emptying CHOMPI vs recording** (controls-24, Steve Dec 4: "clearing buffer to get back to theramin collides with record"): tap CHOMPI, then hold it 2 s used to throw the waiting sound away, and a hold that started 0.4 s after the tap recorded instead. Now every CHOMPI hold records, and CHOMPI, then a tap on a dark key, empties CHOMPI (in one-sound mode the keys play the theremin again). A new recording still replaces whatever is on CHOMPI, so emptying is only needed to get back to the theremin or to clear a key.
-- **Per-key takes wait on CHOMPI** (controls-28, Steve Dec 5: "no let's just remove auto save in next pad for now"): this replaces controls-22's straight-to-a-pad. In per-key mode a new take waits on CHOMPI (blue), as in one-sound mode: nothing is written until he keeps it (CHOMPI, then a 1 s hold on a dark pad, 2 s over a lit one), and the next recording replaces it. It plays on one pad only, the leftmost empty one (skipping the undo pad while another is free), which breathes blue; every other empty pad stays silent and dark, so it never plays on every empty pad (Steve Dec 4). With 24 pads full that is the last dark pad, where a keep is still refused. Knob 1's pad tuner lights that pad. controls-25's special case (a take waits only with one pad left) is gone, since every take waits.
+- **Per-key takes wait on CHOMPI** (controls-28, Steve Dec 5: "no let's just remove auto save in next pad for now"): this replaces controls-22's straight-to-a-pad. In per-key mode a new take waits on CHOMPI (blue), as in one-sound mode: nothing is written until he keeps it (CHOMPI, then a 1 s hold on a dark pad, 2 s over a lit one), and the next recording replaces it. It plays on one pad only, the leftmost empty one (skipping the undo pad while another is free), which breathes blue with CHOMPI (controls-32); every other empty pad stays silent and dark. With 24 pads full that is the last dark pad, where a keep is still refused. Knob 1's pad tuner lights that pad. controls-25's special case (a take waits only with one pad left) is gone, since every take waits.
 - **Shorter pick window** (controls-27, Steve Dec 5: "shrink pick window to 3s"): after a CHOMPI tap the keys pick for 3 s (was 5 s), so a note he holds a few seconds later plays instead of keeping, replacing or clearing a sound.
-- **Loop keys keep their layers** (controls-26, Steve Dec 5: "Look into it", then "Build it"): keeping the loop on a key still writes `kid_NN.wav`, the mix of what's heard over its trim window, which a tap on the key streams as before. Then it writes `kid_NN.lay`: a 64-byte header (levels, which are on, length, trim start/end, auto-trim end, beat, tempo, loop volume, FX pre/post) and every kept level, muted ones too, the whole loop each (up to 9 x 12 s, about 21 MB; a short loop with a few layers is 1 to 5 MB). A layer being recorded is finished first. The levels are written straight from the looper's buffers, so yellow does nothing (no new loop or layer) until the file is done; muting layers still works. CHOMPI, then a loop key, reopens it: the loop playing now is dropped (and any sound on CHOMPI), the key and CHOMPI blink green while the levels are read back, a chunk at a time, then the loop plays from the top of its window with its layers on and off as kept, its trim, beat and volume, loop speed back to 1x, and CHOMPI is green (the loop picked). Saving it back is CHOMPI, then a 2 s hold on the key; the old wav and layers go to the undo (`kid_undo.lay` swaps with `kid_undo.wav`), and a loop key's orange glow undoes with a tap even though it's never the picked sound. A loop key from before controls-26 (no `.lay`) reopens as its mix, one level, at the knob tempo. A sound kept over a loop key removes its `.lay`. This replaces CHOMPI then a loop key in one-sound mode playing the loop on every key at that key's pitch.
+- **Loop keys keep their layers** (controls-26, Steve Dec 5: "Look into it", then "Build it"): keeping the loop on a key still writes `kid_NN.wav`, the mix of what's heard over its trim window, which a tap on the key streams as before. Then it writes `kid_NN.lay`: a 64-byte header (levels, which are on, length, trim start/end, auto-trim end, beat, tempo, loop volume, FX pre/post, always 0 since controls-32) and every kept level, muted ones too, the whole loop each (up to 9 x 12 s, about 21 MB; a short loop with a few layers is 1 to 5 MB). A layer being recorded is finished first. The levels are written straight from the looper's buffers, so yellow does nothing (no new loop or layer) until the file is done; muting layers still works. CHOMPI, then a loop key, reopens it: the loop playing now is dropped (and any sound on CHOMPI), the key and CHOMPI blink green while the levels are read back, a chunk at a time, then the loop plays from the top of its window with its layers on and off as kept, its trim, beat and volume, loop speed back to 1x, and CHOMPI is green (the loop picked). Saving it back is CHOMPI, then a 2 s hold on the key; the old wav and layers go to the undo (`kid_undo.lay` swaps with `kid_undo.wav`), and a loop key's orange glow undoes with a tap even though it's never the picked sound. A loop key from before controls-26 (no `.lay`) reopens as its mix, one level, at the knob tempo. A sound kept over a loop key removes its `.lay`. This replaces CHOMPI then a loop key in one-sound mode playing the loop on every key at that key's pitch.
 - **One key always stays dark** (controls-25, Steve Dec 5: "maybe just don't let a save on the last spare key?"): emptying CHOMPI needs a dark key to tap, so with every key full CHOMPI could never be emptied and no key could be cleared. Now a save never fills the last dark key, in either mode: CHOMPI, then a hold on the last dark key keeps nothing, and from 0.3 s the key flashes red fast (100 ms on and off) until let go. Saving over a lit key still works. In per-key mode a new take goes straight onto a pad only while two or more are dark; with one dark pad left it waits on CHOMPI (blue) and plays on that pad. An undo that would bring a sound back onto the last dark key is refused, and the tap empties CHOMPI instead. So 24 of the 25 keys can hold sounds in each mode. A card that's already full from an older build still boots with CHOMPI empty, so clearing one key then restores the spare.
 - **Layer keys** (controls-23, Steve Dec 4: "if we're going to show the loops on the keyboard, maybe they should be interactive? ... select any track to enable/disable ... this can replace the purple dial"): hold yellow and tap a layer's white key to mute it or bring it back, any layer, not just the newest; the key plays nothing and letting go of yellow doesn't count as a tap. The big knob under yellow does nothing now (the 5-click peel is gone). Each layer keeps only its own audio in its own buffer and the audio interrupt plays the sum of the layers that are on, each at 0.9 for every layer on above it (the old overdub decay), fading 10 ms when it changes. A new layer drops the muted ones for good; with all 9 in use the two oldest are merged exactly as heard. Keeping the loop on a key writes a mixdown of what's heard from its own buffer (a 10th 12 s buffer, SDRAM now 61.7 of 64 MB).
 - **Auto loop** (controls-23, Steve Dec 4: "it's too much work to align a loop. just like we have autotune, can we have auto loop that gets the timing right, but lets us adjust later with knobs?"): while the first take records, the time of each key press is logged (chords within 60 ms count once). When yellow (or blue) closes it, the beat is found from those presses: each beat length from 0.2 s to 2 s is scored by how near the presses land on its grid (anchored on the first press, a tenth of a beat of slack); of the good fits the longest wins, then it is fine-tuned by least squares, and at least 60% of the presses must sit on it. The loop is rounded to the nearest whole number of those beats: an early tap records on to it, a late tap cuts it back and mixes the notes still ringing past the end onto the start. A press on the closing beat (beat 1 played again) is faded out of the end. With fewer than two notes, or no steady beat, the loop ends where yellow was let go. The tempo knob now only sets the click (and splits a beatless loop into beats); layers already match the loop's length. (Auto beat, controls-31, now moves notes onto the beat; see above.) Trailing dead air is only trimmed when it is two beats and a second or more, so rests stay. Knobs 2 and 3 still trim freely afterwards.
@@ -56,9 +317,12 @@
 - **Battery face** (controls-17, Steve Dec 4: "it should just be the smile ... smile with green eyes when full, frown with red eyes when empty"): the boot face shows the battery with its mouth and eyes, in white keys and panel-LED eyes (PTH 2 and 4). Plenty (charged, or above 3.3 V): the smile (D#3, E3..A4, A#4), green eyes. Low (below 3.3 V): a straight mouth (E3..A4), amber eyes. Empty (below 3 V, the 15 s warning before shutdown): a frown (E3, the black keys F#3..G#4, A4) with blinking red eyes, drawn over everything; it replaces the amber flashing of every panel light. Charging: the eyes breathe. The charger chip only tells these levels apart. The teeth that showed the battery (controls of Dec 3) are gone.
 - **Debug logging:** off since the PR 6 merge. Building with `-DKID_LOG=1` turns `kid_log.txt` back on (build name, save failures, loop save and reopen times).
 
+## Original design record (Nov 27 – Dec 1)
+
+The first design brief (dated 2026-11-27), with the decisions as they were made. Much of it is superseded by the change log above and the spec at the top.
 ---
 
-## 1. Hardware map (verified from `code/src/hardware.h`, `NormalPage.h`, `ui.h`)
+### 1. Hardware map (verified from `code/src/hardware.h`, `NormalPage.h`, `ui.h`)
 
 The physical device, as the firmware sees it:
 
@@ -80,7 +344,7 @@ The physical device, as the firmware sees it:
 
 ---
 
-## 2. What stock TAPE does (why it's too complicated for a 4-year-old)
+### 2. What stock TAPE does (why it's too complicated for a 4-year-old)
 
 TAPE v2.0 is a 7-voice sampler + varispeed tape looper, and every control does 2–3 different things depending on hidden state:
 
@@ -107,7 +371,7 @@ TAPE v2.0 is a 7-voice sampler + varispeed tape looper, and every control does 2
 
 ---
 
-## 3. What the kid firmware KEEPS
+### 3. What the kid firmware KEEPS
 
 One mode. Every control does exactly one thing, always, from any state.
 
@@ -131,7 +395,7 @@ One mode. Every control does exactly one thing, always, from any state.
 
 ---
 
-## 4. What it DROPS
+### 4. What it DROPS
 
 - **Modes.** No JAMMI / CUBBI / MIDI switching. One mode, forever.
 - **The shift menu entirely.** No `MenuPage`. The CHOMPI key never opens a menu.
@@ -147,7 +411,7 @@ One mode. Every control does exactly one thing, always, from any state.
 
 ---
 
-## 5. The safety rule (the one that matters most)
+### 5. The safety rule (the one that matters most)
 
 > **Power-on always lands in the same working state, and there is no way to get stuck, erase anything, or enter a menu by accident.**
 
@@ -163,7 +427,7 @@ Concretely:
 
 ---
 
-## 6. Which base to build on — WAVE vs stripped TAPE
+### 6. Which base to build on — WAVE vs stripped TAPE
 
 **Recommendation: build on WAVE's skeleton, with a fresh minimal sampler engine.**
 
@@ -185,7 +449,7 @@ Concretely:
 
 ---
 
-## 7. Open questions for Steve
+### 7. Open questions for Steve
 
 1. **Preload sounds:** factory sounds are out (Steve Nov 27 — "never mind the factory sounds"). The device is about George's own recordings. No curated sample set needed.
 2. **Keyboard model:** one sound played chromatically like a piano (recommended — the model George knows), or one different sound per key like a drum pad (CUBBI-style)? Could also be: chromatic by default, since that's the musical one.
@@ -197,12 +461,12 @@ Concretely:
 8. **Toggle switch:** inert in v1. (Steve Nov 27: a latching switch can't be a store mode — nothing gets a 4-year-old to flip it back. The store gesture is a hold on the slot key itself.)
 9. **Name:** the firmware needs a name for the build (it lives on the SD card as `CHOMPI.bin` either way; the name is just for us).
 10. **Christmas logistics:** is the plan to flash this before wrapping, with stock TAPE as a fallback on the card if the kid build has issues?
-11. **FX routing — DECIDED (Steve Dec 1): pre/post looper FX, default post.** The FX knob (knob 4) affects the master output by default — live keys and the loop together, what he hears is what he gets — and the loop records the dry mix, so the live FX stays live on the loop instead of being baked in twice. A loop can also be recorded PRE: hold the yellow loop button and turn knob 4 to toggle the setting for the next loop (once per hold — the first turn flips it; the turn suppresses yellow's tap / undo / delete-all for that hold, like a turn suppresses a knob's reset). In pre mode the loop records the post-FX master — whatever FX is on at record time is baked into the loop audio — and at playback the loop bypasses the master FX, so the baked effect is what you hear with no doubling. Live keys still go through the master FX. The setting is per-loop: a new loop takes the current setting at record time (the first note); clearing the loop resets the setting to post. Switching the setting does not change an already-recorded loop. The overdub tap follows the loop's recorded mode (the FX is stateful and is applied once per block, so the tap and the playback routing must agree within a block — in the normal case the setting is not switched mid-loop, so this matches "the tap follows the current setting"). Record-time caveat: switching to pre AFTER recording a loop does nothing for that loop (it is dry, and bypassing the master FX just makes it play dry) — pre is a record-time decision. The loop LED shows the mode: dim amber for a pre-mode loop (dim red for post, unchanged), and while holding yellow + turning knob 4 it shows the pending setting (amber = pre, dim red = post). Recording stays solid red (the metronome now blinks on knob 1's LED — see the timing-display section) and armed stays dim red — the mode becomes visible once the loop is playing. A loop stored into a slot stores the loop as heard (a pre-mode loop's baked FX is already in the audio); the stored slot is a normal loop slot — when played from the slot it goes through the master FX like any other slot voice, so a stored pre-loop can double up on FX if the knob is up (turn the FX down when playing it back). Session-only, not stored in kid_meta.bin.
+11. **FX routing — DECIDED (Steve Dec 1), REPLACED by controls-32 (effects only on CHOMPI or the picked loop, baked in): pre/post looper FX, default post.** The FX knob (knob 4) affects the master output by default — live keys and the loop together, what he hears is what he gets — and the loop records the dry mix, so the live FX stays live on the loop instead of being baked in twice. A loop can also be recorded PRE: hold the yellow loop button and turn knob 4 to toggle the setting for the next loop (once per hold — the first turn flips it; the turn suppresses yellow's tap / undo / delete-all for that hold, like a turn suppresses a knob's reset). In pre mode the loop records the post-FX master — whatever FX is on at record time is baked into the loop audio — and at playback the loop bypasses the master FX, so the baked effect is what you hear with no doubling. Live keys still go through the master FX. The setting is per-loop: a new loop takes the current setting at record time (the first note); clearing the loop resets the setting to post. Switching the setting does not change an already-recorded loop. The overdub tap follows the loop's recorded mode (the FX is stateful and is applied once per block, so the tap and the playback routing must agree within a block — in the normal case the setting is not switched mid-loop, so this matches "the tap follows the current setting"). Record-time caveat: switching to pre AFTER recording a loop does nothing for that loop (it is dry, and bypassing the master FX just makes it play dry) — pre is a record-time decision. The loop LED shows the mode: dim amber for a pre-mode loop (dim red for post, unchanged), and while holding yellow + turning knob 4 it shows the pending setting (amber = pre, dim red = post). Recording stays solid red (the metronome now blinks on knob 1's LED — see the timing-display section) and armed stays dim red — the mode becomes visible once the loop is playing. A loop stored into a slot stores the loop as heard (a pre-mode loop's baked FX is already in the audio); the stored slot is a normal loop slot — when played from the slot it goes through the master FX like any other slot voice, so a stored pre-loop can double up on FX if the knob is up (turn the FX down when playing it back). Session-only, not stored in kid_meta.bin.
 12. **Resample (decided Nov 28, Steve):** recording the device's own output into a slot. **Mechanism confirmed from TAPE source (Nov 28):** the tap is straightforward — in the audio callback, after the looper and FX have been applied to the master output buffer, copy that buffer into the record input instead of the mic, scaled by a gain envelope (fonepole, ~1ms) that fades in/out to avoid clicks. The mic is excluded from the resample path. **Source selection: automatic** — hold CHOMPI records what's playing: if a loop is playing, the source is the master output (all loop layers mixed, plus live keys, plus FX); if nothing is playing, it's the mic. No toggle, no volume knob, no menu. The CHOMPI LED is solid red while recording either way — it doesn't distinguish mic from output; the source is determined by whether a loop is playing. The only tradeoff: he can't record his live voice *over* a playing loop, since the mic isn't in the output path.
 
 ---
 
-## 8. File map (where things live, for the build turn)
+### 8. File map (where things live, for the build turn)
 
 ```
 firmware/chompi-wave/code/src/
@@ -227,7 +491,7 @@ firmware/card-profiles/tape-2.0/  factory samples (jammi_*/cubbi_*, 48 kHz 16-bi
 
 ---
 
-## 9. Build notes (v1, built Nov 28, 2026; v1 figures, see "Current state" for today's)
+### 9. Build notes (v1, built Nov 28, 2026; v1 figures, see "Current state" for today's)
 
 Built on branch `chompi-kid` (from `chompi-linux-and-sd-fixes`, so it inherits the libDaisy SD volatile/SdErrorFlag fix). WAVE skeleton copied to `firmware/chompi-kid`; the wavetable engine replaced with a minimal sampler (`KidEngine.h`, 14 slots + temp + loop + snapshot in SDRAM) and a single UI page (`KidPage.h`); `ui.h` and `chompi_main.cpp` slimmed to match. TAPE sources were reference only — nothing transplanted.
 
@@ -262,7 +526,7 @@ Built on branch `chompi-kid` (from `chompi-linux-and-sd-fixes`, so it inherits t
 
 ---
 
-## 10. Toggle modes + timing (Steve, Nov 28; built since, see "Current state")
+### 10. Toggle modes + timing (Steve, Nov 28; built since, see "Current state")
 
 **Toggle switch flips the keyboard mode** (Steve Nov 28). This is NOT a sequencer — both modes are live playing (press a key, a sound plays now); the toggle only changes *which* sound a key plays.
 

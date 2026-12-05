@@ -148,7 +148,7 @@ int main(){
     float peak=0; for(int b=0;b<2000;b++){ Run(1); for(size_t i=0;i<BS;i++) peak=fmaxf(peak,fabsf(outb[0][i])); }
     printf("  echo turned back up with nothing playing: peak %.5f\n", peak);
     Check(peak<1e-3f, "FX: turning the echo back up doesn't replay an old echo");
-    Check(KidEngine::FxNeutral(2)==.5f && eng->GetFxAmount(2)==.5f, "FX: the filter starts open (its off is the middle)");
+    Check(KidEngine::FxNeutral(kFxFilter)==.5f && eng->GetFxAmount(kFxFilter)==.5f, "FX: the filter starts open (its off is the middle)");
     auto note_peak=[&](int key){ float pk=0; eng->QueueNoteOn(key,60); for(int b=0;b<400;b++){ Run(1); for(size_t i=0;i<BS;i++) pk=fmaxf(pk,fabsf(outb[0][i])); } eng->QueueNoteOff(key); Run(2000); return pk; };
     eng->SetFxAmount(0,0.f); Run(8000);
     const float dpk0=note_peak(24);

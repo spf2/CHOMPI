@@ -35,7 +35,11 @@ SdmmcHandler sdmmc;
 FatFSInterface fsi;
 
 daisysp::Reverb DSY_DTCMRAM_BSS reverb;
+daisysp::Reverb loop_reverb; // controls-37: the loop's own reverb (SRAM)
 chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS del_mem[kKidDelayFrames];
+// controls-36: the loop's own echo, and the one a keep renders with.
+chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS loop_del_mem[kKidDelayFrames];
+chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS mix_del_mem[kKidDelayFrames];
 
 // Slot / temp / loop / snapshot / stream audio, all in SDRAM (64 MB total):
 //   25 slots x 7 s + temp and pre-roll (7 s each) + 9 loop levels
@@ -46,6 +50,10 @@ int16_t DSY_SDRAM_BSS loop_mem[kKidLoopBuffers * kKidLoopFrames * 2]; // first l
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
 int16_t DSY_SDRAM_BSS undo_mem[kKidSlotFrames * 2]; // the last cleared/overwritten sound (controls-22)
+// controls-38: long takes and the song pass through a 4 s ring on their
+// way to the card; a long sound kept from the card goes through a chunk.
+alignas(32) int16_t DSY_SDRAM_BSS long_ring_mem[kKidLongRingFrames * 2];
+alignas(32) int16_t DSY_SDRAM_BSS long_scratch_mem[4096 * 2];
 
 volatile bool booting = true;
 uint32_t uit, now;
@@ -180,6 +188,8 @@ int main(void)
                 &stream_mem[0],
                 &preroll_mem[0],
                 &undo_mem[0]);
+    engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0], &loop_reverb);
+    engine.SetLongMem(&long_ring_mem[0], &long_scratch_mem[0]);
 
     now = daisy::System::GetNow();
     uit = now;
