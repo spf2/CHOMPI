@@ -2774,13 +2774,29 @@ public:
     // Layers turned off are dropped for good first. With all 9 in use,
     // the two oldest merge into one (exactly as heard) to make room.
     // Main loop only.
-    void StartOverdub()
+    // controls-34: keep_muted leaves the muted layers in place for now (a
+    // second yellow tap may drop the new layer again); DropMutedLayers then
+    // drops them, as here, once the layer is sure. With all levels in use
+    // they go at once.
+    void StartOverdub(bool keep_muted = false)
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
+        if(keep_muted && lvl_count_ < kKidLoopLevels)
+        {
+            int16_t* nb = lvl_mem_[lvl_count_]; // a free buffer
+            std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
+            lay_mask_ = (uint16_t)(lay_mask_ | (1u << lvl_count_));
+            lvl_count_++;
+            lvl_on_++;
+            lay_overdub_ = nb;
+            PostLayerPlan();
+            BeginOverdubPlay();
+            return;
+        }
         int16_t* kept[kKidLoopLevels];
         int16_t* freeb[kKidLoopLevels];
         int nk = 0, nf = 0;
@@ -2810,6 +2826,37 @@ public:
         loop_.mem = lvl_mem_[0];
         lay_overdub_ = nb;
         PostLayerPlan();
+        BeginOverdubPlay();
+    }
+    // Drop the muted layers for good, keeping the others in order (what
+    // StartOverdub has always done first).
+    void DropMutedLayers()
+    {
+        const uint16_t all = (uint16_t)((1u << lvl_count_) - 1u);
+        if(lvl_count_ == 0 || lay_mask_ == all || lay_mask_ == 0 || LoopLocked())
+            return;
+        int16_t* kept[kKidLoopLevels];
+        int16_t* freeb[kKidLoopLevels];
+        int nk = 0, nf = 0;
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            if(lay_mask_ & (1u << i)) kept[nk++] = lvl_mem_[i];
+            else freeb[nf++] = lvl_mem_[i];
+        }
+        for(int i = lvl_count_; i < kKidLoopLevels; i++)
+            freeb[nf++] = lvl_mem_[i];
+        int k = 0;
+        for(int i = 0; i < nk; i++) lvl_mem_[k++] = kept[i];
+        for(int i = 0; i < nf; i++) lvl_mem_[k++] = freeb[i];
+        lvl_count_ = nk;
+        lay_mask_ = (uint16_t)((1u << nk) - 1u);
+        lvl_on_ = nk;
+        loop_.mem = lvl_mem_[0];
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+    }
+    void BeginOverdubPlay()
+    {
         // From paused (or mid wind-down): play and layer, like TAPE. The
         // tape is put straight to full speed so the first layer isn't
         // squashed onto the stopped spot (Dec 3: before, yellow while
@@ -2948,6 +2995,30 @@ public:
         }
         if(max_peak > 0.f)
             for(size_t s = 0; s < kKidWaveSlices; s++) loop_wave_peaks_[s] /= max_peak;
+    }
+    // controls-34: a second yellow tap right after the first drops the
+    // layer the first one started (the double tap sends the loop out).
+    void CancelOverdub()
+    {
+        if(loop_state_ != KidLoopState::OVERDUBBING) return;
+        loop_state_ = KidLoopState::PLAYING; // the ISR stops writing first
+        if(lay_overdub_ == nullptr || lvl_count_ < 2 || lvl_mem_[lvl_count_ - 1] != lay_overdub_)
+            return;
+        isr_overdub_mem_ = nullptr;
+        lay_overdub_ = nullptr;
+        lvl_count_--;
+        lay_mask_ = (uint16_t)(lay_mask_ & ((1u << lvl_count_) - 1u));
+        lvl_on_ = 0;
+        for(int i = 0; i < lvl_count_; i++)
+            if(lay_mask_ & (1u << i)) lvl_on_++;
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+    }
+    // A loop that can go to a key: one is heard (playing, layering or
+    // paused).
+    inline bool LoopSendable() const
+    {
+        return !loop_.Empty() && !IsLoopSilent() && (IsLoopPlaying() || IsLoopPaused());
     }
     void StopOverdub()
     {
@@ -3442,9 +3513,11 @@ public:
         {
             // CHOMPI, then hold a key: keeps the waiting sound there,
             // over whatever the key had.
-            if(temp_waiting_ && !temp_.Empty())
+            // controls-34: CHOMPI sends only its sound, yellow only the
+            // loop (both can be there at once).
+            if(!store_keep_loop_ && temp_waiting_ && !temp_.Empty())
                 store_kind_ = StoreKind::TEMP;
-            else if(!loop_.Empty() && !IsLoopSilent() && (IsLoopPlaying() || IsLoopPaused()))
+            else if(store_keep_loop_ && LoopSendable())
                 store_kind_ = StoreKind::LOOP; // what's heard: the levels that are on
             else
                 return false;
@@ -3610,10 +3683,11 @@ public:
         return true;
     }
     // CHOMPI, then hold a key 1 s: keep the waiting sound there.
-    void RequestKeep(int slot)
+    void RequestKeep(int slot, bool loop = false)
     {
         if(slot >= 0 && slot < (int)kKidNumSlots)
         {
+            store_keep_loop_ = loop;
             store_request_kind_ = StoreRequest::KEEP;
             store_bake_checked_ = false;
             store_request_slot_ = slot;
@@ -3819,7 +3893,7 @@ public:
         if(store_request_kind_ == StoreRequest::KEEP && !store_bake_checked_)
         {
             store_bake_checked_ = true;
-            if(RequestBake(temp_waiting_ ? BakeKind::TEMP : BakeKind::LOOP))
+            if(RequestBake(store_keep_loop_ ? BakeKind::LOOP : BakeKind::TEMP))
                 return false;
         }
         if(IsBaking())
@@ -4234,7 +4308,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-33";
+    static constexpr const char* kKidFwTag = "controls-34";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -6681,6 +6755,7 @@ private:
     bool      save_meta_pending_ = false;
     StoreKind store_kind_ = StoreKind::NONE;
     StoreRequest store_request_kind_ = StoreRequest::KEEP;
+    bool      store_keep_loop_ = false; // controls-34: the keep is the loop's
     int       store_slot_ = 0;
     const KidBuffer* store_src_ = nullptr;
     size_t    store_src_offset_ = 0;

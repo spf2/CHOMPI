@@ -22,9 +22,10 @@
  *                              back in the looper
  *        tap a dark key     -> empty CHOMPI (one sound: the theremin)
  *        tap the orange key -> undo the last clear or overwrite
- *        tap yellow         -> the knobs edit the loop
- *      Two taps = send out: CHOMPI blinks (blue a sound, green the loop,
- *      white empty). Then:
+ *        tap a green key    -> its loop goes back in the looper (the
+ *                              blink runs to yellow)
+ *      Two taps = send out: CHOMPI blinks (blue a sound, white empty).
+ *      Then:
  *        tap a dark key     -> CHOMPI's sound goes there (the blink runs
  *                              from CHOMPI into the key, which fills)
  *        hold a lit key 2 s -> CHOMPI's sound over it, or, CHOMPI empty,
@@ -36,7 +37,15 @@
  *      disarms it.
  *    - Yellow tap: arm a loop (it starts at the first key), close it on
  *      the beat (auto loop: the beat is found from the keys played), or
- *      start / stop a layer. Hold yellow: the white keys from the left
+ *      start / stop a layer. Two quick yellow taps (controls-34) send the
+ *      loop out as two CHOMPI taps send a sound: yellow blinks green, a
+ *      dark key takes it, a lit key after a 2 s hold (never a clear).
+ *      CHOMPI holds only sounds now; the loop lives on yellow.
+ *    - The knobs edit what was just made or brought (controls-34): a
+ *      sound recorded or brought to CHOMPI, or a loop or layer recorded
+ *      (or a loop key brought back). The light lit full owns them (CHOMPI
+ *      blue, yellow green); the other dims. A CHOMPI tap brings its sound
+ *      back under them. Hold yellow: the white keys from the left
  *      show the layers (first loop, then each layer), bright green = on,
  *      dim = off; tap one to turn it off or back on. A new layer or loop
  *      drops what was turned off, and at silence yellow starts a new
@@ -174,9 +183,9 @@ namespace chompi
             // (controls-19, Steve Dec 4: "trim shows a visual but doesn't
             // change the audio. thst should never happen"). They go back
             // to the waiting or picked sound.
-            if(loop_picked_ && (engine_->IsLoopEmpty() || engine_->IsLoopArmed()
-                                || engine_->IsLoopSilent()
-                                || engine_->GetLoopState() == KidLoopState::RECORDING))
+            // controls-34: a loop just started (armed or recording) keeps
+            // the knobs, so they're on it the moment it closes.
+            if(loop_picked_ && (engine_->IsLoopEmpty() || engine_->IsLoopSilent()))
                 loop_picked_ = false;
             prev_temp_recording_ = rec;
             // Knobs 2/3 sync to the active page's target (trim or
@@ -297,6 +306,10 @@ namespace chompi
                         last_chompi_tap_time_ = now;
                         if(chompi_taps_ <= 2)
                         {
+                            // controls-34 (Steve: "yeah"): touching CHOMPI
+                            // brings its sound back under the knobs.
+                            FocusSample();
+                            send_loop_ = false;
                             pick_mode_ = chompi_taps_ == 1 ? PickMode::BRING : PickMode::SEND;
                             select_armed_until_ = now + kSelectWindowMs;
                             select_shown_at_ = now; // lit at once (controls-18)
@@ -337,19 +350,13 @@ namespace chompi
                     // Hold yellow + tap a white key (controls-23): that
                     // loop layer off or back on, the first loop on the
                     // leftmost key. Plays nothing.
-                    // After a CHOMPI tap, yellow held past a tap is a
-                    // layer hold too (Dec 4, Steve: "the current loop
-                    // doesn't show up as a green layer"); a layer tap
-                    // then cancels the loop pick.
-                    if(loop_held_ && (!loop_pick_press_
-                                      || now - loop_press_time_ >= kLayerShowMs))
+                    if(loop_held_)
                     {
                         const int w = white_key_num[buttonID] - 1;
                         if(w >= 0 && w < engine_->GetLoopLayerCount())
                         {
                             engine_->ToggleLoopLayer(w);
                             loop_peeled_ = true; // yellow's release: no tap
-                            loop_pick_press_ = false;
                             layer_key_ = (int)buttonID;
                             return true;
                         }
@@ -377,19 +384,25 @@ namespace chompi
                         }
                         if(slot < 0 || slot >= 25)
                             return true;
+                        // controls-34: after two yellow taps it's the loop
+                        // going out (over a lit key only, never a clear).
+                        const bool can_send = SendCan();
                         if(engine_->SlotHasRecording(slot))
                         {
+                            if(send_loop_ && !can_send)
+                                return true;
                             // Over a sound (or, CHOMPI empty, clearing it):
                             // the key drains, then fills, while held.
                             store_pending_ = true;
                             store_key_ = (int)buttonID;
                             store_slot_ = slot;
                             store_key_time_ = now;
-                            store_keep_ = CanKeep();
+                            store_keep_ = can_send;
+                            store_loop_ = send_loop_;
                             SendHoldColours(slot, send_old_, send_new_);
                             return true;
                         }
-                        if(!CanKeep())
+                        if(!can_send)
                             return true; // nothing on CHOMPI to send
                         if(LastDarkKey(slot))
                         {
@@ -483,24 +496,23 @@ namespace chompi
             {
                 if(pressed)
                 {
-                    // Two CHOMPI taps, then yellow: the loop can't take a
-                    // sound, so the send ends and yellow does nothing.
-                    if(now < select_armed_until_ && pick_mode_ == PickMode::SEND)
+                    // Two yellow taps, then yellow again: the send ends
+                    // and this press does nothing else.
+                    if(now < select_armed_until_ && send_loop_)
                     {
                         select_armed_until_ = 0;
-                        chompi_taps_ = 0;
                         loop_swallow_ = true;
                         return true;
                     }
+                    // A CHOMPI window just closes: yellow is the loop's
+                    // own key (controls-34, CHOMPI tap + yellow is gone).
+                    select_armed_until_ = 0;
+                    chompi_taps_ = 0;
                     loop_held_ = true;
                     loop_press_time_ = now;
                     loop_turned_ = false;
                     loop_peeled_ = false;
                     peel_acc_ = 0;
-                    // CHOMPI, then yellow: pick the loop for the knobs.
-                    loop_pick_press_ = now < select_armed_until_;
-                    if(loop_pick_press_)
-                        select_armed_until_ = 0;
                 }
                 else if(released)
                 {
@@ -512,18 +524,10 @@ namespace chompi
                     loop_held_ = false;
                     if(loop_peeled_)
                     {
-                        // Hold yellow + turn the big knob: the turn was
-                        // the gesture, so no tap, pick or layer.
+                        // Hold yellow + turn the big knob, or a layer key:
+                        // the turn or key was the gesture, so no tap.
                         loop_peeled_ = false;
-                        loop_pick_press_ = false;
                         loop_turned_ = false;
-                    }
-                    else if(loop_pick_press_)
-                    {
-                        // Held until the layer keys lit: a look, not a pick.
-                        loop_pick_press_ = false;
-                        if(now - loop_press_time_ < kLayerShowMs)
-                            PickLoop();
                     }
                     else if(loop_turned_)
                     {
@@ -533,11 +537,12 @@ namespace chompi
                     }
                     else if(now - loop_press_time_ < kLayerShowMs)
                     {
-                        // A tap: arm / close / overdub. Held until the
-                        // layer keys light (to look at them) and let go,
-                        // it does nothing (Dec 4: a look under 1 s used
-                        // to count as a tap and start a layer).
-                        ToggleLoopRecord();
+                        // A tap: arm / close / layer; two quick taps send
+                        // the loop out. Held until the layer keys light (to
+                        // look at them) and let go, it does nothing (Dec 4:
+                        // a look under 1 s used to count as a tap and start
+                        // a layer).
+                        LoopTap(now);
                     }
                 }
                 return true;
@@ -698,8 +703,10 @@ namespace chompi
                     tempo_pos_ = daisysp::fclamp(tempo_pos_ + (float)turns * .01f, 0.f, 1.f);
                     ApplyKnob(0);
                 }
-                else if(!engine_->TempWaiting() && !SynthPicked())
+                else if((!engine_->TempWaiting() && !SynthPicked()) || loop_picked_)
                 {
+                    // controls-34: the loop's speed is the big knob, so
+                    // with the loop under the knobs knob 1 rests.
                     // controls-24: knob 1 edits only what's on CHOMPI (or
                     // the theremin, which isn't a kept sound). Nothing on
                     // CHOMPI: nothing to turn.
@@ -798,7 +805,6 @@ namespace chompi
                         enc_values_[5] = loop_vol_;
                 }
                 loop_turned_ = true;
-                loop_pick_press_ = false;
                 return true;
             }
             if(encoderID == 3 && knob_hold_[3].held)
@@ -834,7 +840,6 @@ namespace chompi
                 engine_->SetLayerFade(engine_->GetLayerFade()
                                       - (float)turns * .01f);
                 loop_peeled_ = true;
-                loop_pick_press_ = false;
                 return true;
             }
             if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
@@ -1210,7 +1215,7 @@ namespace chompi
                         tempo_pos_ = .5f; // 60 + .5*80 = 100 BPM
                         ApplyKnob(0);
                     }
-                    else if(engine_->TempWaiting() || SynthPicked()) // controls-24: only CHOMPI's sound
+                    else if((engine_->TempWaiting() && !loop_picked_) || SynthPicked()) // controls-24: only CHOMPI's sound
                         SetKeysSpeedKnob(TunedKeysKnob()); // in tune, else 1x
                     break;
                 case 1:
@@ -1338,6 +1343,67 @@ namespace chompi
             }
         }
 
+        // ---- yellow taps (controls-34) ----
+        // One tap: arm, close or layer, as before, at once. Two quick taps
+        // (within kDoubleTapMs): send the loop out to a key, like two
+        // CHOMPI taps send its sound (Steve: "i think so"). Playing, the
+        // first tap still starts its layer at once and the second drops
+        // it again, so a layer never starts late. Stopped, the first tap
+        // would throw the loop away for a fresh one, so it waits out the
+        // double tap window (a new loop arms first anyway).
+        void LoopTap(uint32_t now)
+        {
+            if(yellow_taps_ == 1 && now - last_yellow_tap_ <= kDoubleTapMs)
+            {
+                yellow_taps_ = 0;
+                if(yellow_deferred_)
+                    yellow_deferred_ = false;
+                else if(yellow_layer_started_)
+                    engine_->CancelOverdub();
+                yellow_layer_started_ = false;
+                if(LoopCanGo())
+                {
+                    FocusLoop();
+                    pick_mode_ = PickMode::SEND;
+                    send_loop_ = true;
+                    chompi_taps_ = 0;
+                    select_armed_until_ = now + kSelectWindowMs;
+                    select_shown_at_ = now;
+                    loop_send_t0_ = now;
+                    HideTimingDisplay();
+                }
+                return;
+            }
+            yellow_taps_ = 0;
+            yellow_deferred_ = false;
+            if(yellow_layer_started_)
+                engine_->DropMutedLayers();
+            yellow_layer_started_ = false;
+            if(engine_->LoopLocked())
+                return;
+            const KidLoopState ls = engine_->GetLoopState();
+            const bool heard = LoopCanGo();
+            if(heard && engine_->IsLoopStopping())
+            {
+                yellow_deferred_ = true;
+                yellow_taps_ = 1;
+                last_yellow_tap_ = now;
+                return;
+            }
+            ToggleLoopRecord();
+            if(heard && (ls == KidLoopState::PLAYING || ls == KidLoopState::OVERDUBBING))
+            {
+                yellow_taps_ = 1;
+                last_yellow_tap_ = now;
+                yellow_layer_started_ = ls == KidLoopState::PLAYING;
+            }
+        }
+        // A heard loop yellow could send to a key.
+        bool LoopCanGo() const
+        {
+            return engine_->LoopSendable() && !engine_->LoopLocked();
+        }
+
         void ToggleLoopRecord()
         {
             // controls-26: while the loop goes to or comes back from a key,
@@ -1346,9 +1412,11 @@ namespace chompi
                 return;
             switch(engine_->GetLoopState())
             {
-                case KidLoopState::EMPTY: engine_->StartLoopRecord(); break;
+                // controls-34 (Steve: "yeah"): what yellow starts, the
+                // knobs edit: a new loop, a layer, the loop just closed.
+                case KidLoopState::EMPTY: engine_->StartLoopRecord(); FocusLoop(); break;
                 case KidLoopState::ARMED: engine_->CancelLoopRecord(); break;
-                case KidLoopState::RECORDING: engine_->RequestLoopClose(); break;
+                case KidLoopState::RECORDING: engine_->RequestLoopClose(); FocusLoop(); break;
                 case KidLoopState::PLAYING:
                 case KidLoopState::PAUSED:
                     // Every layer turned off, or the loop stopped with blue
@@ -1357,14 +1425,12 @@ namespace chompi
                     // starts a new loop and the old one is gone. Only a
                     // playing loop takes a layer.
                     if(engine_->IsLoopSilent() || engine_->IsLoopStopping())
-                    {
                         engine_->StartLoopRecord();
-                        loop_picked_ = false;
-                    }
                     else
-                        engine_->StartOverdub();
+                        engine_->StartOverdub(true); // muted layers go once it's sure (LoopTap)
+                    FocusLoop();
                     break;
-                case KidLoopState::OVERDUBBING: engine_->StopOverdub(); break; // like TAPE: yellow turns layering off
+                case KidLoopState::OVERDUBBING: engine_->StopOverdub(); FocusLoop(); break; // like TAPE: yellow turns layering off
             }
         }
 
@@ -1421,6 +1487,23 @@ namespace chompi
         void TickHolds()
         {
             const uint32_t now = now_;
+
+            // ---- a layer started by a yellow tap, no second tap came ----
+            // Now it's sure: the muted layers go, as they always did when
+            // a layer started (controls-34 keeps them until here).
+            if(yellow_layer_started_ && now - last_yellow_tap_ > kDoubleTapMs)
+            {
+                yellow_layer_started_ = false;
+                yellow_taps_ = 0;
+                engine_->DropMutedLayers();
+            }
+            // ---- a yellow tap on a stopped loop, no second tap came ----
+            if(yellow_deferred_ && now - last_yellow_tap_ > kDoubleTapMs)
+            {
+                yellow_deferred_ = false;
+                yellow_taps_ = 0;
+                ToggleLoopRecord();
+            }
 
             // ---- key watch (controls-16) ----
             // A key that is up must never leave a theremin (or a held,
@@ -1491,16 +1574,16 @@ namespace chompi
             // the main loop (PollBeginStore).
             if(store_pending_ && now - store_key_time_ >= kClearHoldMs)
             {
-                if(store_keep_ && CanKeep())
+                if(store_keep_ && (store_loop_ ? LoopCanGo() : CanKeep()))
                 {
-                    engine_->RequestKeep(store_slot_);
+                    engine_->RequestKeep(store_slot_, store_loop_);
                     store_blink_key_ = store_key_;
+                    store_blink_loop_ = store_loop_;
                     store_blink_start_ = now; // poured already
                     store_blink_until_ = now;
                     store_solid_until_ = 0;
-                    loop_picked_ = false;
                 }
-                else if(!store_keep_ && engine_->SlotHasRecording(store_slot_))
+                else if(!store_keep_ && !store_loop_ && engine_->SlotHasRecording(store_slot_))
                     engine_->RequestClear(store_slot_);
                 store_pending_ = false;
                 store_key_ = -1;
@@ -1520,10 +1603,18 @@ namespace chompi
             // (controls-32, Dec 5, Steve: "effects should apply to what's
             // in the chompi editor, not everything"). Picking something
             // else after the loop bakes the effect into the loop first.
-            if(fx_loop_was_picked_ && !loop_picked_)
+            // controls-34: the knobs now move between CHOMPI's sound and
+            // the loop with what he last made, so the effect is baked into
+            // whichever it leaves (a layer being recorded keeps it until
+            // the layer ends, as a bake would stop the layer).
+            const bool fx_loop = loop_picked_
+                || (fx_loop_was_picked_ && engine_->GetLoopState() == KidLoopState::OVERDUBBING);
+            if(fx_loop_was_picked_ && !fx_loop)
                 engine_->RequestBake(KidEngine::BakeKind::LOOP);
-            fx_loop_was_picked_ = loop_picked_;
-            engine_->SetFxOnLoop(loop_picked_);
+            else if(!fx_loop_was_picked_ && fx_loop)
+                engine_->RequestBake(KidEngine::BakeKind::TEMP);
+            fx_loop_was_picked_ = fx_loop;
+            engine_->SetFxOnLoop(fx_loop);
             if(engine_->BakeCount() != seen_bake_count_)
             {
                 // Baked into the sound (or loop): the knob starts clean.
@@ -1539,7 +1630,7 @@ namespace chompi
                 seen_reopen_count_ = engine_->LoopReopenCount();
                 ResetKnob(4); // loop speed 1x, as for a new loop
                 loop_vol_ = engine_->GetLoopVolTarget();
-                PickLoop(); // CHOMPI green: the knobs edit it
+                PickLoop(); // yellow lit: the knobs edit it
             }
             // ---- an undo landed: the knobs follow the sound back ----
             if(engine_->UndoCount() != seen_undo_count_)
@@ -1626,10 +1717,16 @@ namespace chompi
         // A key with a sound: pick it (a waiting sound is dropped). A tap
         // never overwrites a kept sound.
         // A sound to keep: one waiting, or the loop picked with CHOMPI.
+        // controls-34: CHOMPI holds only sounds; the loop lives on yellow.
         bool CanKeep() const
         {
-            return engine_->TempWaiting()
-                || (loop_picked_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent());
+            return engine_->TempWaiting();
+        }
+        // What the open send window would send: the loop after two yellow
+        // taps, CHOMPI's sound after two CHOMPI taps.
+        bool SendCan() const
+        {
+            return send_loop_ ? LoopCanGo() : CanKeep();
         }
         void KeyTap(int slot, int key)
         {
@@ -1692,11 +1789,14 @@ namespace chompi
                 // read from the card; then CHOMPI is green (the loop
                 // picked), holding yellow shows its layers and the knobs
                 // trim it. A plain tap on the key still plays the mix.
+                // controls-34: the blink travels to yellow, the loop's
+                // home, not CHOMPI (Steve: "i think so").
                 if(engine_->RequestLoopReopen(slot))
                 {
                     reopen_key_ = key;
-                    reopen_blink_start_ = now_;
-                    reopen_blink_until_ = now_ + kReopenBlinkMinMs;
+                    reopen_blink_start_ = now_ + TravelMs(key) + kTravelArriveMs;
+                    reopen_blink_until_ = reopen_blink_start_ + kReopenBlinkMinMs;
+                    StartTravel(key, true, kLoopR, kLoopG, kLoopB, true);
                 }
                 ResetCommonPageState();
                 return;
@@ -1721,17 +1821,17 @@ namespace chompi
         // card write is done, as before.
         void SendToDarkKey(int slot, int key)
         {
-            const bool loop = !engine_->TempWaiting();
-            engine_->RequestKeep(slot);
+            const bool loop = send_loop_;
+            engine_->RequestKeep(slot, loop);
             if(loop)
-                StartTravel(key, false, kLoopR, kLoopG, kLoopB);
+                StartTravel(key, false, kLoopR, kLoopG, kLoopB, true);
             else
                 StartTravel(key, false, kSampleR, kSampleG, kSampleB);
             store_blink_key_ = key;
+            store_blink_loop_ = loop;
             store_blink_start_ = now_ + TravelMs(key) + kPourMs;
             store_blink_until_ = store_blink_start_;
             store_solid_until_ = 0;
-            loop_picked_ = false;
         }
         // Where a key sits along the keyboard: white keys 0..14 from the
         // left, a black key halfway between its neighbours.
@@ -1755,10 +1855,11 @@ namespace chompi
         {
             return kTravelFirstMs + kTravelStepMs * (uint32_t)(TravelSteps(sw) + 1);
         }
-        void StartTravel(int key, bool to_chompi, float r, float g, float b)
+        void StartTravel(int key, bool to_chompi, float r, float g, float b, bool loop = false)
         {
             if(key < 7 || key > 31)
                 return;
+            travel_loop_ = loop; // its far end is yellow, not CHOMPI
             travel_key_ = key;
             travel_to_chompi_ = to_chompi;
             travel_start_ = now_;
@@ -1842,7 +1943,7 @@ namespace chompi
             oldc[0] = active ? kSampleR : kFullR;
             oldc[1] = active ? kSampleG : kFullG;
             oldc[2] = active ? kSampleB : kFullB;
-            const bool loop = loop_picked_ && !engine_->TempWaiting();
+            const bool loop = send_loop_;
             newc[0] = loop ? kLoopR : kSampleR;
             newc[1] = loop ? kLoopG : kSampleG;
             newc[2] = loop ? kLoopB : kSampleB;
@@ -1881,6 +1982,7 @@ namespace chompi
                 return;
             rewind_key_ = store_key_;
             rewind_keep_ = store_keep_;
+            rewind_loop_ = store_loop_;
             rewind_p0_ = p > 1.f ? 1.f : p;
             rewind_start_ = now_;
             for(int i = 0; i < 3; i++)
@@ -1896,30 +1998,32 @@ namespace chompi
             return rewind_p0_ - 2.f * (float)(now_ - rewind_start_) / (float)kClearHoldMs;
         }
 
-        // CHOMPI, then yellow: the knobs edit the loop (trim, volume).
+        // ---- what the knobs edit (controls-34, Steve: "yeah") ----
+        // Whatever he just made or brought: a sound recorded or brought to
+        // CHOMPI, or a loop or layer recorded on yellow (or a loop key
+        // brought back to it). The one lit full owns the knobs (CHOMPI
+        // blue, yellow green) and the other dims. Neither is thrown away,
+        // and there's no mode: a CHOMPI tap brings its sound back.
+        void FocusLoop()
+        {
+            if(loop_picked_ || engine_->IsLoopEmpty())
+                return;
+            loop_picked_ = true;
+            ResetCommonPageState();
+        }
+        void FocusSample()
+        {
+            if(!loop_picked_)
+                return;
+            loop_picked_ = false;
+            ResetCommonPageState();
+        }
+        // A loop key back in the looper: the knobs edit it.
         void PickLoop()
         {
-            if(engine_->IsLoopEmpty() || engine_->IsLoopArmed() || engine_->IsLoopSilent()
-               || engine_->GetLoopState() == KidLoopState::RECORDING)
+            if(engine_->IsLoopEmpty() || engine_->IsLoopSilent())
                 return;
-            // One thing at a time for the knobs, named by CHOMPI's colour
-            // (controls-20, Steve Dec 4: "i feel like there's some
-            // collision between active sample and active loop"): picking
-            // the loop throws a waiting sound away, as picking a lit key
-            // does, so CHOMPI goes green and the knobs, the trim display
-            // and what changes are all the loop. The keys go back to the
-            // sound picked before.
-            if(engine_->TempWaiting())
-            {
-                engine_->DiscardTemp();
-                const int sel = engine_->GetSelectedSlot();
-                if(engine_->SlotHasRecording(sel)
-                   && (!engine_->GetPerKeyMode() || engine_->HasPick()))
-                    ApplySoundSettings(engine_->GetSlotSettings(sel));
-                else
-                    SetKeysSpeedKnob(.5f);
-            }
-            loop_picked_ = true;
+            FocusLoop();
             ResetCommonPageState();
             RecallTimingDisplay();
         }
@@ -1968,17 +2072,16 @@ namespace chompi
             return chompi_taps_ == 1 && chompi_press_time_ - last_chompi_tap_time_ <= kDoubleTapMs;
         }
         // The send window's crisp, quick blink (starts lit).
-        bool SendBlinkOn() const { return ((now_ - chompi_press_time_) / 250) % 2 == 0; }
-        // What CHOMPI holds: blue a sound, green the loop, white nothing.
+        bool SendBlinkOn() const
+        {
+            return ((now_ - (send_loop_ ? loop_send_t0_ : chompi_press_time_)) / 250) % 2 == 0;
+        }
+        // What CHOMPI holds: blue a sound, white nothing.
         void ChompiColour(float* r, float* g, float* b) const
         {
             if(engine_->TempWaiting())
             {
                 *r = kSampleR; *g = kSampleG; *b = kSampleB;
-            }
-            else if(loop_picked_ && CanKeep())
-            {
-                *r = kLoopR; *g = kLoopG; *b = kLoopB;
             }
             else
             {
@@ -2163,10 +2266,16 @@ namespace chompi
             *slot_out = -1;
             // The loop, only once it's picked (CHOMPI, then yellow), and
             // only with a stable length (playing, paused, or layering).
-            if(loop_picked_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent()
-               && engine_->GetLoopState() != KidLoopState::ARMED
-               && engine_->GetLoopState() != KidLoopState::RECORDING)
-                return TrimTarget::LOOP;
+            // controls-34: while a new loop is armed or recording, the
+            // knobs are already its own (nothing to trim yet).
+            if(loop_picked_)
+            {
+                if(!engine_->IsLoopEmpty() && !engine_->IsLoopSilent()
+                   && engine_->GetLoopState() != KidLoopState::ARMED
+                   && engine_->GetLoopState() != KidLoopState::RECORDING)
+                    return TrimTarget::LOOP;
+                return TrimTarget::NONE;
+            }
             // The waiting temp recording (BOTH modes).
             if(engine_->TempWaiting())
                 return TrimTarget::TEMP;
@@ -3284,7 +3393,7 @@ namespace chompi
                 }
                 // The take's pad: in step with CHOMPI (its blink when
                 // sending, its breath when bringing).
-                if(sending)
+                if(sending && !send_loop_)
                     DrawTakePad(SendBlinkOn() ? 1.f : 0.f);
                 else
                     DrawTakePad(UnsavedBreath());
@@ -3337,6 +3446,13 @@ namespace chompi
                     hold_chompi = DrawSendHold(rewind_key_, rp, rewind_keep_, rewind_old_, rewind_new_);
             }
             const bool hold_clear = hold_chompi >= 0.f && (store_pending_ ? !store_keep_ : !rewind_keep_);
+            // controls-34: the loop going out drains yellow, not CHOMPI.
+            float hold_loop = -1.f;
+            if(hold_chompi >= 0.f && (store_pending_ ? store_loop_ : rewind_loop_))
+            {
+                hold_loop = hold_chompi;
+                hold_chompi = -1.f;
+            }
             if(refuse_key_ >= 0)
             {
                 if((int32_t)(refuse_until_ - now_) <= 0)
@@ -3362,10 +3478,12 @@ namespace chompi
                 && (now_ < store_blink_until_ || engine_->StorePending());
             const bool store_blink_on = ((now_ - store_blink_start_) / 250) % 2 == 0;
             bool store_failed = false;
+            const float kc[3] = {store_blink_loop_ ? kLoopR : kSampleR, store_blink_loop_ ? kLoopG : kSampleG,
+                                 store_blink_loop_ ? kLoopB : kSampleB};
             if(storing)
             {
                 if(store_blink_on)
-                    SetSmtLedFloat(led_map[store_blink_key_], kSampleR, kSampleG, kSampleB);
+                    SetSmtLedFloat(led_map[store_blink_key_], kc[0], kc[1], kc[2]);
                 else
                     SetSmtLedFloat(led_map[store_blink_key_], 0.f, 0.f, 0.f);
             }
@@ -3375,7 +3493,7 @@ namespace chompi
                     store_solid_until_ = now_ + kKeepSolidMs;
                 const int ks = (int)key_map[store_blink_key_] - 48;
                 if(now_ < store_solid_until_ && engine_->SlotHasRecording(ks))
-                    SetSmtLedFloat(led_map[store_blink_key_], kSampleR, kSampleG, kSampleB);
+                    SetSmtLedFloat(led_map[store_blink_key_], kc[0], kc[1], kc[2]);
                 else if(now_ >= store_solid_until_)
                 {
                     store_blink_key_ = -1;
@@ -3383,15 +3501,17 @@ namespace chompi
                 }
             }
 
-            // Reopening a loop key (controls-26): the key and CHOMPI blink
-            // green until its layers are back in the looper.
-            const bool reopening = reopen_key_ >= 0
+            // Reopening a loop key (controls-26): the key and yellow
+            // (controls-34) blink green until its layers are back in the
+            // looper, once the blink has travelled there.
+            const bool reopening = reopen_key_ >= 0 && (int32_t)(now_ - reopen_blink_start_) >= 0
                 && (now_ < reopen_blink_until_ || engine_->IsLoopReopening());
+            const bool reopen_wait = reopen_key_ >= 0 && (int32_t)(now_ - reopen_blink_start_) < 0;
             const bool reopen_blink_on = ((now_ - reopen_blink_start_) / 250) % 2 == 0;
             if(reopening)
                 SetSmtLedFloat(led_map[reopen_key_], reopen_blink_on ? kLoopR : 0.f,
                                reopen_blink_on ? kLoopG : 0.f, reopen_blink_on ? kLoopB : 0.f);
-            else
+            else if(!reopen_wait)
                 reopen_key_ = -1;
 
             // Store result: only failure shows. On success the blue blink
@@ -3422,6 +3542,12 @@ namespace chompi
             // A sound moving between a key and CHOMPI (controls-33), on top.
             float travel_chompi = -1.f;
             DrawTravel(&travel_chompi);
+            float travel_loop = -1.f; // controls-34: a loop travels to or from yellow
+            if(travel_loop_)
+            {
+                travel_loop = travel_chompi;
+                travel_chompi = -1.f;
+            }
 
             // ---- CHOMPI button LED (PTH 0) ----
             // Priority: recording (solid red) > save failed (solid red,
@@ -3483,17 +3609,12 @@ namespace chompi
                 ChompiColour(&cr, &cg, &cb);
                 SetPthLedFloat(kPthChompi, cr * hold_chompi, cg * hold_chompi, cb * hold_chompi);
             }
-            else if(storing)
+            else if(storing && !store_blink_loop_)
             {
                 if(store_blink_on)
                     SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             }
-            else if(reopening)
-            {
-                if(reopen_blink_on)
-                    SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
-            }
-            else if(sending)
+            else if(sending && !send_loop_)
             {
                 // Two taps (send out): CHOMPI blinks, crisp and quick, in
                 // the colour of what it holds; white when empty (then a
@@ -3505,25 +3626,19 @@ namespace chompi
                     SetPthLedFloat(kPthChompi, cr, cg, cb);
                 }
             }
-            else if(engine_->TempWaiting())
+            else if(engine_->TempWaiting()
+                    || (engine_->GetPerKeyMode() && engine_->GetEditSlot() >= 0))
             {
                 // controls-32: breathing blue while a fresh take is unsaved,
-                // in both modes; solid once kept.
-                const float lv = TakeUnsaved() ? UnsavedBreath() : 1.f;
+                // in both modes; solid once kept. Per-key edit (controls-23,
+                // Steve: "the key and chompi led turn blue"): a pad is
+                // picked and the knobs edit it. controls-34: dim while the
+                // knobs are on the loop (yellow lit instead); CHOMPI never
+                // shows the loop now.
+                float lv = TakeUnsaved() ? UnsavedBreath() : 1.f;
+                if(loop_picked_)
+                    lv *= kUnfocusedDim;
                 SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
-            }
-            else if(engine_->GetPerKeyMode() && !loop_picked_ && engine_->GetEditSlot() >= 0)
-            {
-                // Per-key edit (controls-23, Steve: "the key and chompi
-                // led turn blue"): a pad is picked and the knobs edit it.
-                SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
-            }
-            else if(loop_picked_)
-            {
-                // Green: the knobs edit the loop (controls-20). It used
-                // to be green whenever the loop played, even with a key's
-                // sound under the knobs; the play light shows playing.
-                SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
             }
 
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
@@ -3570,6 +3685,28 @@ namespace chompi
                 const float br = .25f + .75f * (1.f - pos);
                 SetPthLedFloat(kPthLoop, br, 0.f, 0.f); // red (was green)
             }
+            // controls-34: the loop moving to or from a key shows on yellow,
+            // as a sound moving shows on CHOMPI.
+            else if(travel_loop >= 0.f)
+                SetPthLedFloat(kPthLoop, kLoopR * travel_loop, kLoopG * travel_loop, kLoopB * travel_loop);
+            else if(hold_loop >= 0.f)
+                SetPthLedFloat(kPthLoop, kLoopR * hold_loop, kLoopG * hold_loop, kLoopB * hold_loop);
+            else if(storing && store_blink_loop_)
+            {
+                if(store_blink_on)
+                    SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
+            }
+            else if(reopening)
+            {
+                if(reopen_blink_on)
+                    SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
+            }
+            else if(sending && send_loop_)
+            {
+                // Two yellow taps: yellow blinks green, crisp and quick.
+                if(SendBlinkOn())
+                    SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
+            }
             else if(loop_held_ && loop_turned_)
             {
                 // Hold yellow + turn knob 6 (controls-32): green as bright
@@ -3585,14 +3722,17 @@ namespace chompi
                 // shows the normal dim colour (the decay only advances
                 // while playing). At full gain this is the normal dim
                 // colour — no change when decay is off.
+                // controls-34: lit full while the knobs edit the loop (as
+                // CHOMPI is while they edit its sound), dim otherwise.
+                const float base = loop_picked_ ? kFocusedLoop : .2f;
                 float dim = engine_->IsLoopPlaying()
-                                ? .2f * engine_->GetLoopDecayGain()
-                                : .2f;
+                                ? base * engine_->GetLoopDecayGain()
+                                : base;
                 // controls-33 (Steve: 5): a heartbeat, a quick bright pulse
                 // on each beat of the playing loop, so its tempo shows.
                 float ph;
                 if(engine_->GetLoopBeatPhase(&ph) && ph < kBeatPulse)
-                    dim += (1.f - ph / kBeatPulse) * .8f * engine_->GetLoopDecayGain();
+                    dim += (1.f - ph / kBeatPulse) * (1.f - base) * engine_->GetLoopDecayGain();
                 SetPthLedFloat(kPthLoop, dim * kLoopR, dim * kLoopG, dim * kLoopB);
             }
 
@@ -3854,6 +3994,10 @@ namespace chompi
         // consistently").
         static constexpr float kLoopR = 0.f, kLoopG = 1.f, kLoopB = .3f;       // green
         static constexpr float kSampleR = 0.f, kSampleG = .1f, kSampleB = 1.f; // blue (controls-21: was .4 green, read teal on the device)
+        // controls-34: the light that owns the knobs is lit full, the other
+        // dims: CHOMPI's blue to this, yellow's green from kFocusedLoop to .2.
+        static constexpr float kUnfocusedDim = .25f;
+        static constexpr float kFocusedLoop = .7f;
         // A full key that isn't the active sound: dim white, so the active
         // one (blue) stands out by colour (controls-20, Steve Dec 4: dim
         // and bright blue "look the same. yeah white for inactive
@@ -4063,7 +4207,17 @@ namespace chompi
         uint32_t seen_bake_count_ = 0;
         int peel_acc_ = 0;            // detents toward the next layer step (controls-21)
         bool loop_peeled_ = false; // hold yellow + turn the big knob: layers
-        bool loop_pick_press_ = false;  // this yellow press picks the loop
+        // controls-34: yellow taps (two send the loop out, like CHOMPI's).
+        int yellow_taps_ = 0;
+        uint32_t last_yellow_tap_ = 0;
+        bool yellow_deferred_ = false;       // a stopped loop's first tap waits
+        bool yellow_layer_started_ = false;  // the first tap started a layer
+        bool send_loop_ = false;             // the send window is yellow's
+        uint32_t loop_send_t0_ = 0;          // when it opened (its blink)
+        bool store_loop_ = false;            // the hold is sending the loop
+        bool store_blink_loop_ = false;      // the key being written gets the loop
+        bool rewind_loop_ = false;
+        bool travel_loop_ = false;           // the travel's far end is yellow
         bool loop_picked_ = false;      // the knobs edit the loop
         bool chompi_swallow_ = false;   // this CHOMPI press only disarmed
         uint32_t fade_page_touch_ms_ = 0;
