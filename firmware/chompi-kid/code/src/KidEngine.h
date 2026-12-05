@@ -1107,6 +1107,7 @@ public:
     inline bool GetPerKeyMode() const { return per_key_mode_; }
     // controls-28: the pad a fresh take waiting on CHOMPI plays on in
     // per-key mode (-1: none). Set by the page each pass.
+    inline void SetTempPad(int pad) { temp_pad_ = pad; }
     // Slot a key press plays: per-key mode = that key's own slot
     // (MIDI 48..72 -> slot 0..24); chromatic = the selected slot.
     inline int GetSlotForKey(int midi_note) const
@@ -1303,17 +1304,6 @@ public:
     {
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::START, key, midi_note, stream_ch));
     }
-    // controls-32 (Dec 5, Steve: "Code all seven"): per-key, the CHOMPI tap
-    // before a save plays the waiting take once, at its own pitch, so it
-    // can be heard without a pad (there is no preview pad any more).
-    static constexpr int kAuditionKey = 1000; // no switch has this id
-    static constexpr int kAuditionNote = 60;
-    void Audition()
-    {
-        if(temp_waiting_ && !temp_.Empty() && !recording_)
-            QueueNoteOn(kAuditionKey, kAuditionNote);
-    }
-    void StopAudition() { cut_audition_ = true; }
     void QueueNoteOff(int key)
     {
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP, key, 0));
@@ -1382,19 +1372,6 @@ public:
                 for(size_t i = 0; i < kKidMaxPoly; i++)
                     voices_[i].env_target = 0.f;
             }
-        }
-        if(cut_audition_)
-        {
-            // controls-32: a CHOMPI press stops the take playing from the
-            // tap before (it would bleed into a new recording).
-            cut_audition_ = false;
-            for(size_t i = 0; i < kKidMaxPoly; i++)
-                if(voices_[i].active && voices_[i].key == kAuditionKey)
-                {
-                    voices_[i].key = -1;
-                    voices_[i].env_target = 0.f;
-                    voices_[i].fast_release = true;
-                }
         }
         if(cut_voices_)
         {
@@ -5584,21 +5561,21 @@ private:
         }
         // Per-key: an empty pad is silent and dark (Dec 4, Steve:
         // "Silent", "Lit means full"); the theremin plays only in
-        // chromatic mode. A fresh take waits on CHOMPI and plays on no
-        // pad (controls-32: no preview pad); the CHOMPI tap plays it.
-        const bool audition = key == kAuditionKey;
-        if(audition && (!temp_waiting_ || temp_.Empty()))
-            return;
+        // chromatic mode.
+        // A fresh take waiting on CHOMPI plays only on the pad the page
+        // names (controls-28); a copy of a pad (controls-24) only on that pad.
+        const int pk_slot = GetSlotForKey(midi_note);
+        const bool temp_key = !per_key_mode_
+            || (temp_origin_ >= 0 ? pk_slot == temp_origin_ : pk_slot == temp_pad_);
         // controls-32: CHOMPI's sound is silent while its effect is baked
         // in (a moment, at a keep).
-        if(bake_kind_ == BakeKind::TEMP
-           && (audition || !per_key_mode_ || GetSlotForKey(midi_note) == temp_origin_))
+        if(bake_kind_ == BakeKind::TEMP && temp_key)
         {
             if(stream_ch >= 0)
                 MarkStreamClosing(stream_ch);
             return;
         }
-        if(per_key_mode_ && !audition)
+        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty() && temp_origin_ < 0 && temp_key))
         {
             const int s = GetSlotForKey(midi_note);
             if(!SlotHasRecording(s))
@@ -5657,12 +5634,12 @@ private:
         }
 
         // First note while the looper is armed: the loop starts here.
-        if(loop_state_ == KidLoopState::ARMED && !audition)
+        if(loop_state_ == KidLoopState::ARMED)
             BeginLoopRecord();
         // Auto loop (controls-23): note when each key goes down while the
         // first take records, so the close can find the beat. A chord
         // (presses within 60 ms) counts once.
-        if(!audition && loop_state_ == KidLoopState::RECORDING && !close_pending_)
+        if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
             LogLoopOnset(loop_.Length());
 
         KidVoice& voice = voices_[free_idx];
@@ -5696,9 +5673,7 @@ private:
         // the one key you pick).
         // controls-24: the pad copied onto CHOMPI plays the copy, so its
         // edits are heard on it before they're saved.
-        if(temp_waiting_ && !temp_.Empty()
-           && (audition || !per_key_mode_
-               || (temp_origin_ >= 0 && GetSlotForKey(midi_note) == temp_origin_)))
+        if(temp_waiting_ && !temp_.Empty() && temp_key)
         {
             use_temp = true;
             src = &temp_;
@@ -5750,7 +5725,7 @@ private:
         // sustain looped a ~0.1 s slice just after the attack, which on
         // a voice is a stutter. controls-10 (Steve: "held key loops whole
         // sound"): a held key loops the whole trimmed sound instead.
-        voice.held = kKidHeldKeysLoop && voice.oneshot && !audition; // nothing lets the tap go
+        voice.held = kKidHeldKeysLoop && voice.oneshot;
         voice.wrapped = false;
         voice.sus = false;
         voice.sus_keep = false;
@@ -6566,10 +6541,10 @@ private:
     float loop_decay_gain_ = 1.f;
     int   selected_slot_ = 0;
     volatile bool cut_voices_ = false; // main loop -> ISR: cut every note now
-    volatile bool cut_audition_ = false; // main loop -> ISR: stop the CHOMPI-tap take (controls-32)
     bool  picked_ = false; // a sound was picked (CHOMPI + key) or stored
     KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;
+    volatile int temp_pad_ = -1;
     bool  temp_waiting_ = false;
     int   temp_origin_ = -1; // key copied onto CHOMPI to edit (controls-24)
     bool  reload_temp_after_undo_ = false;

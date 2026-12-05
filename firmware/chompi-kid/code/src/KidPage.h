@@ -251,7 +251,6 @@ namespace chompi
                 {
                     chompi_held_ = true;
                     chompi_hold_recorded_ = false;
-                    engine_->StopAudition(); // controls-32: a new press ends it
                     chompi_press_time_ = now;
                     // Tap CHOMPI, then hold it (controls-9, Dec 4,
                     // Steve): with a blue sound waiting, the hold throws
@@ -311,11 +310,6 @@ namespace chompi
                         {
                             select_armed_until_ = now + kSelectWindowMs;
                             select_shown_at_ = now; // lit at once (controls-18)
-                            // controls-32: per-key, a fresh take plays once
-                            // as you pick its pad (no pad plays it now).
-                            if(engine_->GetPerKeyMode() && engine_->TempWaiting()
-                               && engine_->GetTempOrigin() < 0)
-                                engine_->Audition();
                             // The wave on the white keys goes away, so the
                             // keys show only lit = full, dark = empty
                             // (Dec 4, Steve: "why black only??"). A trim
@@ -1519,12 +1513,15 @@ namespace chompi
                 }
             }
 
-            // Per-key (controls-28, Dec 5, Steve: "no let's just remove
-            // auto save in next pad for now"): a new take waits on CHOMPI
-            // (blue) until it's kept (CHOMPI, then a 1 s hold on a dark
-            // pad) or the next recording replaces it. controls-32 (Steve:
-            // the preview pad picked a slot for him, "which isn't great"):
-            // it plays on no pad; the CHOMPI tap before a save plays it.
+            // ---- per-key: where a waiting take plays (controls-28) ----
+            // (Dec 5, Steve: "no let's just remove auto save in next pad
+            // for now"): a new take waits on CHOMPI until it's kept
+            // (CHOMPI, then a hold on any pad) or the next recording
+            // replaces it. It plays on one pad only, the leftmost empty
+            // one; other empty pads stay silent and dark. controls-32
+            // (Steve: "Do that"): while it's unsaved, CHOMPI blinks blue in
+            // both modes, and in per-key this pad blinks with it.
+            engine_->SetTempPad(TakePad());
 
             // ---- the effect: on CHOMPI's sound, or the picked loop ----
             // (controls-32, Dec 5, Steve: "effects should apply to what's
@@ -1809,6 +1806,54 @@ namespace chompi
             return !engine_->SlotHasRecording(engine_->GetSelectedSlot());
         }
 
+        // Per-key: the pad a waiting take plays on (controls-28). The
+        // leftmost empty pad, but not the pad an undo would bring a sound
+        // back to while another is free.
+        int PreviewPad() const
+        {
+            const int u = engine_->GetUndoSlot();
+            int spare = -1;
+            for(int s = 0; s < 25; s++)
+            {
+                if(slot_swid_[s] == 0 || engine_->SlotHasRecording(s))
+                    continue;
+                if(s == u)
+                {
+                    spare = s;
+                    continue;
+                }
+                return s;
+            }
+            return spare;
+        }
+        // A fresh take waiting on CHOMPI, not yet kept on a key
+        // (controls-32: CHOMPI blinks blue while it is).
+        bool TakeUnsaved() const
+        {
+            return engine_->TempWaiting() && engine_->GetTempOrigin() < 0
+                   && !engine_->IsRecording();
+        }
+        // The unsaved blink: a slow 1 Hz blink, so it reads apart from
+        // the quick pick-window blink after a CHOMPI tap.
+        bool UnsavedBlinkOn() const { return ((now_ / 500) % 2) == 0; }
+        // The preview pad while a fresh take waits in per-key mode, else -1.
+        int TakePad() const
+        {
+            if(!engine_->GetPerKeyMode() || !TakeUnsaved())
+                return -1;
+            return PreviewPad();
+        }
+        // It blinks in step with CHOMPI (on: lit blue, off: dark).
+        void DrawTakePad(bool on)
+        {
+            const int tp = TakePad();
+            if(tp < 0 || slot_swid_[tp] == 0)
+                return;
+            if(on)
+                SetSmtLedFloat(led_map[slot_swid_[tp]], kSampleR, kSampleG, kSampleB);
+            else
+                SetSmtLedFloat(led_map[slot_swid_[tp]], 0.f, 0.f, 0.f);
+        }
         // controls-25: keys with no sound. A save never fills the last
         // one, so CHOMPI, then a dark key, always has a key to tap.
         int DarkKeyCount() const
@@ -2523,7 +2568,8 @@ namespace chompi
             if(now >= pitch_guide_until_ + kPitchGuideFadeMs)
                 return;
             // controls-24: the pad whose sound is on CHOMPI.
-            const int slot = engine_->GetTempOrigin();
+            // controls-28: or the pad a waiting take plays on.
+            const int slot = engine_->GetTempOrigin() >= 0 ? engine_->GetTempOrigin() : TakePad();
             if(slot < 0 || slot >= 25 || slot_swid_[slot] == 0)
                 return;
             float bright = 1.f;
@@ -3033,6 +3079,7 @@ namespace chompi
                 const int org = engine_->GetTempOrigin();
                 if(org >= 0 && org < 25 && slot_swid_[org] != 0)
                     SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
+                DrawTakePad(UnsavedBlinkOn()); // in step with CHOMPI
             }
             if(!armed && !show_layers)
                 DrawTimingDisplay();
@@ -3059,6 +3106,8 @@ namespace chompi
                        && engine_->SlotHasRecording(sel))
                         SetSmtLedFloat(led_map[slot_swid_[sel]], kSampleR, kSampleG, kSampleB);
                 }
+                // In step with CHOMPI's quick pick-window blink.
+                DrawTakePad(((now_ / 250) % 2) == 0);
                 // Undo (controls-22): the key a tap would bring a sound
                 // back to glows orange, breathing once a second.
                 const int u = engine_->GetUndoSlot();
@@ -3076,7 +3125,8 @@ namespace chompi
             for(int sw = 7; sw <= 31; sw++)
             {
                 const int ks = (int)key_map[sw] - 48;
-                if(per_key && ks >= 0 && ks < 25 && !engine_->SlotHasRecording(ks))
+                if(per_key && ks >= 0 && ks < 25 && !engine_->SlotHasRecording(ks)
+                   && ks != TakePad())
                     continue;
                 // A key pressed after a CHOMPI tap isn't a note: its
                 // lights are the keep / clear blinks, and a cleared key
@@ -3209,7 +3259,8 @@ namespace chompi
             // Priority: recording (solid red) > save failed (solid red,
             // like the key) > saving (blinking blue, in step with the
             // destination key) > armed (blinking blue) > temp waiting
-            // (solid blue) > loop playing (solid green/teal) > off.
+            // (slow blue blink while unsaved, controls-32; solid blue once
+            // kept) > loop picked (green) > off.
             // A failed settings save (kid_meta.dat) also shows solid red
             // for 3 s: otherwise it would be invisible until the next boot.
             if(engine_->MetaSaveFailedRecently(now_))
@@ -3229,14 +3280,19 @@ namespace chompi
                 if(((now_ / 250) % 2) == 0)
                     SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
             }
-            else if(chompi_held_ && engine_->IsPrerolling())
+            else if(chompi_held_ && engine_->IsPrerolling()
+                    && now_ - chompi_press_time_ >= kChompiRedMs)
             {
-                // Held, already capturing: red from the press, brightening
-                // to full red at 1 s, when it counts as a recording.
-                float f = (float)(now_ - chompi_press_time_) / (float)kChompiHoldMs;
+                // Held, already capturing (the pre-roll, so a recording
+                // keeps its start): red from 0.4 s, fading in over 0.1 s.
+                // Before that it shows the pick lights like any press, so
+                // a tap never shows red (controls-32, Dec 5, Steve:
+                // tapping CHOMPI to save "turns indicator red for a
+                // second", then "transition to red in like 0.4s").
+                float f = (float)(now_ - chompi_press_time_ - kChompiRedMs) / 100.f;
                 if(f > 1.f)
                     f = 1.f;
-                SetPthLedFloat(kPthChompi, .2f + .8f * f, 0.f, 0.f);
+                SetPthLedFloat(kPthChompi, .3f + .7f * f, 0.f, 0.f);
             }
             else if(chompi_held_ && chompi_clear_press_ && !chompi_clear_done_
                     && now_ - chompi_press_time_ >= kHoldShowMs)
@@ -3275,7 +3331,12 @@ namespace chompi
                     SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             }
             else if(engine_->TempWaiting())
-                SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
+            {
+                // controls-32 (Steve: "Do that"): blinking blue while a
+                // fresh take is unsaved, in both modes; solid once kept.
+                if(!TakeUnsaved() || UnsavedBlinkOn())
+                    SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
+            }
             else if(engine_->GetPerKeyMode() && !loop_picked_ && engine_->GetEditSlot() >= 0)
             {
                 // Per-key edit (controls-23, Steve: "the key and chompi
@@ -3587,6 +3648,7 @@ namespace chompi
 
         // ---- hold timings (all ms) ----
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
+        static const uint32_t kChompiRedMs = 400;     // a CHOMPI hold shows red from here (controls-32)
         static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: two end the pick, three arm hands-free
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds that clear: CHOMPI then a key with a sound; tap then hold CHOMPI
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a dark key (sound waiting) -> keep it there; a lit key takes kClearHoldMs
