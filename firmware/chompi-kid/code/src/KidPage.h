@@ -1324,9 +1324,12 @@ namespace chompi
                 case KidLoopState::RECORDING: engine_->RequestLoopClose(); break;
                 case KidLoopState::PLAYING:
                 case KidLoopState::PAUSED:
-                    // Every layer turned off: yellow starts a new loop and
-                    // the old one is gone. Otherwise a new layer.
-                    if(engine_->IsLoopSilent())
+                    // Every layer turned off, or the loop stopped with blue
+                    // (controls-30, Steve Dec 5: "i get confused about
+                    // recording a new loop vs playing over loops"): yellow
+                    // starts a new loop and the old one is gone. Only a
+                    // playing loop takes a layer.
+                    if(engine_->IsLoopSilent() || engine_->IsLoopStopping())
                     {
                         engine_->StartLoopRecord();
                         loop_picked_ = false;
@@ -3351,11 +3354,13 @@ namespace chompi
             }
             else if(engine_->GetLoopState() == KidLoopState::OVERDUBBING)
             {
-                // Layering: yellow, fading across each loop cycle like
-                // TAPE, so it looks different from plain playing.
+                // Layering: red, because what he plays is being kept
+                // (controls-30: red always means recording, green means
+                // just playing along). It fades across each loop cycle
+                // like TAPE, so it differs from a fresh loop's solid red.
                 const float pos = engine_->GetLoopPosition(); // 0..1
                 const float br = .25f + .75f * (1.f - pos);
-                SetPthLedFloat(kPthLoop, kLoopR * br, kLoopG * br, kLoopB * br); // green (was yellow)
+                SetPthLedFloat(kPthLoop, br, 0.f, 0.f); // red (was green)
             }
             else if(loop_held_ && loop_turned_)
             {

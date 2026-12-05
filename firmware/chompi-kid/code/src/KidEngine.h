@@ -2256,7 +2256,20 @@ public:
         onset_count_ = 0;
         loop_blank_from_ = 0;
         loop_trim_pending_ = false;
+        // controls-30: a fresh loop can start from a stopped (or
+        // stopping) one, so drop any wind-down: the ISR must not flip the
+        // armed looper to PAUSED when the old ramp reaches 0.
+        loop_pause_pending_ = false;
+        loop_speed_target_ = 1.f;
+        loop_speed_eff_ = 1.f;
         loop_state_ = KidLoopState::ARMED;
+    }
+    // Stopped, or winding down after a blue tap (controls-30): yellow
+    // then starts a fresh loop rather than a layer.
+    inline bool IsLoopStopping() const
+    {
+        return loop_state_ == KidLoopState::PAUSED
+               || (loop_state_ == KidLoopState::PLAYING && loop_pause_pending_);
     }
     // Yellow tap while armed (no notes yet): no loop at all.
     void CancelLoopRecord()
@@ -3972,7 +3985,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-29";
+    static constexpr const char* kKidFwTag = "controls-30";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;

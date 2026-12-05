@@ -1539,6 +1539,44 @@ static void PerKeyStraight(){
 // can always empty CHOMPI.
 // controls-26 (Dec 5, Steve: "Build it"): a kept loop keeps its layers, and
 // CHOMPI, then its key, puts it back in the looper.
+static void FreshLoop(){
+  printf("--- red means recording; blue then yellow starts a fresh loop (controls-30) ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  const float* lp = led_pth[8];
+  auto Red = [&](){ bool red = false, green = false; for(int t = 0; t < 30; t++){ Wait(20); if(lp[0] > 0.f) red = true; if(lp[1] > 0.f) green = true; } return red && !green; };
+  Tap(LOOP);
+  Check(eng->IsLoopArmed() && Red(), "yellow at empty: armed, blinking red");
+  Press(Key(7)); Wait(300); Release(Key(7)); Wait(100);
+  Check(eng->GetLoopState() == KidLoopState::RECORDING && lp[0] == 1.f && lp[1] == 0.f, "recording a fresh loop: solid red");
+  Wait(700); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && lp[0] == 0.f && lp[1] > 0.f, "playing: yellow is dim green");
+  Tap(LOOP); Wait(100);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && lp[0] > 0.f && lp[1] == 0.f && lp[2] == 0.f, "a layer records: yellow is red, not green");
+  Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 2 && eng->IsLoopPlaying() && lp[0] == 0.f && lp[1] > 0.f, "yellow again ends the layer: back to green");
+  // Blue stops; yellow then starts fresh, replacing the old loop.
+  const int16_t* old0 = eng->GetLoopLevelMem(0);
+  Tap(PLAY); Wait(1000);
+  Check(eng->IsLoopPaused(), "blue stops the loop");
+  Tap(LOOP);
+  Check(eng->IsLoopArmed() && eng->GetLoopLayerCount() == 0 && Red(), "yellow on a stopped loop arms a fresh loop (blinking red), the old one gone");
+  Press(Key(12)); Wait(300); Release(Key(12)); Wait(700); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1 && eng->GetLoopPosition() > 0.f, "the fresh loop plays, one level, at normal speed");
+  (void)old0;
+  // Yellow during the wind-down (right after blue) is a fresh loop too.
+  Tap(PLAY); Wait(100);
+  Check(eng->IsLoopPlaying() && eng->IsLoopStopping(), "blue: the loop winds down");
+  Tap(LOOP); Wait(800);
+  Check(eng->IsLoopArmed() && eng->GetLoopLayerCount() == 0, "yellow while it winds down arms a fresh loop, and it stays armed");
+  Press(Key(7)); Wait(300); Release(Key(7)); Wait(700); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1, "and records and plays");
+  // A playing loop still takes a layer.
+  Tap(LOOP); Wait(100);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING, "a playing loop still takes a layer");
+  Tap(LOOP); Wait(100);
+}
+
 static void LoopFade(){
   printf("--- loop fade: hold yellow + turn the big knob (controls-29) ---\n");
   PowerOn(false);
@@ -1846,7 +1884,7 @@ static void PerKeyEdit(){
   }
 }
 int main(){
-  if(getenv("ONLY")){ LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1858,6 +1896,7 @@ int main(){
   Undo();
   PerKeyStraight();
   LastSpare();
+  FreshLoop();
   LoopFade();
   LoopKeys();
   PerKeyEdit();
