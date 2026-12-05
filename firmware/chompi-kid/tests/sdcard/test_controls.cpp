@@ -2063,16 +2063,19 @@ static void Controls32(){
   { const float* ch = led_pth[KidPage::kPthChompi]; int off=0; Wait(3500);
     for(int i=0;i<1200;i++){ Wait(1); if(!Blue(ch)) off++; }
     Check(off == 0, "a kept sound back on CHOMPI: solid blue, no blink"); }
-  // A CHOMPI tap never shows red; a hold turns red from 0.4 s (Steve: "transition to red in like 0.4s").
-  { const float* ch = led_pth[KidPage::kPthChompi]; bool red=false;
-    in_amp=.3f; Press(CHOMPI); for(int i=0;i<150;i++){ Wait(1); if(ch[0] > 0.f) red=true; } Release(CHOMPI); in_amp=0;
-    for(int i=0;i<1000;i++){ Wait(1); if(ch[0] > 0.f) red=true; }
-    Check(!red && !eng->IsRecording(), "a CHOMPI tap: no red, nothing recorded");
-    Wait(3500); red=false; bool red_after=false;
-    in_amp=.3f; Press(CHOMPI); for(int i=0;i<390;i++){ Wait(1); if(ch[0] > 0.f) red=true; }
-    Wait(200); red_after = ch[0] > .9f && ch[2] == 0.f; Wait(910); Release(CHOMPI); in_amp=0; Wait(300);
+  // A CHOMPI press fades to red over 0.4 s (Steve: "the transition to red
+  // should take 0.4s"): a quick tap shows only a faint red.
+  { const float* ch = led_pth[KidPage::kPthChompi]; float top=0.f;
+    in_amp=.3f; Press(CHOMPI); for(int i=0;i<120;i++){ Wait(1); top=fmaxf(top, ch[0]); } Release(CHOMPI); in_amp=0;
+    for(int i=0;i<1000;i++){ Wait(1); top=fmaxf(top, ch[0]); }
+    printf("  tap: brightest red %.2f\n", top);
+    Check(top < .4f && !eng->IsRecording(), "a CHOMPI tap: only a faint red, nothing recorded");
+    Wait(3500);
+    in_amp=.3f; Press(CHOMPI); Wait(200); const float mid = ch[0]; Wait(250); const bool full = ch[0] > .99f && ch[2] == 0.f;
+    Wait(1050); Release(CHOMPI); in_amp=0; Wait(300);
+    printf("  hold: red %.2f at 0.2 s\n", mid);
+    Check(mid > .3f && mid < .7f && full, "a CHOMPI hold: half red at 0.2 s, full red by 0.45 s");
     printf("  held 1.5 s: take %.3f s\n", eng->GetTempSeconds());
-    Check(!red && red_after, "a CHOMPI hold: no red before 0.4 s, full red by 0.6 s");
     Check(eng->GetTempSeconds() > 1.3f, "and the take still starts at the press");
     ClearWaiting(); Wait(300); }
   // Per-key: a take is kept on any pad, not just the one it blinks on.
