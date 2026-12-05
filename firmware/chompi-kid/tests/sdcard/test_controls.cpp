@@ -165,7 +165,7 @@ static void Discard(){
   // Two taps end the pick.
   Tap(CHOMPI); Tap(CHOMPI); Wait(300);
   Check(page->select_armed_until_ <= daisy::System::GetNow(), "two taps end the key pick");
-  // One tap picks a key for 5 s, and the keys with sounds light the
+  // One tap picks a key for 3 s, and the keys with sounds light the
   // moment CHOMPI goes down (Dec 4, Steve: "should light up instantly").
   Wait(500);
   const float* kk3 = led_smt[KidPage::led_map[Key(3)]];
@@ -178,10 +178,10 @@ static void Discard(){
   bool blink_seen = false; for(int i = 0; i < 600; i++){ Wait(1); if(c[2] > 0.f) blink_seen = true; }
   Check(dark_before && lit_on_press && lit_after_tap, "keys with sounds light the moment CHOMPI goes down, and stay lit after the tap");
   Check(early && blink_seen, "one tap arms the key pick at once, and CHOMPI blinks blue");
-  Wait(3700);
-  Check(page->select_armed_until_ > daisy::System::GetNow(), "the pick still waits after 4.5 s");
-  Wait(700);
-  Check(page->select_armed_until_ <= daisy::System::GetNow(), "and ends after 5 s");
+  Wait(1700);
+  Check(page->select_armed_until_ > daisy::System::GetNow(), "the pick still waits after 2.3 s");
+  Wait(800);
+  Check(page->select_armed_until_ <= daisy::System::GetNow(), "and ends after 3 s (Steve Dec 5, was 5 s)");
   Wait(500);
 }
 

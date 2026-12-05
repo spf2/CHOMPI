@@ -13,7 +13,7 @@
  *      waits (blue) and plays on the keys until it's kept or thrown away.
  *      Source is automatic: a playing loop -> resample; else line-in if
  *      a cable is plugged in; else the mic.
- *    - CHOMPI tap: pick a key next (5 s). Then:
+ *    - CHOMPI tap: pick a key next (3 s). Then:
  *        tap a lit key      -> play that sound; with a sound waiting it
  *                              flashes white and the waiting sound stays
  *        tap an empty key   -> the theremin (chromatic, nothing waiting)
@@ -296,7 +296,7 @@ namespace chompi
                     else if(now - chompi_press_time_ < kChompiHoldMs)
                     {
                         // A tap (Dec 4, option B): one tap = pick a key
-                        // next (for 5 s), a second ends the pick, three
+                        // next (for 3 s), a second ends the pick, three
                         // = arm hands-free. Taps count when each comes
                         // within kDoubleTapMs of the last. One tap arms
                         // the key pick at once (a quick tap, then a key,
@@ -3616,7 +3616,7 @@ namespace chompi
         static const uint32_t kRefuseFlashMs = 100;   // the spare key won't take a save: fast red (controls-25)
         static const uint32_t kLayerShowMs = 500;     // yellow: shorter is a tap; from here the layer keys light and the release does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
-        static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
+        static const uint32_t kSelectWindowMs = 3000; // CHOMPI tap -> key window (Steve Dec 5: 3 s, was 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
         static constexpr float kUndoR = 1.f, kUndoG = .3f, kUndoB = 0.f; // undo key: orange
