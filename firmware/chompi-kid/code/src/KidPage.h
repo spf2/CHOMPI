@@ -78,7 +78,10 @@
  *      the picked sound. A tap on either flips both to the fades
  *      (attack / decay) for 5 s. On the theremin: wobble and ring.
  *    - Knob 4: effect amount; tap for the next effect (echo, lo-fi,
- *      filter, warble); press and turn for its second setting.
+ *      filter, warble); press and turn for its second setting. On the
+ *      loop it edits one layer's own effects, played live and kept with
+ *      the loop: the newest layer, or one long-pressed under held yellow
+ *      (controls-36); its 2 s hold resets just that layer's.
  *    - Big knob: loop speed; press and turn steps in 5ths and octaves
  *      while playing;
  *      scrub while paused, press and turn for the loop's fade-out.
@@ -102,6 +105,8 @@
 #include "hardware.h"
 #include "temp_led_stuff.h"
 
+#pragma GCC push_options
+#pragma GCC optimize("Os")
 namespace chompi
 {
 
@@ -1329,6 +1334,9 @@ namespace chompi
                     // is the middle, open), the page back to echo, and
                     // the hold-and-rotate settings (delay time, filter
                     // resonance, warble depth) back to their defaults.
+                    // controls-36: on the loop, only the layer knob 4
+                    // edits goes back to none.
+                    const bool layer = engine_->FxBuf() >= 0;
                     for(int p = 0; p < 4; p++)
                     {
                         fx_amount_pos_[p] = KidEngine::FxNeutral(p);
@@ -1337,6 +1345,7 @@ namespace chompi
                     fx_page_ = 0;
                     engine_->SetFxPage(fx_page_);
                     enc_values_[3] = fx_amount_pos_[fx_page_];
+                    if(layer) break;
                     engine_->ResetFxParams();
                     engine_->SetFxBypass(false);
                     break;
@@ -1666,22 +1675,32 @@ namespace chompi
             // the loop with what he last made, so the effect is baked into
             // whichever it leaves (a layer being recorded keeps it until
             // the layer ends, as a bake would stop the layer).
+            // controls-36 (Steve: "Do that"): the loop is never baked. Its
+            // layers each keep their own effects, played live; knob 4 edits
+            // the newest layer, or one long-pressed under held yellow.
             const bool fx_loop = loop_picked_
                 || (fx_loop_was_picked_ && engine_->GetLoopState() == KidLoopState::OVERDUBBING);
-            if(fx_loop_was_picked_ && !fx_loop)
-                engine_->RequestBake(KidEngine::BakeKind::LOOP);
-            else if(!fx_loop_was_picked_ && fx_loop)
+            if(!fx_loop_was_picked_ && fx_loop)
                 engine_->RequestBake(KidEngine::BakeKind::TEMP);
             fx_loop_was_picked_ = fx_loop;
             engine_->SetFxOnLoop(fx_loop);
+            engine_->SetFxLayer(loop_picked_ ? sel_layer_ : -1);
             if(engine_->BakeCount() != seen_bake_count_)
             {
-                // Baked into the sound (or loop): the knob starts clean.
+                // Baked into the sound: the knob starts clean.
                 seen_bake_count_ = engine_->BakeCount();
-                fx_amount_pos_[fx_page_] = KidEngine::FxNeutral(fx_page_);
-                enc_values_[3] = fx_amount_pos_[fx_page_];
+                seen_fx_key_ = ~engine_->FxKey();
                 last_trim_target_ = TrimTarget::NONE; // a sound's trims opened up
                 SyncTrimKnobs();
+            }
+            if(engine_->FxKey() != seen_fx_key_)
+            {
+                // Knob 4 moved to another layer (or CHOMPI): it shows that
+                // one's page and amount.
+                seen_fx_key_ = engine_->FxKey();
+                fx_page_ = engine_->GetFxPage();
+                for(int p = 0; p < 4; p++) fx_amount_pos_[p] = engine_->GetFxAmount(p);
+                enc_values_[3] = fx_amount_pos_[fx_page_];
             }
             // ---- a loop key landed back in the looper (controls-26) ----
             if(engine_->LoopReopenCount() != seen_reopen_count_)
@@ -4331,6 +4350,7 @@ namespace chompi
         // holding), like a knob's `turned` flag suppresses its reset.
         bool loop_turned_ = false;
         bool fx_loop_was_picked_ = false; // controls-32: the bake on unpick
+        uint32_t seen_fx_key_ = 0;        // controls-36: knob 4's layer
         uint32_t seen_bake_count_ = 0;
         int peel_acc_ = 0;            // detents toward the next layer step (controls-21)
         bool loop_peeled_ = false; // hold yellow + turn the big knob: layers
@@ -4586,3 +4606,4 @@ namespace chompi
     };
 
 } // namespace chompi
+#pragma GCC pop_options

@@ -36,6 +36,9 @@ FatFSInterface fsi;
 
 daisysp::Reverb DSY_DTCMRAM_BSS reverb;
 chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS del_mem[kKidDelayFrames];
+// controls-36: the loop's own echo, and the one a keep renders with.
+chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS loop_del_mem[kKidDelayFrames];
+chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS mix_del_mem[kKidDelayFrames];
 
 // Slot / temp / loop / snapshot / stream audio, all in SDRAM (64 MB total):
 //   25 slots x 7 s + temp and pre-roll (7 s each) + 9 loop levels
@@ -180,6 +183,7 @@ int main(void)
                 &stream_mem[0],
                 &preroll_mem[0],
                 &undo_mem[0]);
+    engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0]);
 
     now = daisy::System::GetNow();
     uit = now;
