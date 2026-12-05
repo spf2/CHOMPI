@@ -3,8 +3,8 @@
 **For:** George, age 4: musically inclined, new to instruments, impatient.
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750, 64 MB SDRAM).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT); this firmware lives in `firmware/chompi-kid`.
-**This document:** how the firmware works today, as of branch `chompi-kid-fixes-32` (build tag `controls-37`, Dec 5, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
-**Status:** `main` has PRs 3 to 6. PR 7 (controls-31, auto beat) is open. `chompi-kid-fixes-32` sits on top of PR 7 and holds controls-32 to controls-37; none of that has run on a device yet (no binary has been made from it).
+**This document:** how the firmware works today, as of branch `chompi-kid-fixes-32` (build tag `controls-38`, Dec 5, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
+**Status:** `main` has PRs 3 to 6. PR 7 (controls-31, auto beat) is open. `chompi-kid-fixes-32` sits on top of PR 7 and holds controls-32 to controls-38; none of that has run on a device yet (no binary has been made from it).
 **Goal (Steve):** easy enough to hand to a 4-year-old, while keeping the real functions: recording, editing sounds, and making loops. A Christmas present, with a plan to grow it later into levels he can work through.
 
 ---
@@ -52,7 +52,8 @@ CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or n
 
 ### Recording
 - **Hold CHOMPI = record**, walkie-talkie style, up to 7 s. Capture starts at the press (pre-roll), so nothing is lost; for the first 0.6 s the hold shows the pick lights, then CHOMPI fades to red and at 1 s the hold counts as a recording. Letting go stops it. A tap never shows red.
-- **Three quick taps = hands-free.** CHOMPI blinks red; recording starts at the first loud sound (keeping about 40 ms before it), stops on a CHOMPI tap or at 7 s. Ten seconds of quiet disarms it.
+- **Three quick taps = hands-free.** CHOMPI blinks red; recording starts at the first loud sound (keeping about 40 ms before it) and stops on a CHOMPI tap, or at 60 s. Ten seconds of quiet disarms it.
+- **Long takes (hands-free only):** a take that ends by 7 s is an ordinary sound in RAM. Past 7 s it carries on seamlessly onto the card, up to 60 s. RAM keeps its first 7 s (for auto-trim, pitch and a quick start); the whole take lands on CHOMPI and plays streamed from the card, on CHOMPI and on any key it's kept on, through power cycles. Keeping it renames its file (nothing copied); a long key brought to CHOMPI and sent elsewhere is copied on the card; with effects on, they're baked in as it's written (the trimmed window plus up to 3 s of tail). Holding CHOMPI still stops at 7 s.
 - **Source is automatic:** a playing loop records the device's own output (resample); otherwise line-in if a cable is plugged in, otherwise the mic. No setting.
 - **Red follows the level** while recording: a dim glow at about −50 dBFS up to full at −6 dBFS.
 - The mic is heard in the headphones only while recording from it, never on the speaker or in a loop. Notes still sounding are cut when a mic take starts so the speaker doesn't leak into it.
@@ -141,6 +142,7 @@ The looper holds one loop of up to 12 s, as up to 9 levels (the first take plus 
 - **Send the loop to a key:** two quick yellow taps; yellow blinks green; a dark key takes it at once, a lit key after a 2 s hold (it drains, then fills green). There is no clear from yellow. The key gets `kid_NN.wav` (the mix as heard, effects rendered) and `kid_NN.lay` (every level, its mutes, volumes, effects, trim, beat, tempo, fade).
 - **Bring a loop back:** CHOMPI, then a green key: the loop playing now is dropped, the levels load back from the card (the key and yellow blink green), and it plays from the top with everything as kept, loop speed 1x.
 - **Play / pause:** blue tap, with a tape wind-down and wind-up.
+- **Record the song:** three quick yellow taps record everything the CHOMPI plays (the loop, keys, CHOMPI, effects; no mic) to the card, up to 3 minutes, until yellow is tapped again. Yellow goes red and white by turns while it records. The first two taps act as always, with no wait (a layer starts at the first tap); the third takes that layer back and closes the send. Holding yellow still works for the layer keys and volume. When it stops, the song lands on CHOMPI like a take (no pitch, so no autotune) and plays streamed; send it to a key to keep it. While the song records, CHOMPI can't record (it still brings and sends).
 
 ---
 
@@ -161,7 +163,7 @@ Five effects, in this order (a tap steps to the next): **echo** (ping-pong delay
 |---|---|
 | Blue | A sound (sample): on CHOMPI, on a key, the tape head on a sound. |
 | Green | A loop: yellow, loop keys, layer keys, the tape head on the loop. |
-| Red | Recording (CHOMPI, yellow), or "no" (the last dark key). |
+| Red | Recording (CHOMPI, yellow), or "no" (the last dark key). Yellow red and white by turns: the song is recording. |
 | White | Empty CHOMPI ready to clear, reset flashes, the waveform. |
 | Orange | The undo key. |
 | Yellow | Trim brackets and knobs 2/3. |
@@ -182,23 +184,24 @@ The firmware writes only its own files, only on deliberate actions:
 | `kid_NN.wav` (01–25) | A kept sound, or a kept loop's mix. Written as `kid_NN.tmp` and renamed, so a power cut keeps the old one. |
 | `kid_NN.lay` | A kept loop's levels (128-byte header v2, then every level). |
 | `kid_undo.wav`, `kid_undo.lay` | The undo backup. |
+| `kid_tk.wav` (`kid_tk.tmp` while writing) | CHOMPI's long take or song, not yet kept. Gone at the next boot; keeping renames it to `kid_NN.wav`. |
 | `kid_meta.dat` | Per-key settings: speed, trims, fades, volume, pitch, waveform. |
 | `kid_swap.tmp` | Briefly, during an undo. |
 | `kid_log.txt` | Only in a debug build (`KID_LOG=1`). |
 
-At boot, kept sounds load into RAM (loop keys stream). No presets, no settings file, no factory samples.
+At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s keeps its first 7 s in RAM and streams the rest). No presets, no settings file, no factory samples.
 
 ---
 
 ## 10. Memory and limits
 
-- **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys stream from the card (12 stream channels, 8192-frame chunks).
+- **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys and long takes stream from the card (12 stream channels, 8192-frame chunks). Long takes and the song pass through a 4 s ring in SDRAM on the way to the card: a card that falls more than 4 s behind ends the take there.
 - **Loop:** 12 s, 9 levels plus a mix buffer.
 - **Voices:** 12.
-- **Code space (controls-37):** SRAM_EXEC 216,660 B of 232 KB (91.2%); SRAM 91.4%; SDRAM 92.4% (about 4.8 MB free); DTCM 50%.
-- **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); the oldest layer's effects are lost when two oldest layers merge; warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; the note guide reaches only about an octave above the keyboard.
+- **Code space (controls-38):** SRAM_EXEC 226,860 B of 232 KB (95.5%, about 10 KB left); SRAM 92.1%; SDRAM 93.6% (about 4 MB free); DTCM 50%.
+- **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); the oldest layer's effects are lost when two oldest layers merge; warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
 - **Not in the firmware, on purpose:** MIDI, menus, presets, a sequencer, a scale lock, a factory sound kit.
-- **Parked ideas:** a session recorder for long recordings; long takes and song recording (agreed Dec 5, being built); live note display while recording.
+- **Parked ideas:** live note display while recording.
 
 ---
 
@@ -216,7 +219,13 @@ At boot, kept sounds load into RAM (loop keys stream). No presets, no settings f
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-## Change log, controls-37 back to controls-17 (Dec 4–5)
+## Change log, controls-38 back to controls-17 (Dec 4–5)
+
+- **controls-38** (Steve Dec 5: "I like that"; then only takes past 7 s go to the card; not yet tried on the device):
+  - Hands-free CHOMPI takes run past 7 s onto the card, up to 60 s, and stream when played. Takes up to 7 s stay in RAM. Hold-to-record keeps its 7 s cap.
+  - Three quick yellow taps record the song (the whole output, no mic) to the card until yellow is tapped, up to 3 minutes; it lands on CHOMPI. Yellow alternates red and white meanwhile.
+  - Long sounds keep on keys (file renamed or copied on the card; effects baked from the card), survive power cycles, go through undo, and come back to CHOMPI.
+  - The effect code is now one shared function, not inlined at each use (about 6 KB back); the new features cost about 10 KB net.
 
 - **controls-37** (Steve Dec 5: "agree with your fx suggestions including stacking"; not yet tried on the device):
   - Knob 4's pages, most fun first: echo (delay only), warble, reverb, lo-fi, filter. Tap steps through them; each keeps its own amount.

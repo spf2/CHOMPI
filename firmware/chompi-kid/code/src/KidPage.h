@@ -192,6 +192,16 @@ namespace chompi
                 loop_picked_ = false; // a new sound: the knobs leave the loop
             if(prev_temp_recording_ && !rec && engine_->TempWaiting())
                 ResetForNewSample();
+            if(engine_->SongLandedCount() != song_seen_)
+            {
+                // controls-38: the song is on CHOMPI, under the knobs.
+                song_seen_ = engine_->SongLandedCount();
+                if(engine_->TempWaiting())
+                {
+                    ResetForNewSample();
+                    FocusSample();
+                }
+            }
             MaybeAutotune();
             // A loop peeled down to silence drops the pick too: the trim
             // and volume knobs would move a window nobody hears
@@ -477,13 +487,9 @@ namespace chompi
                             return true;
                         }
                     }
-                    int stream_ch = -1;
-                    if(!engine_->TempWaiting() || engine_->GetPerKeyMode())
-                    {
-                        const int slot = engine_->GetSlotForKey(midi);
-                        if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
-                            stream_ch = engine_->ClaimStreamChannel(slot);
-                    }
+                    // A kept loop, a long take on a key or on CHOMPI
+                    // (controls-38) plays from the card.
+                    const int stream_ch = engine_->ClaimNoteStream(midi);
                     engine_->QueueNoteOn((int)buttonID, midi, stream_ch);
                 }
                 else if(released)
@@ -541,6 +547,9 @@ namespace chompi
                     {
                         select_armed_until_ = 0;
                         loop_swallow_ = true;
+                        // controls-38: that was the third quick tap: the song.
+                        if(yellow_chain_ == 2 && now - yellow_chain_t_ <= kDoubleTapMs)
+                            SongTap();
                         return true;
                     }
                     // A CHOMPI window just closes: yellow is the loop's
@@ -581,7 +590,21 @@ namespace chompi
                         // look at them) and let go, it does nothing (Dec 4:
                         // a look under 1 s used to count as a tap and start
                         // a layer).
-                        LoopTap(now);
+                        // controls-38: three quick taps record the song
+                        // (the first two act at once, as ever: no wait);
+                        // a tap while it records ends it.
+                        yellow_chain_ = (yellow_chain_ > 0 && now - yellow_chain_t_ <= kDoubleTapMs)
+                                            ? yellow_chain_ + 1 : 1;
+                        yellow_chain_t_ = now;
+                        if(engine_->IsSongRecording())
+                        {
+                            engine_->StopSong();
+                            yellow_chain_ = 0;
+                        }
+                        else if(yellow_chain_ == 3)
+                            SongTap();
+                        else
+                            LoopTap(now);
                     }
                 }
                 return true;
@@ -1446,6 +1469,23 @@ namespace chompi
                 last_yellow_tap_ = now;
                 yellow_layer_started_ = ls == KidLoopState::PLAYING;
             }
+        }
+        // controls-38: three quick yellow taps. The first two acted as
+        // always (a layer, the send): a layer they started is taken back,
+        // and the song starts recording everything the CHOMPI plays.
+        void SongTap()
+        {
+            yellow_chain_ = 0;
+            if(yellow_taps_ == 1 && yellow_layer_started_)
+                engine_->CancelOverdub();
+            yellow_taps_ = 0;
+            yellow_deferred_ = false;
+            yellow_layer_started_ = false;
+            send_loop_ = false;
+            select_armed_until_ = 0;
+            if(engine_->IsLoopArmed())
+                engine_->CancelLoopRecord();
+            engine_->StartSong();
         }
         // A heard loop yellow could send to a key.
         bool LoopCanGo() const
@@ -3783,7 +3823,16 @@ namespace chompi
                 auto_beat_seen_ = engine_->GetAutoBeatCount();
                 beat_flash_until_ = now_ + 150;
             }
-            if((int32_t)(beat_flash_until_ - now_) > 0)
+            if(engine_->IsSongRecording())
+            {
+                // controls-38: the song is recording: red and white, by
+                // turns, each half a second (red alone is a loop take).
+                if(((now_ / 500) % 2) == 0)
+                    SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
+                else
+                    SetPthLedFloat(kPthLoop, .6f, .6f, .6f);
+            }
+            else if((int32_t)(beat_flash_until_ - now_) > 0)
             {
                 SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
             }
@@ -4285,6 +4334,9 @@ namespace chompi
         uint32_t auto_beat_seen_ = 0;   // controls-31: auto beat flash
         uint32_t beat_flash_until_ = 0;
         bool prev_temp_recording_ = false; // for the new-sample reset
+        int  yellow_chain_ = 0;           // quick yellow taps in a row (controls-38)
+        uint32_t yellow_chain_t_ = 0;
+        uint32_t song_seen_ = 0;          // songs landed on CHOMPI, seen
 
         uint32_t now_ = 0;
 

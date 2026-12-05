@@ -166,6 +166,19 @@ static constexpr size_t kKidFileChunkFrames = 16384; // 32 KB per file-I/O chunk
 static constexpr size_t kKidStreamChunkFrames = 8192;
 static constexpr size_t kKidMaxStreams    = kKidMaxPoly;
 static constexpr size_t kKidWaveSlices    = 15; // timing-display slices (white keys)
+// controls-38 (Dec 5, Steve: "I like that"): long takes and the song.
+// A hands-free CHOMPI take (three taps) that runs past the 7 s in RAM
+// goes on writing to the card, up to 60 s; the song (three yellow taps)
+// writes the CHOMPI's whole output to the card, up to 3 minutes. Both
+// pass through a 4 s ring in SDRAM, so a slow card write never stops
+// the audio. They land on CHOMPI and play streamed from the card; RAM
+// keeps the first 7 s as a preview (pitch, auto-trim, a tap's undo).
+static constexpr size_t kKidLongTakeFrames = 48000 * 60;
+static constexpr size_t kKidSongFrames     = 48000 * 180;
+static constexpr size_t kKidLongRingFrames = 48000 * 4;
+static constexpr size_t kKidLongPeakFrames = 12000; // 0.25 s per level step
+static constexpr size_t kKidLongPeaks      = kKidSongFrames / kKidLongPeakFrames;
+static constexpr int    kKidTempTag        = -2; // stream tag: CHOMPI's long sound
 
 // Volume cap (see header comment). Knob 6 maps 0..1 -> gain 0..kKidMasterGainCap.
 static constexpr float kKidMasterGainCap = 0.7f;
@@ -1242,6 +1255,8 @@ public:
     // Seconds of room left in the 7 s temp buffer while recording.
     inline float TempSecondsLeft() const
     {
+        if(lt_mode_ == 1) // controls-38: a hands-free take runs to 60 s
+            return (float)(kKidLongTakeFrames - (lt_spill_ ? lt_base_ + lt_w_ : temp_.Length())) / sr_;
         return (float)(temp_.capacity_frames - temp_.Length()) / sr_;
     }
 
@@ -1362,6 +1377,10 @@ public:
         temp_.length_frames = frames;
         temp_meta_ = slot_meta_[slot];
         temp_meta_.source = KidSlotSource::EMPTY; // a temp has no source until kept
+        // controls-38: a long key's copy plays from the key's own file.
+        temp_long_ = slot_meta_[slot].file_frames > 0;
+        temp_long_gen_ = temp_.gen;
+        snprintf(temp_file_, sizeof(temp_file_), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
         temp_vol_set_ = true; // keep its own volume when it's kept
         auto_trim_pending_ = false;
         selected_slot_ = slot;
@@ -1481,7 +1500,9 @@ public:
     }
 
     // ---- temp recording ------------------------------------------------------
-    inline bool IsRecording() const { return recording_; }
+    // controls-38: a long take still being finished on the card counts
+    // as recording, so nothing new starts until it lands on CHOMPI.
+    inline bool IsRecording() const { return recording_ || lt_mode_ == 1; }
     // How loud the take being recorded is now, 0..1 (controls-33).
     inline float GetRecordLevel() const { return recording_ ? rec_level_ : 0.f; }
     inline KidRecordSource GetRecordSource() const { return record_source_; }
@@ -1496,7 +1517,8 @@ public:
     // A tap throws it away.
     void BeginPreroll(KidRecordSource source)
     {
-        if(preroll_.mem == nullptr || recording_)
+        rec_long_ok_ = false;
+        if(preroll_.mem == nullptr || recording_ || lt_mode_ != 0)
             return;
         preroll_.Clear();
         preroll_source_ = source;
@@ -1511,7 +1533,7 @@ public:
         if(source != KidRecordSource::RESAMPLE)
             cut_voices_ = true;
     }
-    void CancelPreroll() { prerolling_ = false; hf_armed_ = false; }
+    void CancelPreroll() { prerolling_ = false; hf_armed_ = false; rec_long_ok_ = false; }
 
     // Hands-free recording (three CHOMPI taps): armed, it keeps a short
     // pre-roll running and starts the recording at the first loud sound,
@@ -1519,14 +1541,16 @@ public:
     // then counts from that sound. Ten seconds of quiet disarms it.
     void ArmHandsFree(KidRecordSource source)
     {
-        if(recording_ || preroll_.mem == nullptr)
+        if(recording_ || preroll_.mem == nullptr || lt_mode_ != 0)
             return;
         BeginPreroll(source);
         hf_quiet_frames_ = 0;
         hf_armed_ = true;
+        rec_long_ok_ = true; // controls-38: this take may run on to the card
     }
     void DisarmHandsFree()
     {
+        rec_long_ok_ = false;
         if(hf_armed_)
         {
             hf_armed_ = false;
@@ -1538,7 +1562,16 @@ public:
 
     void StartTempRecord(KidRecordSource source)
     {
-        if(bake_kind_ == BakeKind::TEMP) return; // controls-32: being baked
+        if(bake_kind_ == BakeKind::TEMP || lt_mode_ != 0) return; // controls-32: being baked
+        // controls-38: a hands-free take may run past 7 s onto the card.
+        if(rec_long_ok_ && lt_ring_ != nullptr)
+        {
+            LtReset();
+            lt_base_ = temp_.capacity_frames;
+            lt_max_ = kKidLongTakeFrames - lt_base_;
+            lt_mode_ = 1;
+        }
+        rec_long_ok_ = false;
         if(prerolling_ && source == preroll_source_ && preroll_.mem != nullptr)
         {
             // The pre-roll becomes the temp: swap the two buffers (no
@@ -1587,6 +1620,18 @@ public:
     void StopTempRecord()
     {
         recording_ = false;
+        if(lt_mode_ == 1)
+        {
+            // controls-38: past 7 s, the card has the rest: it lands on
+            // CHOMPI once written (PollLong). Under 7 s it's a plain take.
+            if(lt_spill_ || lt_end_)
+            {
+                lt_end_ = true;
+                rec_env_target_ = 1.f;
+                return;
+            }
+            lt_mode_ = 0;
+        }
         temp_waiting_ = temp_.Length() > 0;
         rec_env_target_ = 1.f;
         if(temp_waiting_)
@@ -1599,6 +1644,7 @@ public:
     // mid-record in the ISR, where RunAutoTrim must never run).
     void PollAutoTrim()
     {
+        if(lt_mode_ != 0) auto_trim_pending_ = false; // controls-38: LtLand does it
         // (Two audio blocks after the close, so the ISR has let go of the
         // buffers the last loop used: auto beat may write one of them.)
         if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
@@ -1712,7 +1758,7 @@ public:
             const KidSlotMeta* m = nullptr;
             if(idx == (int)kKidNumSlots)
             {
-                if(!temp_waiting_ || recording_ || temp_.Empty())
+                if(!temp_waiting_ || recording_ || temp_.Empty() || TempLong())
                     continue;
                 b = &temp_;
                 m = &temp_meta_;
@@ -1720,7 +1766,7 @@ public:
             else
             {
                 if(slot_meta_[idx].source != KidSlotSource::MIC
-                   || slots_[idx].Empty())
+                   || slots_[idx].Empty() || slot_meta_[idx].file_frames > 0)
                     continue;
                 b = &slots_[idx];
                 m = &slot_meta_[idx];
@@ -3387,19 +3433,272 @@ public:
         loop_scrub_ = 0.f;
         loop_scrub_turns_ = 0.f;
     }
+    // ---- long takes and the song (controls-38, Dec 5, Steve: "I like
+    // that") ----------------------------------------------------------------
+    // Both write a WAV to the card from the main loop, out of a 4 s ring
+    // the audio ISR fills (a take keeps its first 7 s in temp_ and spills
+    // only what comes after; the song writes all of itself, and its first
+    // 7 s also go to the pre-roll buffer for CHOMPI's preview). When the
+    // file is done it becomes kid_tk.wav and lands on CHOMPI, which plays
+    // it streamed. A take that ends by 7 s stays a plain RAM take.
+    inline void SetLongMem(int16_t* ring, int16_t* scratch)
+    {
+        lt_ring_ = ring;
+        lt_scratch_ = scratch;
+    }
+    inline bool TempLong() const { return temp_long_ && temp_.gen == temp_long_gen_; }
+    static bool MetaLong(const KidSlotMeta& m)
+    {
+        return m.source == KidSlotSource::MIC && m.file_frames > 0;
+    }
+    inline bool SlotLong(int slot) const
+    {
+        return slot >= 0 && slot < (int)kKidNumSlots && MetaLong(slot_meta_[slot]);
+    }
+    // Seconds of CHOMPI's sound (the whole long take, not the preview).
+    inline float TempTotalSeconds() const
+    {
+        return (TempLong() ? (float)temp_meta_.file_frames : (float)temp_.Length()) / sr_;
+    }
+    // The song (three yellow taps): the CHOMPI's whole output, no mic.
+    KID_SMALL bool StartSong()
+    {
+        if(lt_ring_ == nullptr || preroll_.mem == nullptr || lt_mode_ != 0
+           || recording_ || prerolling_ || hf_armed_)
+            return false;
+        LtReset();
+        preroll_.Clear();
+        lt_base_ = 0;
+        lt_max_ = kKidSongFrames;
+        rec_env_ = 0.f;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        lt_mode_ = 2;
+        return true;
+    }
+    inline void StopSong() { if(lt_mode_ == 2) lt_end_ = true; }
+    inline bool IsSongRecording() const { return lt_mode_ == 2 && !lt_end_; }
+    inline bool IsSongBusy() const { return lt_mode_ == 2; }
+    inline float SongSeconds() const { return lt_mode_ == 2 ? (float)lt_w_ / sr_ : 0.f; }
+    inline uint32_t SongLandedCount() const { return song_landed_; }
+    // Main loop: write what the ISR has put in the ring; when the take
+    // or the song has ended and all of it is on the card, land it.
+    KID_SMALL void PollLong()
+    {
+        const uint8_t mode = lt_mode_;
+        if(mode == 0 || (mode == 1 && !lt_spill_ && !lt_end_))
+            return;
+        UINT bw = 0;
+        if(!lt_open_)
+        {
+            f_unlink(kLtTmp);
+            if(f_open(&lt_file_, kLtTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+                return LtFail();
+            WriteWavHeader(&lt_file_, 0);
+            lt_open_ = true;
+            lt_out_ = 0;
+        }
+        // A take: its first 7 s from RAM, then the ring.
+        const size_t head = mode == 1 ? lt_base_ : 0;
+        const int16_t* src = nullptr;
+        size_t n = 0;
+        const bool from_ram = lt_out_ < head;
+        if(from_ram)
+        {
+            n = head - lt_out_;
+            if(n > 8192) n = 8192;
+            src = &temp_.mem[lt_out_ * 2];
+        }
+        else
+        {
+            const bool ending = lt_end_;
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            const uint32_t avail = lt_w_ - lt_r_;
+            if(avail >= 4096 || (ending && avail > 0))
+            {
+                n = avail < 8192 ? avail : 8192;
+                const size_t at = lt_r_ % kKidLongRingFrames;
+                if(at + n > kKidLongRingFrames) n = kKidLongRingFrames - at;
+                src = &lt_ring_[at * 2];
+            }
+            else if(!ending)
+                return;
+        }
+        if(n > 0)
+        {
+            if(f_write(&lt_file_, src, n * 4, &bw) != FR_OK || bw != n * 4)
+                return LtFail();
+            PeakScan(lt_pk_, src, n, lt_out_);
+            lt_out_ += n;
+            if(!from_ram)
+                lt_r_ = lt_r_ + n;
+            return;
+        }
+        // All of it is on the card: the header gets its length, and it
+        // becomes CHOMPI's sound.
+        f_lseek(&lt_file_, 0);
+        WriteWavHeader(&lt_file_, lt_out_);
+        const bool ok = f_close(&lt_file_) == FR_OK;
+        lt_open_ = false;
+        CloseSlotStreams(kKidTempTag);
+        f_unlink(kLtWav);
+        if(!ok || f_rename(kLtTmp, kLtWav) != FR_OK)
+            return LtFail();
+        LtLand(lt_out_);
+    }
+private:
+    static constexpr const char* kLtTmp = "kid_tk.tmp";
+    static constexpr const char* kLtWav = "kid_tk.wav";
+    void LtReset()
+    {
+        lt_w_ = 0;
+        lt_r_ = 0;
+        lt_out_ = 0;
+        lt_spill_ = false;
+        lt_end_ = false;
+        memset(lt_pk_, 0, sizeof(lt_pk_));
+    }
+    inline bool LtPush(int16_t l, int16_t r)
+    {
+        const uint32_t w = lt_w_;
+        if(w >= lt_max_ || w - lt_r_ >= kKidLongRingFrames)
+            return false;
+        const size_t i = (w % kKidLongRingFrames) * 2;
+        lt_ring_[i] = l;
+        lt_ring_[i + 1] = r;
+        lt_w_ = w + 1;
+        return true;
+    }
+    // Loudness per quarter second (0..255), for the end of the sound and
+    // the waveform on the keys.
+    static void PeakScan(uint8_t* pk, const int16_t* m, size_t n, size_t at)
+    {
+        size_t b = at / kKidLongPeakFrames, k = at % kKidLongPeakFrames;
+        for(size_t i = 0; i < n && b < kKidLongPeaks; i++)
+        {
+            const int a = abs((int)m[i * 2]), c = abs((int)m[i * 2 + 1]);
+            const uint8_t u = (uint8_t)((a > c ? a : c) >> 7);
+            if(u > pk[b]) pk[b] = u;
+            if(++k == kKidLongPeakFrames) { k = 0; b++; }
+        }
+    }
+    // The card let it down: a take keeps its first 7 s (in RAM); a song
+    // is lost. Logged, and CHOMPI flashes red like a failed save.
+    KID_SMALL void LtFail()
+    {
+        const uint8_t mode = lt_mode_;
+        recording_ = false;
+        lt_end_ = true;
+        if(lt_open_) f_close(&lt_file_);
+        lt_open_ = false;
+        f_unlink(kLtTmp);
+        QueueLog(mode == 2 ? "song: card write failed\r\n" : "long take: card write failed\r\n");
+        lt_mode_ = 0;
+        lt_spill_ = false;
+        lt_end_ = false;
+        if(mode == 1)
+        {
+            temp_long_ = false;
+            temp_waiting_ = temp_.Length() > 0;
+            if(temp_waiting_) { RunAutoTrim(); RunPitchDetect(); }
+        }
+    }
+    // The long sound lands on CHOMPI: its first 7 s are the RAM preview
+    // (auto-trim and pitch run there), its end and waveform come from
+    // the levels written to the card.
+    KID_SMALL void LtLand(size_t total)
+    {
+        const uint8_t mode = lt_mode_;
+        if(mode == 2)
+        {
+            // The preview: swap in the song's first 7 s (the old sound's
+            // voices stop: Clear() bumps the generation).
+            temp_.Clear();
+            int16_t* m = temp_.mem;
+            temp_.mem = preroll_.mem;
+            temp_.length_frames = preroll_.length_frames;
+            preroll_.mem = m;
+            preroll_.Clear();
+        }
+        temp_meta_ = KidSlotMeta();
+        temp_vol_set_ = false;
+        temp_origin_ = -1;
+        RunAutoTrim();
+        if(mode == 1) RunPitchDetect(); // a song has many notes: no pitch
+        const size_t len = temp_.Length();
+        temp_long_ = false;
+        if(total > len && len > 0)
+        {
+            const float k = (float)len / (float)total;
+            temp_meta_.sound_start *= k;
+            temp_meta_.start_trim = temp_meta_.sound_start;
+            const size_t nb = (total + kKidLongPeakFrames - 1) / kKidLongPeakFrames;
+            float end = LongShape(lt_pk_, nb < kKidLongPeaks ? nb : kKidLongPeaks, total,
+                                  temp_meta_.wave_peaks, &temp_long_peak_);
+            if(end < temp_meta_.sound_start + .01f) end = 1.f;
+            temp_meta_.sound_end = end;
+            temp_meta_.end_trim = 1.f - end;
+            temp_meta_.file_frames = total;
+            strcpy(temp_file_, kLtWav);
+            temp_long_gen_ = temp_.gen;
+            temp_long_ = true;
+        }
+        else
+        {
+            f_unlink(kLtWav);
+        }
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        temp_waiting_ = len > 0;
+        auto_trim_pending_ = false;
+        lt_spill_ = false;
+        lt_end_ = false;
+        lt_mode_ = 0;
+        if(mode == 2) song_landed_++;
+    }
+    // From quarter-second levels: the waveform (15 slices, as
+    // ComputeWaveform), the loudest level (0..1), and where the sound
+    // ends (the last quarter second above 5% of the loudest), 0..1.
+    KID_SMALL static float LongShape(const uint8_t* pk, size_t nb, size_t total, float* wave, float* loud)
+    {
+        uint8_t mx = 0;
+        size_t last = 0;
+        for(size_t b = 0; b < nb; b++)
+            if(pk[b] > mx) mx = pk[b];
+        for(size_t b = 0; b < nb; b++)
+            if(pk[b] > mx / 20) last = b;
+        for(size_t s = 0; s < kKidWaveSlices; s++)
+        {
+            const size_t b0 = s * nb / kKidWaveSlices;
+            size_t b1 = (s + 1) * nb / kKidWaveSlices;
+            if(b1 <= b0) b1 = b0 + 1;
+            uint8_t p = 0;
+            for(size_t b = b0; b < b1 && b < nb; b++)
+                if(pk[b] > p) p = pk[b];
+            wave[s] = mx > 0 ? (float)p / (float)mx : 0.f;
+        }
+        *loud = (float)mx / 255.f;
+        const float end = (float)((last + 1) * kKidLongPeakFrames) / (float)total;
+        return end > 1.f ? 1.f : end;
+    }
+public:
     // ---- streaming (loop-sourced slots) ---------------------------------------
     // Claim a channel for a loop-sourced slot (main loop only: opens the
     // file). Returns the channel index, or -1 if none is free / open fails.
     int ClaimStreamChannel(int slot)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return -1;
+        char name[16];
+        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        return ClaimStreamFile(name, slot);
+    }
+    // controls-38: any file, tagged (a slot, or kKidTempTag for CHOMPI's
+    // long sound) so a rename can close what reads it.
+    int ClaimStreamFile(const char* name, int tag)
+    {
         for(size_t c = 0; c < kKidMaxStreams; c++)
         {
             if(streams_[c].state != KidStreamChannel::State::FREE)
                 continue;
             KidStreamChannel& ch = streams_[c];
-            char name[16];
-            snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
             if(f_open(&ch.file, name, FA_READ) != FR_OK)
                 return -1;
             uint32_t data_bytes = 0;
@@ -3410,11 +3709,26 @@ public:
             }
             ch.data_start = f_tell(&ch.file);
             ch.total_frames = data_bytes / 4;
-            ch.slot = slot;
+            ch.slot = tag;
             ch.chunk[0] = ch.chunk[1] = -1;
             ch.state = KidStreamChannel::State::ACTIVE;
             return (int)c;
         }
+        return -1;
+    }
+    // controls-38: the stream a key press needs, if any: CHOMPI's long
+    // sound, a long recorded key, or a kept loop (main loop only).
+    KID_SMALL int ClaimNoteStream(int midi)
+    {
+        const int slot = GetSlotForKey(midi);
+        const bool temp_key = !per_key_mode_
+            || (temp_origin_ >= 0 ? slot == temp_origin_ : slot == temp_pad_);
+        if(temp_waiting_ && !temp_.Empty() && temp_key)
+            return TempLong() ? ClaimStreamFile(temp_file_, kKidTempTag) : -1;
+        if(slot < 0 || slot >= (int)kKidNumSlots)
+            return -1;
+        if(slot_meta_[slot].source == KidSlotSource::LOOP || MetaLong(slot_meta_[slot]))
+            return ClaimStreamChannel(slot);
         return -1;
     }
     // Mark a channel for closing (ISR-safe: only sets a flag; PollStreams
@@ -3582,6 +3896,8 @@ public:
     void BeginSlotLoad()
     {
         LoadSlotMeta(); // slots default to EMPTY if there is no meta file
+        f_unlink(kLtWav); // controls-38: an unkept long take is gone at power off
+        f_unlink(kLtTmp);
         load_slot_ = 0;
         load_open_ = false;
         load_frames_read_ = 0;
@@ -3667,7 +3983,10 @@ public:
             // Mic slot (or a v1 card with no meta file): load into RAM.
             if(meta.source == KidSlotSource::EMPTY)
                 meta.source = KidSlotSource::MIC; // backward compat: v1 slots
-            meta.file_frames = 0;
+            // controls-38: a take longer than RAM holds streams from the
+            // card; RAM keeps its first 7 s (its waveform is in the meta).
+            meta.file_frames = load_data_bytes_ / 4 > slot.capacity_frames
+                                   ? load_data_bytes_ / 4 : 0;
             slot.Clear();
             load_frames_read_ = 0;
             load_open_ = true;
@@ -3683,7 +4002,8 @@ public:
         {
             f_close(&load_file_);
             load_open_ = false;
-            ComputeWaveform(&slot, meta.wave_peaks);
+            if(meta.file_frames == 0)
+                ComputeWaveform(&slot, meta.wave_peaks);
             load_slot_++;
             return false;
         }
@@ -3701,7 +4021,7 @@ public:
             load_open_ = false;
             if(slot.Empty())
                 meta = KidSlotMeta(); // file unreadable -> empty slot
-            else
+            else if(meta.file_frames == 0)
                 ComputeWaveform(&slot, meta.wave_peaks);
             load_slot_++;
         }
@@ -3806,13 +4126,14 @@ public:
             dst.length_frames = frames;
             meta = temp_meta_;
             meta.source = KidSlotSource::MIC;
-            meta.file_frames = 0;
             // Gentle auto-balance: the slot's starting volume, from the
             // recording's own peak (deadband + gain limits — see
             // BalanceGainForPeak), unless knob 6 already set the waiting
             // sound's volume. Knob 6 can change it any time.
             if(!temp_vol_set_)
-                meta.volume = BalanceGainForPeak(BufferPeak(&temp_, 0, frames));
+                meta.volume = BalanceGainForPeak(TempLong() ? temp_long_peak_
+                                                 : BufferPeak(&temp_, 0, frames));
+            meta.file_frames = TempLong() ? temp_meta_.file_frames : 0;
             // controls-24, CHOMPI is the workbench: the sound stays on
             // CHOMPI after it's saved, now as a copy of this key, so he
             // can go on tweaking it and save again.
@@ -3836,6 +4157,8 @@ public:
             store_src_offset_ = 0;
             store_total_frames_ = frames;
             lay_store_ = false;
+            if(TempLong())
+                return BeginLongStore(slot);
         }
         else // LOOP: streamed from SD. The stored file is the loop as heard
              // (its trim window); the slot keeps no RAM copy.
@@ -3997,6 +4320,21 @@ public:
         char name[16];
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
         CloseSlotStreams(slot);
+        // controls-38: CHOMPI's long sound may be this key's file (a copy
+        // of it) or the old backup: it follows the file, or, with the old
+        // backup about to go, CHOMPI lets go of it.
+        if(TempLong())
+        {
+            CloseSlotStreams(kKidTempTag);
+            if(strcmp(temp_file_, kUndoFile) == 0)
+            {
+                temp_waiting_ = false;
+                temp_.Clear();
+                temp_origin_ = -1;
+            }
+            else if(strcmp(temp_file_, name) == 0)
+                strcpy(temp_file_, kUndoFile);
+        }
         f_unlink(kUndoFile);
         undo_file_ = f_rename(name, kUndoFile) == FR_OK;
         // A kept loop's layers go with it (controls-26).
@@ -4016,8 +4354,8 @@ public:
         undo_meta_ = slot_meta_[slot];
         // A loop sound has no RAM copy: without its file there's nothing
         // to bring back. A mic sound comes back from RAM.
-        const bool ok = undo_meta_.source == KidSlotSource::LOOP ? undo_file_
-                                                                 : undo_.Length() > 0;
+        const bool ok = (undo_meta_.source == KidSlotSource::LOOP || MetaLong(undo_meta_))
+                            ? undo_file_ : undo_.Length() > 0;
         undo_slot_ = ok ? slot : -1;
     }
     bool DoUndo(int slot)
@@ -4060,6 +4398,15 @@ public:
         // The files swap too.
         char name[16];
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        // controls-38: CHOMPI's long sound follows its file.
+        if(TempLong())
+        {
+            CloseSlotStreams(kKidTempTag);
+            if(strcmp(temp_file_, name) == 0)
+                strcpy(temp_file_, kUndoFile);
+            else if(strcmp(temp_file_, kUndoFile) == 0)
+                strcpy(temp_file_, name);
+        }
         f_unlink(kUndoSwap);
         const bool had = f_rename(name, kUndoSwap) == FR_OK;
         if(undo_file_)
@@ -4123,6 +4470,14 @@ public:
             KidStreamChannel& ch = streams_[c];
             if(ch.state == KidStreamChannel::State::CLOSING && ch.slot == slot)
             {
+                // controls-38: a voice still on it lets go now, so it never
+                // reads the channel once another file reuses it.
+                for(size_t v = 0; v < kKidMaxPoly; v++)
+                    if(voices_[v].stream_ch == (int)c)
+                    {
+                        voices_[v].stream_ch = -1;
+                        voices_[v].active = false;
+                    }
                 f_close(&ch.file);
                 ch.state = KidStreamChannel::State::FREE;
                 ch.slot = -1;
@@ -4152,6 +4507,11 @@ public:
         }
         if(IsBaking() || mix_job_)
             return false;
+        // controls-38: a long take still going onto the card lands first;
+        // a long sound kept from its file waits for the card to be free.
+        if(lt_mode_ == 1 || (store_request_kind_ == StoreRequest::KEEP && !store_keep_loop_
+                             && TempLong() && (store_active_ || IsLoadingSlots())))
+            return false;
         store_bake_checked_ = false;
         const int slot = store_request_slot_;
         const StoreRequest req = store_request_kind_;
@@ -4163,10 +4523,13 @@ public:
     bool PollStore()
     {
         PollLoopReopen(); // controls-26: a loop key read back runs here too
+        PollLong();       // controls-38: a long take or the song, to the card
         if(!store_active_)
             return true;
         if(lay_phase_)
             return PollLayerStore();
+        if(store_from_file_)
+            return PollLongStore();
 
         const size_t left = store_total_frames_ - store_frames_written_;
         size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
@@ -4223,6 +4586,217 @@ public:
             return true;
         }
         return false;
+    }
+    // ---- keeping a long sound (controls-38) ---------------------------------
+    // The take's own file just changes its name; a copy of another key's
+    // long sound, or one with its effect, is written from the card a chunk
+    // per main-loop pass (the effect rendered as a bake would, with its
+    // echo's tail). RAM keeps the first 7 s for the key, as for any sound.
+    KID_SMALL bool BeginLongStore(int slot)
+    {
+        char tmp[16];
+        snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(slot + 1));
+        snprintf(store_final_name_, sizeof(store_final_name_), "kid_%02d.wav",
+                 (int)(uint8_t)(slot + 1));
+        store_t0_ = daisy::System::GetNow();
+        const bool fx = FxIsOn() && !fx_on_loop_;
+        CloseSlotStreams(kKidTempTag);
+        store_active_ = true;
+        if(!fx && strcmp(temp_file_, kLtWav) == 0)
+        {
+            f_unlink(store_final_name_);
+            if(f_rename(kLtWav, store_final_name_) != FR_OK)
+                return LongStoreFail(false);
+            strcpy(temp_file_, store_final_name_);
+            char lay[16];
+            LayName(lay, slot);
+            f_unlink(lay);
+            FinishStore();
+            return true;
+        }
+        uint32_t bytes = 0;
+        if(f_open(&load_file_, temp_file_, FA_READ) != FR_OK)
+            return LongStoreFail(false);
+        if(!ParseWavHeader(&load_file_, &bytes)
+           || f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+        {
+            f_close(&load_file_);
+            return LongStoreFail(false);
+        }
+        const size_t total = bytes / 4;
+        size_t a = 0, b = total;
+        if(fx)
+        {
+            // The effect bakes the trimmed window (and its tail), as a
+            // RAM sound's does; the trims then open fully.
+            a = (size_t)(temp_meta_.start_trim * (float)total);
+            b = total - (size_t)(temp_meta_.end_trim * (float)total);
+            if(b <= a || b > total) { a = 0; b = total; }
+            f_lseek(&load_file_, f_tell(&load_file_) + a * 4);
+            slots_[slot].Clear(); // the preview becomes the baked start
+            fx_hold_ = true;
+            bake_kind_ = BakeKind::FILE;
+            memset(job_pk_, 0, sizeof(job_pk_));
+        }
+        WriteWavHeader(&store_file_, 0);
+        store_total_frames_ = b - a;
+        store_frames_written_ = 0;
+        store_out_ = 0;
+        store_from_file_ = true;
+        store_fx_ = fx;
+        store_fx_phase_ = fx ? 0 : 1;
+        store_fx_block_ = isr_blocks_;
+        SetStoreResult(StoreResult::NONE, slot, 0);
+        return true;
+    }
+    KID_SMALL bool PollLongStore()
+    {
+        if(store_fx_phase_ == 0)
+        {
+            if((int32_t)(isr_blocks_ - store_fx_block_) < 2)
+                return false; // the ISR lets go of the effect first
+            ClearFxTails();
+            for(int p = 0; p < kFxPages; p++) fx_cur_[p] = fx_amount_[p];
+            store_fx_phase_ = 1;
+        }
+        int16_t* m = lt_scratch_;
+        size_t n = 0;
+        UINT bx = 0;
+        if(store_fx_phase_ == 1)
+        {
+            const size_t left = store_total_frames_ - store_frames_written_;
+            n = left < 4096 ? left : 4096;
+            if(n > 0 && (f_read(&load_file_, m, n * 4, &bx) != FR_OK || bx != n * 4))
+                return LongStoreFail(true);
+            store_frames_written_ += n;
+            if(n == 0)
+            {
+                if(!store_fx_)
+                    return LongStoreDone();
+                store_fx_phase_ = 2;
+                store_quiet_ = 0;
+                store_tail_end_ = store_out_ + (size_t)(sr_ * 3.f);
+            }
+        }
+        if(store_fx_phase_ == 2)
+        {
+            const size_t left = store_tail_end_ - store_out_;
+            n = left < 4096 ? left : 4096;
+            memset(m, 0, n * 4);
+        }
+        if(store_fx_)
+        {
+            const float g = temp_meta_.volume > .01f ? temp_meta_.volume : .01f;
+            float bl[64], br[64];
+            for(size_t o = 0; o < n; o += 64)
+            {
+                const size_t k = n - o < 64 ? n - o : 64;
+                for(size_t i = 0; i < k; i++)
+                {
+                    bl[i] = (float)m[(o + i) * 2] * (g / 32768.f);
+                    br[i] = (float)m[(o + i) * 2 + 1] * (g / 32768.f);
+                }
+                ApplyFx(bl, br, k);
+                float pk = 0.f;
+                for(size_t i = 0; i < k; i++)
+                {
+                    m[(o + i) * 2] = f2s16(daisysp::fclamp(bl[i] / g, -1.f, 1.f));
+                    m[(o + i) * 2 + 1] = f2s16(daisysp::fclamp(br[i] / g, -1.f, 1.f));
+                    pk = fmaxf(pk, fmaxf(fabsf(bl[i]), fabsf(br[i])));
+                }
+                if(store_fx_phase_ == 2)
+                    store_quiet_ = pk < .0005f ? store_quiet_ + k : 0;
+            }
+            // The key's RAM preview: the baked start.
+            KidBuffer& dst = slots_[store_slot_];
+            if(store_out_ < dst.capacity_frames)
+            {
+                const size_t c = dst.capacity_frames - store_out_ < n
+                                     ? dst.capacity_frames - store_out_ : n;
+                memcpy(&dst.mem[store_out_ * 2], m, c * 4);
+            }
+            PeakScan(job_pk_, m, n, store_out_);
+        }
+        if(n > 0)
+        {
+            if(f_write(&store_file_, m, n * 4, &bx) != FR_OK || bx != n * 4)
+                return LongStoreFail(true);
+            store_out_ += n;
+        }
+        if(store_fx_phase_ == 2
+           && (n == 0 || store_out_ >= store_tail_end_ || store_quiet_ >= (size_t)(sr_ * .1f)))
+            return LongStoreDone();
+        return false;
+    }
+    KID_SMALL bool LongStoreDone()
+    {
+        const size_t total = store_out_ - (store_fx_ ? store_quiet_ : 0);
+        f_close(&load_file_);
+        f_lseek(&store_file_, 0);
+        WriteWavHeader(&store_file_, total);
+        char tmp[16];
+        snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+        if(f_close(&store_file_) != FR_OK)
+            return LongStoreFail(false);
+        f_unlink(store_final_name_);
+        if(f_rename(tmp, store_final_name_) != FR_OK)
+            return LongStoreFail(false);
+        KidSlotMeta& meta = slot_meta_[store_slot_];
+        KidBuffer& dst = slots_[store_slot_];
+        if(store_fx_)
+        {
+            dst.length_frames = total < dst.capacity_frames ? total : dst.capacity_frames;
+            meta.file_frames = total > dst.capacity_frames ? total : 0;
+            meta.start_trim = meta.end_trim = 0.f;
+            meta.sound_start = 0.f;
+            const size_t nb = (total + kKidLongPeakFrames - 1) / kKidLongPeakFrames;
+            float loud = 0.f;
+            meta.sound_end = LongShape(job_pk_, nb < kKidLongPeaks ? nb : kKidLongPeaks,
+                                       total, meta.wave_peaks, &loud);
+            EndFileBake();
+            CopySlotToTemp(store_slot_); // CHOMPI keeps the key's copy, baked
+        }
+        else if(TempLong())
+        {
+            strcpy(temp_file_, store_final_name_);
+        }
+        store_from_file_ = false;
+        char lay[16];
+        LayName(lay, store_slot_);
+        f_unlink(lay);
+        FinishStore();
+        return true;
+    }
+    // The card failed: the key keeps the first 7 s in RAM (it won't
+    // survive a power cycle), and shows red like any failed save.
+    KID_SMALL bool LongStoreFail(bool open)
+    {
+        if(open)
+        {
+            f_close(&load_file_);
+            f_close(&store_file_);
+            char tmp[16];
+            snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+            f_unlink(tmp);
+        }
+        slot_meta_[store_slot_].file_frames = 0;
+        if(store_fx_ && bake_kind_ == BakeKind::FILE)
+            EndFileBake();
+        store_from_file_ = false;
+        store_active_ = false;
+        store_kind_ = StoreKind::NONE;
+        QueueLog("long sound: card write failed\r\n");
+        SetStoreResult(StoreResult::FAIL, store_slot_, daisy::System::GetNow() + kStoreFailMs);
+        return true;
+    }
+    KID_SMALL void EndFileBake()
+    {
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
+        ClearFxTails();
+        bake_kind_ = BakeKind::NONE;
+        bake_count_++;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        fx_hold_ = false;
     }
     static void LayName(char* out, int slot)
     {
@@ -4649,7 +5223,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-37";
+    static constexpr const char* kKidFwTag = "controls-38";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -5313,6 +5887,15 @@ public:
                     voice.env_target = 0.f;
                 }
             }
+            // controls-38: its file was closed under it (renamed, or a new
+            // sound): it can't wait for audio that won't come.
+            if(voice.stream_ch >= 0
+               && streams_[voice.stream_ch].state != KidStreamChannel::State::ACTIVE)
+            {
+                voice.stream_ch = -1;
+                voice.active = false;
+                continue;
+            }
             // Per-slot volume, read live: a voice follows knob 6 while
             // it plays. Temp voices use the waiting sound's volume.
             const float slot_vol = (voice.slot >= 0) ? slot_meta_[voice.slot].volume
@@ -5553,7 +6136,13 @@ public:
                     prerolling_ = false;
                     break;
                 }
-                if(recording_ && temp_.Length() >= temp_.capacity_frames)
+                if(recording_ && !lt_spill_ && temp_.Length() >= temp_.capacity_frames)
+                {
+                    // controls-38: a hands-free take goes on, onto the card.
+                    if(lt_mode_ == 1 && !lt_end_)
+                        lt_spill_ = true;
+                }
+                if(recording_ && !lt_spill_ && temp_.Length() >= temp_.capacity_frames)
                 {
                     recording_ = false;
                     temp_waiting_ = temp_.Length() > 0;
@@ -5582,10 +6171,24 @@ public:
                     l = f2s16(m);
                     r = f2s16(m);
                 }
-                const size_t w = rb.Length();
-                rb.mem[w * 2] = l;
-                rb.mem[w * 2 + 1] = r;
-                rb.length_frames = w + 1;
+                if(recording_ && lt_spill_)
+                {
+                    if(!LtPush(l, r))
+                    {
+                        // 60 s, or the card fell 4 s behind: the take ends.
+                        recording_ = false;
+                        lt_end_ = true;
+                        rec_env_target_ = 1.f;
+                        break;
+                    }
+                }
+                else
+                {
+                    const size_t w = rb.Length();
+                    rb.mem[w * 2] = l;
+                    rb.mem[w * 2 + 1] = r;
+                    rb.length_frames = w + 1;
+                }
                 {
                     const float a = fabsf((float)l) > fabsf((float)r)
                                         ? fabsf((float)l) : fabsf((float)r);
@@ -5601,6 +6204,31 @@ public:
                 const float pk = hf_peak * (1.f / 32768.f);
                 const float held = rec_level_ * expf(-(float)size / (.15f * sr_));
                 rec_level_ = pk > held ? pk : held;
+            }
+        }
+
+        // --- the song (controls-38): the whole output, to the card ---
+        if(lt_mode_ == 2 && !lt_end_)
+        {
+            for(size_t i = 0; i < size; i++)
+            {
+                rec_env_ += (1.f - rec_env_) * .02f; // ~1 ms de-click in
+                const int16_t l = f2s16(daisysp::fclamp(mix_l[i] * rec_env_, -1.f, 1.f));
+                const int16_t r = f2s16(daisysp::fclamp(mix_r[i] * rec_env_, -1.f, 1.f));
+                // The first 7 s also go to the pre-roll buffer: CHOMPI's
+                // preview when the song lands (CHOMPI may be playing now).
+                const size_t w = preroll_.Length();
+                if(w < preroll_.capacity_frames)
+                {
+                    preroll_.mem[w * 2] = l;
+                    preroll_.mem[w * 2 + 1] = r;
+                    preroll_.length_frames = w + 1;
+                }
+                if(!LtPush(l, r))
+                {
+                    lt_end_ = true;
+                    break;
+                }
             }
         }
 
@@ -5738,6 +6366,7 @@ private:
         {
             hf_armed_ = false;
             prerolling_ = false;
+            rec_long_ok_ = false;
             return;
         }
         if(pb.Length() >= kHfSlideFrames)
@@ -5801,6 +6430,13 @@ private:
         }
 
         const bool streamed = voice.stream_ch >= 0;
+        if(streamed && voice.is_temp && voice.src_gen != temp_.gen)
+        {
+            voice.env_target = 0.f; // controls-38: CHOMPI has a new sound
+            voice.env = 0.f;
+            *l = *r = 0.f;
+            return;
+        }
         if(!streamed)
         {
             const KidBuffer* src = voice.src;
@@ -6126,11 +6762,22 @@ private:
         // the one key you pick).
         // controls-24: the pad copied onto CHOMPI plays the copy, so its
         // edits are heard on it before they're saved.
+        bool long_failed = false;
         if(temp_waiting_ && !temp_.Empty() && temp_key)
         {
             use_temp = true;
             src = &temp_;
             meta = &temp_meta_;
+            if(TempLong())
+            {
+                // controls-38: a long take plays from the card.
+                src = nullptr;
+                if(stream_ch >= 0 && streams_[stream_ch].slot == kKidTempTag)
+                    voice.stream_ch = stream_ch;
+                else
+                    long_failed = true;
+                voice.src_gen = temp_.gen;
+            }
         }
         else
         {
@@ -6150,6 +6797,14 @@ private:
             {
                 src = &slots_[slot];
                 voice.oneshot = true; // mic recordings play once
+                if(MetaLong(slot_meta_[slot]))
+                {
+                    src = nullptr; // controls-38: a long take, from the card
+                    if(stream_ch >= 0 && streams_[stream_ch].slot == slot)
+                        voice.stream_ch = stream_ch;
+                    else
+                        long_failed = true;
+                }
             }
             else
             {
@@ -6187,9 +6842,12 @@ private:
         // pre-rendered default tone (above). A loop slot whose stream
         // failed to open stays silent (it has a recording; a tone
         // would lie that the slot is empty).
-        const bool stream_failed =
+        const bool stream_failed = long_failed ||
             (!use_temp && slot_meta_[voice.slot].source == KidSlotSource::LOOP
              && voice.stream_ch < 0);
+        // A channel claimed for a sound this press didn't end up playing.
+        if(stream_ch >= 0 && voice.stream_ch != stream_ch)
+            MarkStreamClosing(stream_ch);
         if(src != nullptr)
             voice.src_gen = src->gen;
         {
@@ -6573,7 +7231,7 @@ private:
     // and its trims open fully; a loop's levels are each rendered round
     // the loop (the end's tail runs on over the start).
 public:
-    enum class BakeKind : uint8_t { NONE, TEMP, LOOP };
+    enum class BakeKind : uint8_t { NONE, TEMP, LOOP, FILE };
     inline void SetFxOnLoop(bool b) { fx_on_loop_ = b; }
     inline bool IsBaking() const { return bake_kind_ != BakeKind::NONE; }
     inline uint32_t BakeCount() const { return bake_count_; }
@@ -6589,7 +7247,9 @@ public:
         if(IsBaking() || !FxIsOn()) return false;
         if(k == BakeKind::TEMP)
         {
-            if(!temp_waiting_ || temp_.Empty() || recording_ || fx_on_loop_) return false;
+            // controls-38: a long sound's effect is baked as it's kept,
+            // from the card (store_fx_), not here.
+            if(!temp_waiting_ || temp_.Empty() || recording_ || fx_on_loop_ || TempLong()) return false;
             temp_.gen = temp_.gen + 1; // voices stop reading it
         }
         else
@@ -6610,7 +7270,7 @@ public:
     __attribute__((noinline))
     void PollBake()
     {
-        if(!IsBaking()) return;
+        if(!IsBaking() || bake_kind_ == BakeKind::FILE) return; // FILE: PollLongStore
         if(bake_phase_ == 0)
         {
             if((int32_t)(isr_blocks_ - bake_block_) < 2) return;
@@ -6734,7 +7394,7 @@ private:
     // including stacking"): every effect set plays at once, as on a loop
     // layer, in the order lo-fi, filter, warble, echo, reverb. Each
     // glides to its own setting.
-    void ApplyFx(float* l, float* r, size_t size)
+    __attribute__((noinline)) void ApplyFx(float* l, float* r, size_t size)
     {
         if(fx_bypassed_)
             return; // all FX off, amounts preserved
@@ -7392,6 +8052,34 @@ private:
     alignas(32) FIL reopen_file_;
     KID_FIL_PAD(reopen_file_pad_);
     bool      undo_lay_ = false; // kid_undo.lay holds the backup's layers
+    // controls-38: long takes and the song (see PollLong).
+    int16_t*  lt_ring_ = nullptr;     // 4 s stereo ring (SDRAM)
+    int16_t*  lt_scratch_ = nullptr;  // file job chunk (SDRAM)
+    volatile uint8_t  lt_mode_ = 0;   // 0 none, 1 a hands-free take, 2 the song
+    volatile bool     lt_spill_ = false; // the take is past 7 s: into the ring
+    volatile bool     lt_end_ = false;   // it has ended: finish the file
+    volatile uint32_t lt_w_ = 0;      // frames into the ring (ISR)
+    volatile uint32_t lt_r_ = 0;      // frames out of it (main loop)
+    uint32_t  lt_max_ = 0;            // the most the ring takes
+    size_t    lt_base_ = 0;           // a take's frames in RAM before the ring
+    size_t    lt_out_ = 0;            // frames written to the file
+    bool      lt_open_ = false;
+    bool      rec_long_ok_ = false;   // the next take may spill (hands-free)
+    uint8_t   lt_pk_[kKidLongPeaks] = {};
+    uint8_t   job_pk_[kKidLongPeaks + 16] = {};
+    alignas(32) FIL lt_file_;
+    KID_FIL_PAD(lt_file_pad_);
+    bool      temp_long_ = false;     // CHOMPI's sound is long (with temp_long_gen_)
+    uint32_t  temp_long_gen_ = 0;
+    char      temp_file_[16] = {0};   // where it is on the card
+    float     temp_long_peak_ = 0.f;  // its loudest level, 0..1
+    volatile uint32_t song_landed_ = 0;
+    // A long sound kept from a file (copied, or with its effect baked in).
+    bool      store_from_file_ = false;
+    bool      store_fx_ = false;
+    uint8_t   store_fx_phase_ = 0;    // 0 waiting for the ISR, 1 audio, 2 tail
+    uint32_t  store_fx_block_ = 0;
+    size_t    store_tail_end_ = 0, store_quiet_ = 0, store_out_ = 0;
 };
 
 } // namespace chompi

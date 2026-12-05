@@ -15,6 +15,7 @@ static daisysp::Reverb lrev; // the loop's (controls-37)
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
 static std::vector<InterpolatedDelayLine::AudioSample> ldel(kKidDelayFrames), mdel(kKidDelayFrames);
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2), undo(kKidSlotFrames*2);
+static std::vector<int16_t> lring(kKidLongRingFrames*2), lscratch(4096*2); // controls-38
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0, out_peak=0, line_peak=0, bleed=0; // bleed: speaker into the mic
 static KidEngine* eng=nullptr;
@@ -88,6 +89,18 @@ static void PowerOn(bool perkey){
   hw.toggle = perkey;
   page->Init(eng, &hw);
   eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data(),undo.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->SetLongMem(lring.data(), lscratch.data());
+  eng->BeginSlotLoad();
+  Wait(11000);
+}
+// Power off and on again, keeping the card (controls-38).
+static void Reboot(bool perkey){
+  f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
+  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  hw.toggle = perkey;
+  page->Init(eng, &hw);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data(),undo.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->SetLongMem(lring.data(), lscratch.data());
   eng->BeginSlotLoad();
   Wait(11000);
 }
@@ -215,6 +228,7 @@ static void HandsFree(){
   Check(eng->TempWaiting(), "and doesn't throw the waiting sound away");
   Wait(3000);
   Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "quiet: it stays armed");
+  eng->SetLongMem(nullptr, nullptr); // no ring: the 7 s cap (LongTake has the card)
   in_amp=.3f; Wait(50);
   Check(eng->IsRecording(), "the first loud sound starts the recording");
   // Where does the sound start in the take? (~40 ms of pre-roll before it.)
@@ -2482,8 +2496,97 @@ static void BeatPulse(){
   lo = 1.f; hi = 0.f; for(int i = 0; i < 1000; i++){ Wait(1); lo = fminf(lo, y[1]); hi = fmaxf(hi, y[1]); }
   Check(hi - lo < .01f, "paused: no pulse");
 }
+// controls-38: a hands-free take past 7 s goes on to the card (up to 60 s)
+// and plays streamed; the song (three yellow taps) records everything.
+static int StreamVoices(){ int n=0; for(size_t v=0;v<kKidMaxPoly;v++) if(eng->voices_[v].active && eng->voices_[v].stream_ch>=0) n++; return n; }
+static void LongTake(){
+  printf("--- long takes (controls-38) ---\n");
+  PowerOn(false);
+  // Under 7 s: a plain take, in RAM.
+  ArmHF(); Wait(500); in_amp=.3f; Wait(3000); Tap(CHOMPI); in_amp=0; Wait(500);
+  Check(eng->TempWaiting() && !eng->TempLong() && eng->lt_mode_==0 && !FileExists("kid_tk.wav"),
+        "a hands-free take of 3 s stays in RAM, no card file");
+  // Past 7 s: on to the card.
+  ArmHF(); Wait(500); in_amp=.3f; Wait(9000);
+  Check(eng->IsRecording() && eng->lt_spill_, "a hands-free take goes on past 7 s, onto the card");
+  Wait(3000); Tap(CHOMPI); in_amp=0; Wait(800);
+  const float secs = eng->temp_meta_.file_frames/48000.f;
+  printf("  long take %.2f s (RAM preview %.2f s), ends at %.2f\n", secs, eng->temp_.Length()/48000.f, eng->temp_meta_.sound_end);
+  Check(!eng->IsRecording() && eng->TempWaiting() && eng->TempLong() && secs > 11.5f && secs < 12.5f && FileExists("kid_tk.wav"),
+        "a CHOMPI tap stops it: 12 s land on CHOMPI, from kid_tk.wav");
+  Check(eng->temp_.Length()==kKidSlotFrames, "RAM keeps the first 7 s as its preview");
+  Check(eng->temp_meta_.sound_end > .9f && eng->temp_meta_.wave_peaks[14] > .5f, "its end and waveform come from the whole take");
+  out_peak=0; Press(Key(5)); Wait(300);
+  Check(StreamVoices()==1 && out_peak > .05f, "a key plays it, streamed from the card");
+  Release(Key(5)); Wait(200);
+  // Kept: the take's file becomes the key's.
+  KeepOn(3); Wait(1500);
+  Check(eng->SlotLong(3) && FileExists("kid_04.wav") && !FileExists("kid_tk.wav"), "kept on a key: its file is renamed, not copied");
+  Check(eng->TempLong() && eng->temp_origin_==3, "CHOMPI keeps it, now as the key's copy, still streamed");
+  // Hold-to-record keeps its 7 s cap.
+  Record(8000);
+  Check(!eng->TempLong() && eng->temp_.Length()==kKidSlotFrames && eng->lt_mode_==0, "holding CHOMPI still stops at 7 s");
+  // Power off and on: the long key comes back and streams.
+  const size_t ff = eng->slot_meta_[3].file_frames; const float w14 = eng->slot_meta_[3].wave_peaks[14];
+  Reboot(true);
+  Check(eng->slot_meta_[3].file_frames==ff && eng->slots_[3].Length()==kKidSlotFrames && eng->slot_meta_[3].wave_peaks[14]==w14,
+        "after a power cycle the long key is back: 7 s in RAM, the rest on the card, its waveform kept");
+  out_peak=0; Press(Key(3)); Wait(300);
+  Check(StreamVoices()==1 && out_peak > .05f, "per-key, the long key streams from its file");
+  Release(Key(3)); Wait(200);
+  // Brought to CHOMPI and sent to another key: copied from the card.
+  Tap(CHOMPI); Tap(Key(3)); Wait(300);
+  Check(eng->TempLong() && strcmp(eng->temp_file_, "kid_04.wav")==0, "one tap and the long key: CHOMPI plays its file");
+  KeepOn(8); Wait(4000);
+  Check(eng->SlotLong(8) && FileExists("kid_09.wav") && eng->slot_meta_[8].file_frames==ff, "sent to another key, it's copied on the card");
+  // With an effect: baked from the card, the trims open.
+  Tap(CHOMPI); Tap(Key(8)); Wait(300);
+  Turn(3, 30); Wait(300);
+  const uint32_t bc = eng->BakeCount();
+  KeepOn(10); Wait(8000);
+  printf("  baked long key: %.2f s, bakes %u->%u, trim %.3f, fx %d\n", eng->slot_meta_[10].file_frames/48000.f, bc, eng->BakeCount(), eng->slot_meta_[10].start_trim, (int)eng->FxIsOn());
+  Check(eng->BakeCount()==bc+1 && eng->SlotLong(10) && eng->slot_meta_[10].start_trim==0.f && !eng->FxIsOn(),
+        "kept with an effect, it's baked in as it's written, and the knob goes back to none");
+  // The take overwrites its own key: the backup takes the old file.
+  Tap(CHOMPI); Tap(Key(3)); Wait(300);
+  KeepOver(3); Wait(4000);
+  Check(eng->SlotLong(3) && FileExists("kid_04.wav") && eng->GetUndoSlot()==3, "a long copy saved over its own key, with an undo");
+  Tap(CHOMPI); Tap(Key(3)); Wait(1000);
+  Check(eng->SlotLong(3), "undo brings the long key back");
+}
+static void Song(){
+  printf("--- the song (controls-38) ---\n");
+  PowerOn(false);
+  Tap(LOOP); Tap(LOOP); Tap(LOOP);
+  Check(eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::EMPTY, "three quick yellow taps record the song, no loop left armed");
+  { const float* y = led_pth[KidPage::kPthLoop]; bool red=false, white=false;
+    for(int i=0;i<60;i++){ Wait(20); if(y[0]>.9f && y[1]==0.f) red=true; if(y[0]>.5f && y[1]>.5f && y[2]>.5f) white=true; }
+    Check(red && white, "yellow goes red and white by turns while the song records"); }
+  Press(Key(7)); Wait(2500); Release(Key(7)); Wait(6000);
+  Tap(LOOP); Wait(1500);
+  printf("  song %.2f s\n", eng->temp_meta_.file_frames/48000.f);
+  Check(!eng->IsSongBusy() && eng->SongLandedCount()==1 && eng->TempWaiting() && eng->TempLong(), "a yellow tap stops it: it lands on CHOMPI");
+  Check(!eng->temp_meta_.has_pitch, "a song gets no pitch (no autotune)");
+  out_peak=0; Press(Key(2)); Wait(300); printf("  song: %d streams, peak %.3f, trims %.2f..%.2f\n", StreamVoices(), out_peak, eng->temp_meta_.start_trim, eng->temp_meta_.end_trim); Check(StreamVoices()==1 && out_peak>.005f, "the song plays from the card"); Release(Key(2)); Wait(300);
+  // With a loop playing: the first tap still starts a layer at once.
+  ClearWaiting();
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying(), "a loop plays");
+  Wait(450); Press(LOOP); Wait(60); Release(LOOP);
+  Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "one yellow tap starts a layer at once (the song waits for nothing)");
+  Wait(60); Tap(LOOP); Tap(LOOP);
+  Check(eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::PLAYING && page->select_armed_until_==0,
+        "three taps: the layer is taken back, the send closed, the song records");
+  Hold(LOOP, 300);
+  Check(!eng->IsSongRecording(), "a yellow tap ends the song");
+  Wait(1500);
+  Check(eng->SongLandedCount()==2 && eng->TempWaiting(), "and it lands on CHOMPI");
+}
 int main(){
-  if(getenv("ONLY")){ FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
+  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  LongTake();
+  Song();
   TrimLights();
   PressLights();
   ResetLive();
