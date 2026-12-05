@@ -75,8 +75,10 @@
  *      starts tuned, so each key plays its labeled note; holding knob 1
  *      ~1 s goes back there (1x for a sound with no pitch).
  *    - Knobs 2/3: start / end of the picked loop, the waiting sound, or
- *      the picked sound. A tap on either flips both to the fades
- *      (attack / decay) for 5 s. On the theremin: wobble and ring.
+ *      the picked sound; press and turn for its fade (knob 2 fade in,
+ *      knob 3 fade out; the rings turn cyan till you let go). A tap does
+ *      nothing; the hold resets both the point and the fade. On the
+ *      theremin: wobble and ring.
  *    - Knob 4: effect amount; tap for the next effect (echo, warble,
  *      reverb, lo-fi, filter: controls-37); every effect set plays at
  *      once, stacked; press and turn for its second setting. On the
@@ -663,12 +665,14 @@ namespace chompi
 
             // Knob 2 / knob 3 push (ENC_1_SW / ENC_2_SW — the pushes are
             // wired one position over from the knobs, same as TAPE's
-            // attack/decay knobs): tap (short press) toggles the pair's
-            // page — trim (start/end) vs envelope (attack/decay). Both
-            // knobs switch together. The toggle is on release, not
-            // press, so a ~2 s hold resets the knob instead of toggling
-            // the page. Sync the knobs to the new page's values for its
-            // target, so the toggle never jumps the value it lands on.
+            // attack/decay knobs). controls-39 (Dec 5, Steve: "Switch
+            // it"): press and turn is the knob's second setting, like
+            // knobs 1, 4, 5 and 6 — knob 2 the fade in, knob 3 the fade
+            // out. A plain turn trims; a tap does nothing; a ~2 s hold
+            // without a turn resets the knob. (A tap used to flip both
+            // knobs to the fades for 5 s: a hidden mode with a timer.)
+            // The fade view starts on the first pressed turn (the turn
+            // handler) and ends when both knobs are let go.
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_1_SW)
                || buttonID == static_cast<uint16_t>(Hardware::SwId::ENC_2_SW))
             {
@@ -679,20 +683,12 @@ namespace chompi
                     KnobPress(k, now);
                 else if(released)
                 {
-                    // A tap flips the page; a ~2 s hold resets the knob.
-                    if(KnobRelease(k, now))
+                    KnobRelease(k, now); // a tap does nothing
+                    if(trim_is_envelope_ && !knob_hold_[1].held
+                       && !knob_hold_[2].held)
                     {
-                        // On the synth, knobs 2/3 are wobble and ring:
-                        // there's no fade page to flip to.
-                        if(!SynthPicked())
-                        {
-                            trim_is_envelope_ = !trim_is_envelope_;
-                            fade_page_touch_ms_ = now;
-                            if(trim_is_envelope_) SyncEnvKnobs(true);
-                            else SyncTrimKnobs(true);
-                            ApplyKnob(1);
-                            ApplyKnob(2);
-                        }
+                        trim_is_envelope_ = false; // back to trimming
+                        SyncTrimKnobs(true);
                     }
                 }
                 return true;
@@ -817,8 +813,16 @@ namespace chompi
                                               + (float)turns * .01f);
                     return true;
                 }
-                if(trim_is_envelope_)
-                    fade_page_touch_ms_ = daisy::System::GetNow();
+                // Pressed, the turn sets this knob's fade (controls-39);
+                // not pressed, it trims. Switch the view to match first.
+                {
+                    const bool fade = knob_hold_[encoderID].held;
+                    if(fade != trim_is_envelope_)
+                    {
+                        trim_is_envelope_ = fade;
+                        if(fade) SyncEnvKnobs(true); else SyncTrimKnobs(true);
+                    }
+                }
                 // Sync first: the target can change between Draws (a
                 // fresh recording, a slot select), and a turn must never
                 // apply the previous target's positions to the new one.
@@ -1295,7 +1299,14 @@ namespace chompi
                             engine_->SetSynthRing(KidEngine::kSynthRingDef);
                         break;
                     }
-                    if(trim_is_envelope_)
+                    // controls-39: the hold resets all this knob sets,
+                    // like knob 4 and knob 6 do: its trim point and its
+                    // fade (knob 2 fade in -> none, knob 3 fade out ->
+                    // 75 ms). The knob ends on whichever view it was in.
+                    const bool was_env = trim_is_envelope_;
+                    trim_is_envelope_ = true;
+                    SyncEnvKnobs(true);
+                    do
                     {
                         // Envelope page: attack -> 0, decay -> 75 ms.
                         int slot = -1;
@@ -1307,8 +1318,10 @@ namespace chompi
                             enc_values_[2] = KidEngine::KnobFromDecay(
                                 kKidDecayDefSec);
                         ApplyKnob(k);
-                    }
-                    else
+                    } while(false);
+                    trim_is_envelope_ = false;
+                    SyncTrimKnobs(true);
+                    do
                     {
                         // Trim page: back to the auto-trim value (the
                         // detected sound boundaries; the full loop for a
@@ -1348,6 +1361,11 @@ namespace chompi
                                 enc_values_[1] + kKidMinTrimWindow, 1.f);
                         ApplyKnob(k);
                         RecallTimingDisplay();
+                    } while(false);
+                    if(was_env)
+                    {
+                        trim_is_envelope_ = true;
+                        SyncEnvKnobs(true);
                     }
                     break;
                 }
@@ -1779,13 +1797,6 @@ namespace chompi
                 }
             }
 
-            // ---- the fade page drops back to start/end after 5 s ----
-            if(trim_is_envelope_ && now - fade_page_touch_ms_ >= kFadePageMs
-               && !knob_hold_[1].held && !knob_hold_[2].held)
-            {
-                trim_is_envelope_ = false;
-                SyncTrimKnobs(true);
-            }
         }
 
         // ---- clean state for a new recording (Steve Dec 3) ----
@@ -4089,6 +4100,39 @@ namespace chompi
                 SetPthLedFloat(kPthVol, br, br, br); // white = master
             }
 
+            // Knob reset fill (controls-39, Dec 5, Steve: "maybe something
+            // should fade in while reset is happening and then flash when
+            // it triggers. rotating the dial should stop the fade in"):
+            // held without a turn, a knob's light shows nothing new for
+            // half a second (a normal press stays clean), then fills
+            // toward white over the rest of the 3 s; the flash below marks
+            // the reset. A turn or letting go stops it and the light
+            // drops back, with nothing reset.
+            for(int k = 0; k < 6; k++)
+            {
+                const KnobHold& h = knob_hold_[k];
+                if(!h.held || h.turned || h.fired)
+                    continue;
+                const uint32_t el = now_ - h.time;
+                if(el < kResetFillDelayMs)
+                    continue;
+                float t = (float)(el - kResetFillDelayMs)
+                          / (float)(kKnobResetMs - kResetFillDelayMs);
+                if(t > 1.f) t = 1.f;
+                const int i0 = (k == 4) ? 5 : (k == 5 ? kPthVol : k + 1);
+                const int i1 = (k == 4) ? 6 : i0;
+                for(int i = i0; i <= i1; i++)
+                {
+                    float c[3];
+                    for(int ch = 0; ch < 3; ch++)
+                    {
+                        const float v = GetPthLedFloat(i, ch);
+                        c[ch] = v + (1.f - v) * t;
+                    }
+                    SetPthLedFloat(i, c[0], c[1], c[2]);
+                }
+            }
+
             // Knob reset ready (controls-16, Dec 4, Steve: "there's no
             // visual feedback for holding down speed knob for 1s"): once a
             // knob has been held 1 s without a turn, its light blinks
@@ -4158,13 +4202,12 @@ namespace chompi
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kRefuseFlashMs = 100;   // the spare key won't take a save: fast red (controls-25)
         static const uint32_t kLayerShowMs = 500;     // yellow: shorter is a tap; from here the layer keys light and the release does nothing
-        static const uint32_t kFadePageMs = 5000;     // fade page drops back
         static const uint32_t kSelectWindowMs = 3000; // CHOMPI tap -> key window (Steve Dec 5: 3 s, was 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
         static constexpr float kUndoR = 1.f, kUndoG = .3f, kUndoB = 0.f; // undo key: orange
         static constexpr float kLayerOffDim = .12f;   // a layer turned off: dim green (controls-23)
-        static const uint32_t kKnobResetMs = 2000;    // hold a knob 2 s -> reset it (controls-19, Steve: "let's say 2s")
+        static const uint32_t kKnobResetMs = 3000;    // hold a knob 3 s -> reset it (controls-39, Steve: "ok resets are 3s"; was 2 s)
         // One colour for loops and one for sounds, everywhere (controls-19,
         // Dec 4, Steve: "we should use green for loops and blue for samples
         // consistently").
@@ -4197,6 +4240,7 @@ namespace chompi
             SetSmtLedFloat(led_map[slot_swid_[slot]], c[0] * lv, c[1] * lv, c[2] * lv);
         }
         static const uint32_t kResetBlinkMs = 80;     // reset: the knob's light blinks white...
+        static const uint32_t kResetFillDelayMs = 500; // reset fill starts after 0.5 s (controls-39)
         static const uint32_t kResetFlashMs = 1000;   // ...for 1 s, every knob alike
         uint32_t reset_flash_until_[6] = {0, 0, 0, 0, 0, 0};
         // Sample trim step per turn unit (ui.h sends 3 units per detent,
@@ -4422,7 +4466,6 @@ namespace chompi
         bool travel_loop_ = false;           // the travel's far end is yellow
         bool loop_picked_ = false;      // the knobs edit the loop
         bool chompi_swallow_ = false;   // this CHOMPI press only disarmed
-        uint32_t fade_page_touch_ms_ = 0;
 
         // Per-knob push-and-hold (for the ~1 s reset). One entry
         // per knob (encoder ID 0..5).
