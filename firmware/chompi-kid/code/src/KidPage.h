@@ -1465,7 +1465,14 @@ namespace chompi
             if(store_pending_)
             {
                 const uint32_t held = now - store_key_time_;
-                if(CanKeep())
+                if(CanKeep() && LastDarkKey(store_slot_))
+                {
+                    // controls-25 (Dec 5, Steve: "maybe just don't let a
+                    // save on the last spare key?"): one key always stays
+                    // dark, so CHOMPI, then a dark key, can always empty
+                    // CHOMPI. Holding it only flashes red; nothing is kept.
+                }
+                else if(CanKeep())
                 {
                     // Over a sound takes as long as a clear (Dec 4, Steve:
                     // "Overwrite 2 s"): a dark key keeps it at 1 s.
@@ -1765,6 +1772,10 @@ namespace chompi
         // the pad an undo would bring a sound back to while another is free.
         int NextEmptyPad() const
         {
+            // controls-25: the last dark pad stays dark; the take waits on
+            // CHOMPI as when every pad is full.
+            if(DarkKeyCount() < 2)
+                return -1;
             const int u = engine_->GetUndoSlot();
             int spare = -1;
             for(int s = 0; s < 25; s++)
@@ -1780,6 +1791,20 @@ namespace chompi
             }
             return spare;
         }
+        // controls-25: keys with no sound. A save never fills the last
+        // one, so CHOMPI, then a dark key, always has a key to tap.
+        int DarkKeyCount() const
+        {
+            int n = 0;
+            for(int s = 0; s < 25; s++)
+                if(slot_swid_[s] != 0 && !engine_->SlotHasRecording(s))
+                    n++;
+            return n;
+        }
+        bool LastDarkKey(int slot) const
+        {
+            return !engine_->SlotHasRecording(slot) && DarkKeyCount() <= 1;
+        }
         // A tap after CHOMPI undoes on the backup's key when it's dark (a
         // clear), or when it holds the active sound (an overwrite: a tap
         // there would otherwise only pick what's already picked).
@@ -1788,7 +1813,7 @@ namespace chompi
             if(slot < 0 || slot != engine_->GetUndoSlot())
                 return false;
             if(!engine_->SlotHasRecording(slot))
-                return true;
+                return !LastDarkKey(slot); // controls-25: the spare key stays dark
             // controls-24: a copy of the key on CHOMPI doesn't hide its undo
             // (the copy follows the undo).
             return engine_->GetSelectedSlot() == slot
@@ -3060,16 +3085,24 @@ namespace chompi
             // chompi key should blink white with the piano key)"). From
             // 300 ms the key blinks with CHOMPI: blue when a sound waits
             // to go there, white when its sound is about to be cleared.
-            int hold_blink = 0; // 0 none, 1 blue (keep), 2 white (clear)
+            int hold_blink = 0; // 0 none, 1 blue (keep), 2 white (clear), 3 red fast (the spare key: no keep)
             bool hold_blink_on = false;
             if(store_pending_ && store_key_ >= 0
                && now_ - store_key_time_ >= kHoldShowMs)
             {
-                if(CanKeep())
+                if(CanKeep() && LastDarkKey(store_slot_))
+                    hold_blink = 3;
+                else if(CanKeep())
                     hold_blink = 1;
                 else if(engine_->SlotHasRecording(store_slot_))
                     hold_blink = 2;
                 hold_blink_on = ((now_ - store_key_time_ - kHoldShowMs) / 250) % 2 == 0;
+                if(hold_blink == 3)
+                {
+                    // Fast, like the note guide past the keyboard: "no".
+                    const bool on = ((now_ - store_key_time_ - kHoldShowMs) / kRefuseFlashMs) % 2 == 0;
+                    SetSmtLedFloat(led_map[store_key_], on ? 1.f : 0.f, 0.f, 0.f);
+                }
                 if(hold_blink == 1)
                     SetSmtLedFloat(led_map[store_key_], 0.f, hold_blink_on ? .4f : 0.f,
                                    hold_blink_on ? 1.f : 0.f);
@@ -3533,6 +3566,7 @@ namespace chompi
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static constexpr bool kStraightToPad = true;  // controls-22's per-key straight-to-pad
+        static const uint32_t kRefuseFlashMs = 100;   // the spare key won't take a save: fast red (controls-25)
         static const uint32_t kLayerShowMs = 500;     // yellow: shorter is a tap; from here the layer keys light and the release does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)

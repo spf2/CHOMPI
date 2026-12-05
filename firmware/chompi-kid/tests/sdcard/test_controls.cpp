@@ -1513,6 +1513,49 @@ static void PerKeyStraight(){
 }
 
 
+// controls-25 (Dec 5, Steve: "maybe just don't let a save on the last
+// spare key?"): one key always stays dark, so CHOMPI, then a dark key,
+// can always empty CHOMPI.
+static void LastSpare(){
+  printf("--- the last dark key never takes a save ---\n");
+  for(int pk = 0; pk < 2; pk++){
+  PowerOn(pk == 1);
+  const char* m = pk ? "per-key" : "one sound";
+  char w[200];
+  Record(1300); if(!pk) KeepOn(0); Wait(2500);
+  ClearWaiting(); Wait(300);
+  for(int s=1;s<24;s++){ eng->slots_[s].length_frames = eng->slots_[0].Length()/2; eng->slot_meta_[s] = eng->slot_meta_[0]; }
+  Check(page->DarkKeyCount() == 1 && !eng->SlotHasRecording(24), "(24 keys full, one dark)");
+  Record(1300); Wait(2500);
+  snprintf(w, sizeof w, "%s: a new take waits on CHOMPI, not on the last dark key", m);
+  Check(eng->TempWaiting() && eng->GetTempOrigin() < 0 && !eng->SlotHasRecording(24), w);
+  Tap(CHOMPI); Press(Key(24));
+  const float* k = led_smt[KidPage::led_map[Key(24)]];
+  int red = 0, dark = 0; for(int i = 0; i < 1600; i++){ Wait(1); if(i > 350 && !(i % 20)){ if(k[0] > .5f && k[2] == 0.f) red++; else if(Dark(k)) dark++; } }
+  Release(Key(24)); Wait(1500);
+  snprintf(w, sizeof w, "%s: holding the last dark key keeps nothing; it flashes red, fast", m);
+  Check(!eng->SlotHasRecording(24) && eng->TempWaiting() && red > 5 && dark > 5, w);
+  KeepOver(5); Wait(2500);
+  snprintf(w, sizeof w, "%s: a 2 s hold over a lit key still saves", m);
+  Check(eng->GetTempOrigin() == 5 && eng->GetUndoSlot() == 5, w);
+  ClearWaiting(); Wait(300);
+  snprintf(w, sizeof w, "%s: CHOMPI, then the dark key, empties CHOMPI", m);
+  Check(!eng->TempWaiting() && (pk || page->SynthPicked()), w);
+  // Undo of a clear can't fill the last dark key either.
+  Tap(CHOMPI); Hold(Key(3), 2200); Wait(500);
+  Check(!eng->SlotHasRecording(3) && eng->GetUndoSlot() == 3 && page->DarkKeyCount() == 2, "clearing a key makes a second dark key");
+  Record(1300); Wait(2500);
+  if(!pk) KeepOn(24); Wait(2500);
+  snprintf(w, sizeof w, "%s: a take can go on one of two dark keys", m);
+  Check(page->DarkKeyCount() == 1 && (eng->SlotHasRecording(24) || eng->SlotHasRecording(3)), w);
+  if(!eng->SlotHasRecording(3)){
+    ClearWaiting(); Wait(300); // the dark key is 3 now: this empties CHOMPI
+    Tap(CHOMPI); Tap(Key(3)); Wait(1500);
+    Check(!eng->SlotHasRecording(3) && eng->GetUndoSlot() == 3, "undo of a clear won't fill the last dark key");
+  }
+  }
+}
+
 // controls-23: auto loop. The loop length comes from the beat in the key
 // presses, rounded to whole beats, whatever the tempo knob says.
 static size_t AutoLoopTake(const int* at_ms, int n, int tap_ms, bool long_tail){
@@ -1633,7 +1676,7 @@ static void PerKeyEdit(){
   }
 }
 int main(){
-  if(getenv("ONLY")){ LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1644,6 +1687,7 @@ int main(){
   Keeping();
   Undo();
   PerKeyStraight();
+  LastSpare();
   PerKeyEdit();
   WaitingSound();
   Discard();
