@@ -3319,7 +3319,18 @@ namespace chompi
                 SetPthLedFloat(kPthPlay, .2f * kLoopR, .2f * kLoopG, .2f * kLoopB);
 
             // ---- loop LED (PTH 8) ----
-            if(engine_->GetLoopState() == KidLoopState::RECORDING)
+            // controls-31: a quick bright green flash when auto beat has
+            // just put a take's hits on the beat.
+            if(engine_->GetAutoBeatCount() != auto_beat_seen_)
+            {
+                auto_beat_seen_ = engine_->GetAutoBeatCount();
+                beat_flash_until_ = now_ + 150;
+            }
+            if((int32_t)(beat_flash_until_ - now_) > 0)
+            {
+                SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
+            }
+            else if(engine_->GetLoopState() == KidLoopState::RECORDING)
             {
                 // Solid red while recording. The metronome pulse lives
                 // on knob 1's LED now (see the knob 1 section below) —
@@ -3770,6 +3781,8 @@ namespace chompi
         bool sample_vol_dirty_ = false;
         uint32_t sample_vol_change_time_ = 0;
         KidLoopState prev_loop_state_ = KidLoopState::EMPTY;
+        uint32_t auto_beat_seen_ = 0;   // controls-31: auto beat flash
+        uint32_t beat_flash_until_ = 0;
         bool prev_temp_recording_ = false; // for the new-sample reset
 
         uint32_t now_ = 0;

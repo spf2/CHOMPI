@@ -1823,6 +1823,128 @@ static void AutoLoop(){
   Check(page->loop_picked_ && eng->GetLoopTrimEndFrac() > e0, "knob 3 still trims the auto loop");
 }
 
+// controls-31, auto beat (Dec 5, Steve: "fix a wobbly beat analogous to
+// auto tune fixing a wobbly note"; his yes to the three guards).
+static int AbOnset(const int16_t* m, size_t from, size_t to, int thr){
+  for(size_t f = from; f < to; f++) if(abs((int)m[f * 2]) > thr) return (int)f;
+  return -1;
+}
+static void AbClick(std::vector<int16_t>& b, size_t at){
+  for(size_t k = 0; k < 1440 && at + k < b.size() / 2; k++){
+    const float v = 20000.f * expf(-(float)k / 300.f) * ((k / 24) % 2 ? -1.f : 1.f);
+    b[(at + k) * 2] = b[(at + k) * 2 + 1] = (int16_t)v; }
+}
+static void AutoBeat(){
+  printf("--- auto beat: hits slide onto the beat (controls-31) ---\n");
+  const float sr = 48000.f;
+  { // Clicks on a 0.5 s beat (half beat 0.25 s), some off.
+    const size_t N = 4 * 48000;
+    std::vector<int16_t> src(N * 2, 0), dst(N * 2, 0);
+    size_t on[6] = {0, 26880, 48000, 69120, 96480, 144000}; // 0, .56, 1.0, 1.44, 2.01, 3.0 s
+    for(size_t o : on) AbClick(src, o);
+    int32_t sh[6];
+    const int n = KidEngine::AutoBeatPrepare(on, 6, 0, N, sr);
+    const bool any = KidEngine::AutoBeatShifts(src.data(), 0, N, on, n, 12000.f, sr, sh);
+    printf("  shifts (ms): %.1f %.1f %.1f %.1f %.1f %.1f\n", sh[0]/48.f, sh[1]/48.f, sh[2]/48.f, sh[3]/48.f, sh[4]/48.f, sh[5]/48.f);
+    Check(any && sh[1] == -2160 && sh[3] == 2160, "60 ms late or early: the hit moves 45 ms (75%) toward the beat");
+    Check(sh[0] == 0 && sh[2] == 0 && sh[5] == 0, "hits on the beat stay");
+    Check(sh[4] == 0, "a hit 10 ms off (a 7.5 ms move) is left alone");
+    KidEngine::AutoBeatApply(src.data(), dst.data(), N, 0, N, on, n, sh, sr);
+    const int a = AbOnset(dst.data(), 20000, 30000, 1000), b = AbOnset(dst.data(), 60000, 76000, 1000);
+    printf("  late hit now at %.4f s, early hit at %.4f s\n", a / sr, b / sr);
+    Check(a == 24720 && b == 71280, "the audio moved with them");
+    int same = 0, diff = 0;
+    for(size_t f = 40000; f < 60000; f++){ if(abs(dst[f*2] - src[f*2]) <= 1) same++; else diff++; }
+    Check(diff == 0, "a hit on the beat is untouched (within rounding)");
+    int hits = 0; bool up = false;
+    for(size_t f = 0; f < N; f++){ const bool loud = abs(dst[f*2]) > 10000; if(loud && !up) hits++; up = loud; if(loud) f += 1400; }
+    Check(hits == 6, "no hit doubled or lost");
+  }
+  { // A held note under the presses: moves are held to 25 ms, and the seams don't click.
+    const size_t N = 4 * 48000;
+    std::vector<int16_t> src(N * 2), dst(N * 2, 0);
+    for(size_t f = 0; f < N; f++) src[f*2] = src[f*2+1] = (int16_t)(8000.f * sinf(2.f * (float)M_PI * 220.f * f / sr));
+    size_t on[3] = {0, 27840, 69120}; // 0, .58 s (80 ms late), 1.44 s (60 ms early)
+    int32_t sh[3];
+    const int n = KidEngine::AutoBeatPrepare(on, 3, 0, N, sr);
+    KidEngine::AutoBeatShifts(src.data(), 0, N, on, n, 12000.f, sr, sh);
+    printf("  over a ringing note, shifts (ms): %.1f %.1f\n", sh[1]/48.f, sh[2]/48.f);
+    Check(sh[1] == -1200 && sh[2] == 1200, "a note still ringing: the move is held to 25 ms");
+    KidEngine::AutoBeatApply(src.data(), dst.data(), N, 0, N, on, n, sh, sr);
+    int js = 0, jd = 0;
+    for(size_t f = 1; f < N; f++){ js = std::max(js, abs(src[f*2] - src[f*2-2])); jd = std::max(jd, abs(dst[f*2] - dst[f*2-2])); }
+    printf("  biggest step sample to sample: %d before, %d after\n", js, jd);
+    Check(jd < js * 2, "every cut is crossfaded: no click");
+  }
+  { // The order guard: two presses that would cross keep their order.
+    const size_t N = 2 * 48000;
+    std::vector<int16_t> src(N * 2, 0);
+    size_t on[3] = {0, 14400, 18240}; // .30 s and .38 s: both pulled to .25/.5
+    for(size_t o : on) AbClick(src, o);
+    int32_t sh[3];
+    const int n = KidEngine::AutoBeatPrepare(on, 3, 0, N, sr);
+    KidEngine::AutoBeatShifts(src.data(), 0, N, on, n, 12000.f, sr, sh);
+    Check(n == 3 && (int)on[1] + sh[1] + 1440 <= (int)on[2] + sh[2], "hits never swap or pile up");
+  }
+  // On the CHOMPI: a sloppy first take.
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  const float* lp = led_pth[8];
+  Tap(LOOP); Wait(200);
+  const int at[] = {0, 560, 1000, 1440, 2000, 2500, 3000, 3500};
+  { int t = 0;
+    for(int i = 0; i < 8; i++){ if(at[i] > t){ Wait(at[i] - t); t = at[i]; } Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); t += 40; }
+    Wait(3950 - t); }
+  const uint32_t c0 = eng->GetAutoBeatCount();
+  Press(LOOP); Wait(60); Release(LOOP);
+  bool flash = false;
+  for(int i = 0; i < 400 && !flash; i++){ Wait(1); if(lp[1] == 1.f) flash = true; }
+  Wait(1000);
+  printf("  first take: loop %.3f s, beat %.3f s, straightened %u\n", eng->loop_.Length() / sr, eng->loop_bf_ / sr, eng->GetAutoBeatCount() - c0);
+  Check(eng->IsLoopPlaying() && eng->GetAutoBeatCount() == c0 + 1, "a wobbly first take is put on the beat when it closes");
+  Check(flash, "yellow flashes bright green when it does");
+  { const int16_t* m = eng->loop_.mem;
+    const int d0 = AbOnset(m, 0, 4800, 300);
+    const int a = AbOnset(m, (size_t)(.45f * sr), (size_t)(.6f * sr), 300) - d0;
+    const int b = AbOnset(m, (size_t)(1.3f * sr), (size_t)(1.6f * sr), 300) - d0;
+    const float g = eng->loop_bf_ * .5f;
+    printf("  2nd note at %.4f s (played .56), 4th at %.4f s (played 1.44); grid %.4f / %.4f\n", a / sr, b / sr, roundf(a / g) * g / sr, roundf(b / g) * g / sr);
+    Check(a > 0 && a / sr > .505f && a / sr < .53f && b / sr > 1.47f && b / sr < 1.495f, "the late and the early note are now 15 ms off, not 60"); }
+  // A layer, played late.
+  const int16_t* base = eng->GetLoopLevelMem(0);
+  std::vector<int16_t> base_copy(base, base + eng->loop_.Length() * 2);
+  Tap(LOOP); // layering
+  { const double want = 1.06 * sr; int t = 0; // half a beat + 60 ms
+    while(!(eng->loop_pos_ >= want && eng->loop_pos_ < want + 200) && t++ < 6000) Wait(1); }
+  Press(Key(12)); Wait(40); Release(Key(12));
+  const size_t o = eng->lay_onsets_[0];
+  Wait(2000); Tap(LOOP); Wait(300);
+  { const float g = eng->loop_bf_ * .5f, t = roundf(o / g) * g;
+    const int s = (int)((t - (float)o) * .75f);
+    const int16_t* lay = eng->GetLoopLevelMem(1);
+    const int x = AbOnset(lay, (size_t)(o - 4800), (size_t)(o + 4800), 300);
+    printf("  layer hit pressed at %.4f s, now at %.4f s (expected %.4f)\n", o / sr, x / sr, (o + s) / sr);
+    Check(eng->GetAutoBeatCount() == c0 + 2 && eng->lay_onset_count_ == 1 && s < -1000, "a late layer hit is put on the beat when the layer ends");
+    Check(abs(x - (int)(o + s)) < 300, "its audio moved there");
+    bool same = true; const int16_t* b0 = eng->GetLoopLevelMem(0);
+    for(size_t f = 0; f < base_copy.size() && same; f++) same = b0[f] == base_copy[f];
+    Check(same, "the layers under it are untouched"); }
+  // The beat flag travels with a loop key.
+  Tap(CHOMPI); Tap(LOOP); Wait(200);
+  Tap(CHOMPI); Hold(Key(6), 1200); Wait(3000);
+  Check(FileExists("kid_07.lay") && eng->lay_hdr_.reserved[0] == 1u, "a loop key remembers its beat came from the keys");
+  eng->loop_beat_found_ = false;
+  Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(600);
+  Check(eng->IsLoopPlaying() && eng->loop_beat_found_, "and reopened, its next layers go on the beat too");
+  // No beat found (one note): nothing moves.
+  PowerOn(false);
+  Turn(2, -100);
+  const uint32_t c1 = eng->GetAutoBeatCount();
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Tap(LOOP); Wait(310); Press(Key(9)); Wait(40); Release(Key(9)); Wait(1500); Tap(LOOP); Wait(300);
+  Check(eng->GetAutoBeatCount() == c1 && !eng->loop_beat_found_, "a loop with no beat found is left as played, layers too");
+}
+
 // controls-24, CHOMPI is the workbench (Dec 5, Steve: "yeah let's try
 // this"): CHOMPI, then a lit key copies it onto CHOMPI; the knobs edit the
 // copy; the key keeps its original until he saves the copy back on it.
@@ -1878,7 +2000,7 @@ static void PerKeyEdit(){
   }
 }
 int main(){
-  if(getenv("ONLY")){ FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1890,6 +2012,7 @@ int main(){
   Undo();
   PerKeyStraight();
   LastSpare();
+  AutoBeat();
   FreshLoop();
   LoopFade();
   LoopKeys();

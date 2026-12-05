@@ -1513,7 +1513,9 @@ public:
     // mid-record in the ISR, where RunAutoTrim must never run).
     void PollAutoTrim()
     {
-        if(loop_trim_pending_)
+        // (Two audio blocks after the close, so the ISR has let go of the
+        // buffers the last loop used: auto beat may write one of them.)
+        if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
         {
             loop_trim_pending_ = false;
             // A re-played beat 1 inside a loop that was extended to its
@@ -1521,8 +1523,10 @@ public:
             if(loop_blank_from_ > 0 && loop_blank_from_ < loop_.Length())
                 FadeLoopTail(loop_blank_from_, loop_.Length());
             loop_blank_from_ = 0;
+            RunFirstTakeAutoBeat();
             RunLoopAutoTrim();
         }
+        FlushLayerAutoBeat(true);
         if(auto_trim_pending_)
         {
             auto_trim_pending_ = false;
@@ -2259,6 +2263,7 @@ public:
         close_pending_ = false;
         close_len_ = 0;
         close_bf_ = 0;
+        close_beat_found_ = false;
         onset_count_ = 0;
         loop_blank_from_ = 0;
         loop_trim_pending_ = false;
@@ -2375,6 +2380,7 @@ public:
     void ChooseLoopLength(size_t len, size_t* L, size_t* bf)
     {
         float P = FindLoopPulse(len);
+        close_beat_found_ = P > 0.f; // controls-31: auto beat needs a real beat
         if(P > 0.f)
         {
             size_t b = (size_t)lroundf(P);
@@ -2468,6 +2474,236 @@ public:
         if(P < pmin * .9f || P > sr_ * 2.2f) return 0.f;
         return P;
     }
+    // ---- Auto beat (controls-31) ----
+    // Steve: "fix a wobbly beat analogous to auto tune fixing a wobbly
+    // note". When the first take or a layer closes, its audio is cut at
+    // each key press and each piece slides 75% of the way to the nearest
+    // half beat of the loop's grid (beat 1 = frame 0). Three guards
+    // (Steve's yes, Dec 5): every cut is a 5 ms crossfade; a move under
+    // 20 ms is skipped (it already sounds on time); and where the sound
+    // before the cut is still ringing, the move is held to 25 ms, so the
+    // new note's attack covers the seam. Only the take's own buffer
+    // changes (each layer has its own). Pieces keep their order; a gap
+    // a piece leaves is silence, an overlap cuts the earlier piece short.
+    static constexpr float kAutoBeatStrength  = .75f;
+    static constexpr float kAutoBeatMinMove   = .020f; // s
+    static constexpr float kAutoBeatRingMove  = .025f; // s
+    static constexpr float kAutoBeatXfade     = .005f; // s
+    static constexpr float kAutoBeatMinGap    = .030f; // s, pieces stay apart
+    static constexpr float kAutoBeatChord     = .060f; // s, presses this close are one
+
+    // Wrap p into the loop window [cs, ce) (p is never more than a loop out).
+    static inline size_t AutoBeatWrap(int32_t p, int32_t cs, int32_t ce)
+    {
+        const int32_t n = ce - cs;
+        while(p < cs) p += n;
+        while(p >= ce) p -= n;
+        return (size_t)p;
+    }
+    __attribute__((noinline))
+    static int AutoBeatPeak(const int16_t* m, int32_t from, int32_t to, int32_t cs, int32_t ce)
+    {
+        int pk = 0;
+        for(int32_t p = from; p < to; p++)
+        {
+            const size_t f = AutoBeatWrap(p, cs, ce);
+            for(int c = 0; c < 2; c++)
+            {
+                int a = m[f * 2 + c];
+                if(a < 0) a = -a;
+                if(a > pk) pk = a;
+            }
+        }
+        return pk;
+    }
+    // Sorts the presses, folds presses closer than a chord into one and
+    // drops those outside the window. Returns how many are left.
+    __attribute__((noinline))
+    static int AutoBeatPrepare(size_t* on, int n, size_t cs, size_t ce, float sr)
+    {
+        int k = 0;
+        for(int i = 0; i < n; i++)
+        {
+            if(on[i] < cs || on[i] >= ce) continue;
+            const size_t v = on[i]; // insertion sort (at most 96)
+            int j = k++;
+            while(j > 0 && on[j - 1] > v) { on[j] = on[j - 1]; j--; }
+            on[j] = v;
+        }
+        n = k;
+        const size_t chord = (size_t)(sr * kAutoBeatChord);
+        k = 0;
+        for(int i = 0; i < n; i++)
+            if(k == 0 || on[i] >= on[k - 1] + chord) on[k++] = on[i];
+        // The last press may be a chord with the first, round the loop.
+        if(k > 1 && on[0] + (ce - cs) < on[k - 1] + chord) k--;
+        return k;
+    }
+    // How far each piece moves, in frames (0 = stays). g = the half beat.
+    // Returns true if anything moves.
+    __attribute__((noinline))
+    static bool AutoBeatShifts(const int16_t* m, size_t cs_, size_t ce_, const size_t* on,
+                               int n, float g, float sr, int32_t* sh)
+    {
+        const int32_t cs = (int32_t)cs_, ce = (int32_t)ce_;
+        if(n < 1 || g < sr * .05f || ce <= cs) return false;
+        const int32_t min_move = (int32_t)(sr * kAutoBeatMinMove);
+        const int32_t ring_move = (int32_t)(sr * kAutoBeatRingMove);
+        const int32_t pre = (int32_t)(sr * .015f), att = (int32_t)(sr * .040f);
+        for(int i = 0; i < n; i++)
+        {
+            const float o = (float)on[i];
+            const float t = (float)(int32_t)(o / g + .5f) * g; // nearest half beat
+            int32_t s = (int32_t)((t - o) * kAutoBeatStrength);
+            if(s > -min_move && s < min_move) s = 0;
+            if(s != 0)
+            {
+                // Still ringing: the sound just before the press is above a
+                // tenth of the new hit (and not near silence).
+                const int32_t p = (int32_t)on[i];
+                const int before = AutoBeatPeak(m, p - pre, p, cs, ce);
+                const int hit = AutoBeatPeak(m, p, p + att, cs, ce);
+                if(before > 300 && before * 10 > hit)
+                    s = s > ring_move ? ring_move : (s < -ring_move ? -ring_move : s);
+            }
+            sh[i] = s;
+        }
+        // Keep the pieces in order and apart (a piece that would crowd the
+        // one before it moves with it instead). Twice, for the wrap.
+        const int32_t gap = (int32_t)(sr * kAutoBeatMinGap);
+        const int32_t N = ce - cs;
+        for(int pass = 0; pass < 2; pass++)
+        {
+            for(int i = 1; i < n; i++)
+                if((int32_t)on[i] + sh[i] < (int32_t)on[i - 1] + sh[i - 1] + gap)
+                    sh[i] = sh[i - 1];
+            if(n > 1 && (int32_t)on[0] + N + sh[0] < (int32_t)on[n - 1] + sh[n - 1] + gap)
+                sh[0] = sh[n - 1];
+        }
+        bool any = false;
+        for(int i = 0; i < n; i++)
+        {
+            const int32_t next = (i + 1 < n) ? (int32_t)on[i + 1] + sh[i + 1]
+                                             : (int32_t)on[0] + N + sh[0];
+            if(next < (int32_t)on[i] + sh[i] + gap) return false; // can't keep order: leave it
+            if(sh[i] != 0) any = true;
+        }
+        return any;
+    }
+    // Writes the straightened take into dst (len frames, stereo int16).
+    // Outside the window it is copied as it was.
+    __attribute__((noinline))
+    static void AutoBeatApply(const int16_t* src, int16_t* dst, size_t len, size_t cs_, size_t ce_,
+                              const size_t* on, int n, const int32_t* sh, float sr)
+    {
+        const int32_t cs = (int32_t)cs_, ce = (int32_t)ce_;
+        for(size_t j = 0; j < cs_ * 2; j++) dst[j] = src[j];
+        for(size_t j = ce_ * 2; j < len * 2; j++) dst[j] = src[j];
+        for(size_t j = cs_ * 2; j < ce_ * 2; j++) dst[j] = 0;
+        const int32_t N = ce - cs;
+        const int32_t xf = (int32_t)(sr * kAutoBeatXfade);
+        const float inv = 1.f / (float)(xf + 1);
+        for(int i = 0; i < n; i++)
+        {
+            const int32_t o = (int32_t)on[i];
+            const int32_t o_next = (i + 1 < n) ? (int32_t)on[i + 1] : (int32_t)on[0] + N;
+            const int32_t d0 = o + sh[i];
+            const int32_t d_next = o_next + ((i + 1 < n) ? sh[i + 1] : sh[0]);
+            const int32_t src_len = o_next - o;
+            const int32_t dst_len = d_next - d0;
+            const int32_t L = src_len < dst_len ? src_len : dst_len;
+            // From xf before the press (still the sound before it, so the
+            // fade in meets the piece before at the same audio), to where
+            // the next piece starts, fading out over the last xf.
+            const int32_t W = xf + L;
+            size_t fs = AutoBeatWrap(o - xf, cs, ce);
+            size_t fd = AutoBeatWrap(d0 - xf, cs, ce);
+            for(int32_t k = 0; k < W; k++)
+            {
+                float gn = 1.f;
+                if(k < xf) gn = (float)(k + 1) * inv;
+                else if(k >= W - xf) gn = (float)(W - k) * inv;
+                for(int c = 0; c < 2; c++)
+                {
+                    float v = (float)dst[fd * 2 + c] + gn * (float)src[fs * 2 + c];
+                    v += v >= 0.f ? .5f : -.5f;
+                    dst[fd * 2 + c] = (int16_t)(v > 32767.f ? 32767.f : (v < -32768.f ? -32768.f : v));
+                }
+                if(++fs >= (size_t)ce) fs = (size_t)cs;
+                if(++fd >= (size_t)ce) fd = (size_t)cs;
+            }
+        }
+    }
+    // Straightens level idx in place (via a spare buffer, swapped in so the
+    // ISR never reads a half-written take). Main loop.
+    __attribute__((noinline))
+    bool AutoBeatLevel(int idx, size_t* on, int n, size_t cs, size_t ce)
+    {
+        if(idx < 0 || idx >= lvl_count_ || loop_bf_ == 0) return false;
+        const size_t len = loop_.Length();
+        if(ce > len) ce = len;
+        if(ce <= cs) return false;
+        n = AutoBeatPrepare(on, n, cs, ce, sr_);
+        int16_t* src = lvl_mem_[idx];
+        if(!AutoBeatShifts(src, cs, ce, on, n, (float)loop_bf_ * .5f, sr_, beat_shift_))
+            return false;
+        int16_t* dst = nullptr;
+        int spare = -1;
+        if(lvl_count_ < kKidLoopLevels) { spare = lvl_count_; dst = lvl_mem_[spare]; }
+        else if(!LoopLocked()) dst = loop_mix_mem_;
+        if(dst == nullptr || dst == src) return false;
+        AutoBeatApply(src, dst, len, cs, ce, on, n, beat_shift_, sr_);
+        lvl_mem_[idx] = dst;
+        if(spare >= 0) lvl_mem_[spare] = src;
+        else loop_mix_mem_ = src;
+        if(lay_overdub_ == src) lay_overdub_ = dst;
+        if(idx == 0) loop_.mem = dst;
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+        auto_beat_count_++;
+        return true;
+    }
+    // The first take, right after it closes (PollAutoTrim). Its grid is the
+    // one auto loop fit to these same presses.
+    __attribute__((noinline))
+    void RunFirstTakeAutoBeat()
+    {
+        if(!loop_beat_found_ || lvl_count_ != 1) return;
+        int n = onset_count_;
+        if(n < 2) return;
+        if(n > kOnsetMax) n = kOnsetMax;
+        for(int i = 0; i < n; i++) beat_on_[i] = onset_frames_[i];
+        AutoBeatLevel(0, beat_on_, n, 0, loop_.Length());
+    }
+    // The layer just recorded. wait: only once the ISR has run two blocks
+    // since it stopped writing (else now: the caller is about to move it).
+    __attribute__((noinline))
+    void FlushLayerAutoBeat(bool wait)
+    {
+        if(!lay_beat_pending_) return;
+        if(wait && (int32_t)(isr_blocks_ - lay_beat_block_) < 2) return;
+        lay_beat_pending_ = false;
+        if(!loop_beat_found_ || lay_odd_speed_) return;
+        int idx = -1;
+        for(int i = 0; i < lvl_count_; i++)
+            if(lvl_mem_[i] == lay_overdub_) idx = i;
+        int n = lay_onset_count_;
+        if(n > kOnsetMax) n = kOnsetMax;
+        if(idx < 1 || n < 1) return;
+        for(int i = 0; i < n; i++) beat_on_[i] = lay_onsets_[i];
+        AutoBeatLevel(idx, beat_on_, n, loop_start_frame_, loop_end_frame_);
+    }
+    // ISR: a key went down while layering, at loop frame f.
+    void LogLayerOnset(size_t f)
+    {
+        const int n = lay_onset_count_;
+        if(n >= kOnsetMax) return;
+        lay_onsets_[n] = f;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        lay_onset_count_ = n + 1;
+    }
+    inline uint32_t GetAutoBeatCount() const { return auto_beat_count_; }
+
     // Mix loop audio [from, to) onto the loop's start, fading out over the
     // last 5 ms so the cut never clicks. Main loop.
     void WrapLoopTail(size_t from, size_t to)
@@ -2524,6 +2760,9 @@ public:
         // The loop's beat: the one auto loop found, else the knob tempo.
         loop_bf_ = close_bf_ > 0 ? close_bf_ : BeatFrames(tempo_bpm_);
         close_bf_ = 0;
+        loop_beat_found_ = close_beat_found_ && loop_bf_ > 0;
+        close_beat_found_ = false;
+        loop_close_block_ = isr_blocks_;
         loop_tempo_bpm_ = loop_bf_ > 0 ? sr_ * 60.f / (float)loop_bf_ : tempo_bpm_;
         // Trim window = the whole loop; trims shrink it later (fine, like a sample).
         loop_start_frame_ = 0;
@@ -2550,6 +2789,7 @@ public:
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
+        FlushLayerAutoBeat(false); // the last layer's hits, before it moves
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
@@ -2581,6 +2821,8 @@ public:
         lvl_on_ = lvl_count_;
         loop_.mem = lvl_mem_[0];
         lay_overdub_ = nb;
+        lay_onset_count_ = 0;
+        lay_odd_speed_ = false;
         PostLayerPlan();
         // From paused (or mid wind-down): play and layer, like TAPE. The
         // tape is put straight to full speed so the first layer isn't
@@ -2724,7 +2966,17 @@ public:
     void StopOverdub()
     {
         if(loop_state_ == KidLoopState::OVERDUBBING)
+        {
             loop_state_ = KidLoopState::PLAYING;
+            // controls-31: the layer's hits go onto the beat once the ISR
+            // has stopped writing it (PollAutoTrim, two blocks on).
+            if(loop_beat_found_ && !lay_odd_speed_ && lay_onset_count_ > 0
+               && lay_overdub_ != nullptr)
+            {
+                lay_beat_block_ = isr_blocks_;
+                lay_beat_pending_ = true;
+            }
+        }
     }
     void ToggleLoopPlay()
     {
@@ -3304,6 +3556,7 @@ public:
             // written to the card are the ones heard.
             if(loop_state_ == KidLoopState::OVERDUBBING)
                 StopOverdub();
+            FlushLayerAutoBeat(false); // the file gets the layer as heard next
             dst.Clear();
             meta = KidSlotMeta();
             meta.source = KidSlotSource::LOOP;
@@ -3354,6 +3607,7 @@ public:
             h.loop_vol = loop_vol_target_;
             h.fx_pre = loop_fx_pre_ ? 1 : 0;
             h.layer_fade = layer_fade_;
+            h.reserved[0] = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
         }
 
         // Write the WAV in the background (tmp file, then rename, so a power
@@ -3903,6 +4157,10 @@ public:
         loop_end_beat_ = loop_bf_ > 0 ? (int)(h.length_frames / loop_bf_) : 1;
         if(loop_end_beat_ < 1) loop_end_beat_ = 1;
         loop_fx_pre_ = h.fx_pre != 0;
+        // controls-31: layers on a reopened loop go onto its beat only if
+        // auto loop found that beat (older files: no).
+        loop_beat_found_ = (h.reserved[0] & 1u) != 0 && loop_bf_ > 0;
+        lay_beat_pending_ = false;
         // controls-29: the loop's own fade (files kept before it: 0.9).
         layer_fade_ = (h.layer_fade >= kLayerFadeMin && h.layer_fade <= 1.f)
                           ? h.layer_fade : kLayerFadeDefault;
@@ -3991,7 +4249,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-30";
+    static constexpr const char* kKidFwTag = "controls-31";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -4553,6 +4811,7 @@ public:
         float loop_l[64], loop_r[64];
         last_block_ = size;
         if(size > 64) size = 64;
+        isr_blocks_ = isr_blocks_ + 1;
         ApplyLayerPlan(); // loop layers changed in the main loop (controls-23)
 
         for(size_t i = 0; i < size; i++)
@@ -4746,6 +5005,9 @@ public:
             }
             const float spd = loop_speed_glide_ * loop_speed_eff_;
             const bool overdub = (loop_state_ == KidLoopState::OVERDUBBING);
+            // controls-31: a layer recorded off 1x (or reversed) keeps its
+            // timing: its hits don't map onto the grid as written.
+            if(overdub && (spd < .97f || spd > 1.03f)) lay_odd_speed_ = true;
             for(size_t i = 0; i < size; i++)
             {
                 float l = 0.f, r = 0.f;
@@ -5433,6 +5695,9 @@ private:
         // (presses within 60 ms) counts once.
         if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
             LogLoopOnset(loop_.Length());
+        // controls-31: and while layering, where in the loop it landed.
+        else if(loop_state_ == KidLoopState::OVERDUBBING)
+            LogLayerOnset((size_t)(loop_pos_ < 0.0 ? 0.0 : loop_pos_));
 
         KidVoice& voice = voices_[free_idx];
         // A stolen voice may hold a stream channel: release it.
@@ -6084,6 +6349,9 @@ private:
     volatile size_t merge_upto_ = 0;
     void ResetLoopLevels()
     {
+        lay_beat_pending_ = false; // controls-31: no layer to straighten
+        loop_beat_found_ = false;
+        lay_onset_count_ = 0;
         lvl_count_ = 0;
         lvl_on_ = 0;
         lay_mask_ = 0;
@@ -6228,6 +6496,19 @@ private:
     static constexpr int kOnsetMax = 96;
     size_t onset_frames_[kOnsetMax] = {0};
     volatile int onset_count_ = 0;
+    // Auto beat (controls-31).
+    bool close_beat_found_ = false;          // the close found a real beat
+    bool loop_beat_found_ = false;           // this loop's beat came from the keys
+    volatile uint32_t isr_blocks_ = 0;       // audio blocks run (ISR counts)
+    volatile uint32_t loop_close_block_ = 0; // the block the first take closed in
+    size_t lay_onsets_[kOnsetMax] = {0};     // key presses on the layer, loop frames
+    volatile int lay_onset_count_ = 0;
+    volatile bool lay_odd_speed_ = false;
+    bool lay_beat_pending_ = false;
+    uint32_t lay_beat_block_ = 0;
+    uint32_t auto_beat_count_ = 0;           // takes straightened (for the flash)
+    size_t beat_on_[kOnsetMax];              // main-loop scratch
+    int32_t beat_shift_[kOnsetMax];
     volatile size_t close_len_ = 0; // >0: the ISR cuts the take to this
     size_t close_bf_ = 0;           // the beat the close chose
     size_t loop_bf_ = 0;            // the loop's beat, in frames
