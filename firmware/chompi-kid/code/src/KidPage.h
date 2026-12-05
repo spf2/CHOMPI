@@ -1502,33 +1502,15 @@ namespace chompi
                 }
             }
 
-            // ---- per-key: a new sound goes straight onto a pad ----
-            // (controls-22, Dec 4, Steve picked "straight to a pad"): no
-            // waiting sound in per-key mode. Once a take is trimmed, it is
-            // kept on the next empty pad from the left, which blinks blue
-            // with CHOMPI until written, like any keep. With every pad
-            // full it waits on CHOMPI (blue) as before, for an overwrite.
-            // controls-24, the workbench: the take also stays on CHOMPI
-            // (blue) as a copy of its pad, so the knobs edit it and a 2 s
-            // hold on the pad saves the edits. Empty pads stay silent
-            // (Steve: a waiting take "played on every empty pad").
-            if(kStraightToPad && engine_->GetPerKeyMode() && engine_->TempPitchReady()
-               && engine_->GetTempOrigin() < 0
-               && !engine_->IsRecording() && !engine_->StoreBusy()
-               && !engine_->IsLoadingSlots() && !chompi_held_ && !store_pending_)
-            {
-                const int pad = NextEmptyPad();
-                if(pad >= 0)
-                {
-                    engine_->RequestKeep(pad);
-                    store_blink_key_ = slot_swid_[pad];
-                    store_blink_start_ = now;
-                    store_blink_until_ = now + kKeepBlinkMinMs;
-                    store_solid_until_ = 0;
-                    loop_picked_ = false;
-                    select_armed_until_ = 0;
-                }
-            }
+            // ---- per-key: where a waiting take plays (controls-28) ----
+            // (Dec 5, Steve: "no let's just remove auto save in next pad
+            // for now"): a new take waits on CHOMPI (blue), as with one
+            // sound across the keys, until it's kept (CHOMPI, then a 1 s
+            // hold on a dark pad) or the next recording replaces it. It
+            // plays on one pad only, the leftmost empty one, which breathes
+            // blue; other empty pads stay silent and dark (Steve Dec 4: a
+            // waiting take "played on every empty pad").
+            engine_->SetTempPad(TakePad());
             // ---- a loop key landed back in the looper (controls-26) ----
             if(engine_->LoopReopenCount() != seen_reopen_count_)
             {
@@ -1795,14 +1777,11 @@ namespace chompi
             return !engine_->SlotHasRecording(engine_->GetSelectedSlot());
         }
 
-        // Per-key: where a new take goes. The leftmost empty pad, but not
-        // the pad an undo would bring a sound back to while another is free.
-        int NextEmptyPad() const
+        // Per-key: the pad a waiting take plays on (controls-28). The
+        // leftmost empty pad, but not the pad an undo would bring a sound
+        // back to while another is free.
+        int PreviewPad() const
         {
-            // controls-25: the last dark pad stays dark; the take waits on
-            // CHOMPI as when every pad is full.
-            if(DarkKeyCount() < 2)
-                return -1;
             const int u = engine_->GetUndoSlot();
             int spare = -1;
             for(int s = 0; s < 25; s++)
@@ -1817,6 +1796,24 @@ namespace chompi
                 return s;
             }
             return spare;
+        }
+        // The preview pad while a fresh take waits in per-key mode, else -1.
+        int TakePad() const
+        {
+            if(!engine_->GetPerKeyMode() || !engine_->TempWaiting()
+               || engine_->GetTempOrigin() >= 0 || engine_->IsRecording())
+                return -1;
+            return PreviewPad();
+        }
+        void DrawTakePad()
+        {
+            const int tp = TakePad();
+            if(tp < 0 || slot_swid_[tp] == 0)
+                return;
+            const uint32_t ph = now_ % 1500;
+            const float tri = ph < 750 ? ph / 750.f : (1500 - ph) / 750.f;
+            const float lv = .2f + .8f * tri;
+            SetSmtLedFloat(led_map[slot_swid_[tp]], kSampleR * lv, kSampleG * lv, kSampleB * lv);
         }
         // controls-25: keys with no sound. A save never fills the last
         // one, so CHOMPI, then a dark key, always has a key to tap.
@@ -2548,7 +2545,8 @@ namespace chompi
             if(now >= pitch_guide_until_ + kPitchGuideFadeMs)
                 return;
             // controls-24: the pad whose sound is on CHOMPI.
-            const int slot = engine_->GetTempOrigin();
+            // controls-28: or the pad a waiting take plays on.
+            const int slot = engine_->GetTempOrigin() >= 0 ? engine_->GetTempOrigin() : TakePad();
             if(slot < 0 || slot >= 25 || slot_swid_[slot] == 0)
                 return;
             float bright = 1.f;
@@ -3054,6 +3052,7 @@ namespace chompi
                 const int org = engine_->GetTempOrigin();
                 if(org >= 0 && org < 25 && slot_swid_[org] != 0)
                     SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
+                DrawTakePad(); // controls-28: the pad a waiting take plays on
             }
             if(!armed && !show_layers)
                 DrawTimingDisplay();
@@ -3080,6 +3079,7 @@ namespace chompi
                        && engine_->SlotHasRecording(sel))
                         SetSmtLedFloat(led_map[slot_swid_[sel]], kSampleR, kSampleG, kSampleB);
                 }
+                DrawTakePad();
                 // Undo (controls-22): the key a tap would bring a sound
                 // back to glows orange, breathing once a second.
                 const int u = engine_->GetUndoSlot();
@@ -3097,7 +3097,8 @@ namespace chompi
             for(int sw = 7; sw <= 31; sw++)
             {
                 const int ks = (int)key_map[sw] - 48;
-                if(per_key && ks >= 0 && ks < 25 && !engine_->SlotHasRecording(ks))
+                if(per_key && ks >= 0 && ks < 25 && !engine_->SlotHasRecording(ks)
+                   && ks != TakePad())
                     continue;
                 // A key pressed after a CHOMPI tap isn't a note: its
                 // lights are the keep / clear blinks, and a cleared key
@@ -3612,7 +3613,6 @@ namespace chompi
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a dark key (sound waiting) -> keep it there; a lit key takes kClearHoldMs
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
-        static constexpr bool kStraightToPad = true;  // controls-22's per-key straight-to-pad
         static const uint32_t kRefuseFlashMs = 100;   // the spare key won't take a save: fast red (controls-25)
         static const uint32_t kLayerShowMs = 500;     // yellow: shorter is a tap; from here the layer keys light and the release does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back

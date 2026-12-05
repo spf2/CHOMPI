@@ -73,15 +73,13 @@ static void Scenario(bool perkey){
   f_mount(&fs, "", 1);
   { static FIL f; f_open(&f, "kid_meta.dat", FA_CREATE_ALWAYS|FA_WRITE); f_close(&f); } // Steve's 0-byte file
   PowerOn(perkey);
-  // Per-key (controls-22): a new take goes straight onto the first empty
-  // pad (and, controls-24, stays on CHOMPI as that pad's copy).
+  // Per-key: kept on the first pad (controls-28: no auto-save; controls-24,
+  // it stays on CHOMPI as that pad's copy).
   const int slot = perkey ? 0 : 5;
-  // Record (hold CHOMPI), then keep it on key 6: tap CHOMPI, hold the key.
+  // Record (hold CHOMPI), then keep it: tap CHOMPI, hold the key.
   in_amp=.3f; Press(Sw(Hardware::SwId::KEY_26)); Wait(1800); Release(Sw(Hardware::SwId::KEY_26)); in_amp=0; Wait(300);
-  if(!perkey){
-    Tap(Sw(Hardware::SwId::KEY_26));
-    Press(KeyForSlot(slot)); Wait(1300); Release(KeyForSlot(slot));
-  }
+  Tap(Sw(Hardware::SwId::KEY_26));
+  Press(KeyForSlot(slot)); Wait(1300); Release(KeyForSlot(slot));
   Wait(2500);
   printf("  after store: kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
   Check(eng->SlotHasRecording(slot), "the recording is kept on key 6");

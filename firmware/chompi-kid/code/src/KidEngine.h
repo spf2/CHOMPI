@@ -1111,6 +1111,9 @@ public:
     // ---- keyboard mode --------------------------------------------------------
     inline void SetPerKeyMode(bool per_key) { per_key_mode_ = per_key; }
     inline bool GetPerKeyMode() const { return per_key_mode_; }
+    // controls-28: the pad a fresh take waiting on CHOMPI plays on in
+    // per-key mode (-1: none). Set by the page each pass.
+    inline void SetTempPad(int pad) { temp_pad_ = pad; }
     // Slot a key press plays: per-key mode = that key's own slot
     // (MIDI 48..72 -> slot 0..24); chromatic = the selected slot.
     inline int GetSlotForKey(int midi_note) const
@@ -3939,7 +3942,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-27";
+    static constexpr const char* kKidFwTag = "controls-28";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -5304,7 +5307,9 @@ private:
         // chromatic mode.
         // A fresh take waiting on CHOMPI plays on the empty pads; a copy
         // of a pad (controls-24) plays only on that pad.
-        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty() && temp_origin_ < 0))
+        // controls-28: a fresh take plays only on the pad the page names.
+        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty() && temp_origin_ < 0
+                              && GetSlotForKey(midi_note) == temp_pad_))
         {
             const int s = GetSlotForKey(midi_note);
             if(!SlotHasRecording(s))
@@ -5405,7 +5410,7 @@ private:
         if(temp_waiting_ && !temp_.Empty()
            && !(per_key_mode_
                 && (temp_origin_ >= 0 ? GetSlotForKey(midi_note) != temp_origin_
-                                      : SlotHasRecording(GetSlotForKey(midi_note)))))
+                                      : GetSlotForKey(midi_note) != temp_pad_)))
         {
             use_temp = true;
             src = &temp_;
@@ -6110,6 +6115,7 @@ private:
     bool  picked_ = false; // a sound was picked (CHOMPI + key) or stored
     KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;
+    volatile int temp_pad_ = -1;
     bool  temp_waiting_ = false;
     int   temp_origin_ = -1; // key copied onto CHOMPI to edit (controls-24)
     bool  reload_temp_after_undo_ = false;

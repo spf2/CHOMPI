@@ -600,18 +600,34 @@ static void Knobs(){
   const float k8 = page->enc_values_[0];
   Tap(CHOMPI); Tap(Key(3)); Wait(200);
   Check(k8 != k3 && page->enc_values_[0] == k3, "each sound keeps its own pitch");
-  // Per-key (controls-22, Steve: "straight to a pad"): a new take goes
-  // onto the first empty pad by itself; nothing waits.
+  // Per-key (controls-28, Steve Dec 5: "remove auto save in next pad"):
+  // a new take waits on CHOMPI and plays only on the first empty pad,
+  // which breathes blue; it's kept with CHOMPI, then a 1 s hold.
   PowerOn(true);
   Record(1200); Wait(2500);
-  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0, "per-key: a new take goes straight onto the first empty pad (and stays on CHOMPI)");
+  Check(!eng->SlotHasRecording(0) && eng->TempWaiting() && eng->GetTempOrigin() < 0, "per-key: a new take waits on CHOMPI, kept nowhere");
+  { bool blue=false, red=false; const float* c0 = led_smt[KidPage::led_map[Key(0)]];
+    for(int i=0;i<1600;i++){ Wait(1); if(c0[2] > .5f) blue=true; if(c0[0] > 0.f) red=true; }
+    const float* c12 = led_smt[KidPage::led_map[Key(12)]];
+    Check(blue && !red && c12[0]+c12[1]+c12[2] == 0.f, "per-key: the first empty pad breathes blue, other empty pads stay dark");
+    Press(Key(0)); Wait(100);
+    bool tmp=false; for(auto& v: eng->voices_) if(v.active && v.is_temp && v.env_target > 0.f) tmp=true;
+    Release(Key(0)); Wait(300);
+    Press(Key(12)); Wait(100);
+    bool other=false; for(auto& v: eng->voices_) if(v.active && v.key == Key(12) && v.env_target > 0.f) other=true;
+    Release(Key(12)); Wait(300);
+    Check(tmp && !other, "per-key: the waiting take plays on that pad only, other empty pads are silent"); }
+  Record(1300); Wait(2500);
+  Check(!eng->SlotHasRecording(0) && eng->TempWaiting(), "per-key: the next take replaces it, still kept nowhere");
+  KeepOn(0); Wait(2500);
+  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0, "per-key: CHOMPI, then a 1 s hold keeps it on the pad (and it stays on CHOMPI)");
   Wait(6000);
   const float* glow = led_smt[KidPage::led_map[Key(12)]];
   const float* kept = led_smt[KidPage::led_map[Key(0)]];
   Check(glow[0] == 0.f && glow[1] == 0.f && glow[2] == 0.f, "per-key: an empty pad is dark");
   Check(kept[2] > 0.f && kept[0] == 0.f, "per-key: a pad with a sound is lit blue, without tapping CHOMPI");
-  Record(1300); Wait(2500);
-  Check(eng->SlotHasRecording(1) && eng->GetTempOrigin() == 1, "per-key: the next take goes on the next empty pad");
+  Record(1300); Wait(2500); KeepOn(1); Wait(2500);
+  Check(eng->SlotHasRecording(1) && eng->GetTempOrigin() == 1, "per-key: the next take kept on the next empty pad");
   Tap(CHOMPI); Wait(450);
   const float* e = led_smt[KidPage::led_map[Key(13)]];
   const float* f = led_smt[KidPage::led_map[Key(0)]];
@@ -637,13 +653,14 @@ static void Knobs(){
   any=false; for(auto& v: eng->voices_) if(v.active) any=true;
   Release(Key(0)); Wait(500);
   Check(any, "per-key: a kept pad still plays");
-  // Right after a take, empty pads stay silent: nothing waits on them.
+  // Right after a take, only the next empty pad plays it.
   Record(1300); Wait(2500);
-  Check(eng->SlotHasRecording(2) && eng->GetTempOrigin() == 2, "per-key: a third take lands on the third pad");
+  Check(!eng->SlotHasRecording(2) && eng->TempWaiting(), "per-key: a third take waits, not kept");
   Press(Key(14)); Wait(100);
   bool tmp=false; any=false; for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f){ any=true; if(v.is_temp) tmp=true; }
   Release(Key(14)); Wait(500);
-  Check(!any && !tmp, "per-key: an empty pad never plays a new take (Steve: it played on every empty pad)");
+  Check(!any && !tmp, "per-key: a take doesn't play on every empty pad (Steve: it played on every empty pad)");
+  KeepOn(2); Wait(2500);
   // The wave on the white keys goes away when CHOMPI is tapped.
   Tap(CHOMPI); Tap(Key(2)); Wait(200);
   Turn(1, 3); Wait(200);
@@ -733,7 +750,7 @@ static void PickBlink(){
   for(int i = 0; i < 1000; i++){ Wait(1); if(!(i % 10)){ if(Dark(k) != was) flips++; was = Dark(k); } }
   Check(flips == 0 && eng->SlotHasRecording(3), "then it stops blinking");
   PowerOn(true);
-  Record(1200); Wait(4000);
+  Record(1200); KeepOn(0); Wait(4000);
   Tap(CHOMPI); Press(Key(0)); Wait(60); Release(Key(0));
   const float* p0 = led_smt[KidPage::led_map[Key(0)]];
   off = 0; for(int i = 0; i < 700; i++){ Wait(1); if(!(i % 10) && Dark(p0)) off++; }
@@ -778,7 +795,7 @@ static void KeepLights(){
   Check(Dark(k) && !White(c), "and CHOMPI stops blinking");
   // Per-key: after the solid blue, the pad stays lit (lit means full).
   PowerOn(true);
-  Record(1200); Wait(5000);
+  Record(1200); KeepOn(0); Wait(5000);
   const float* p = led_smt[KidPage::led_map[Key(0)]];
   Check(eng->SlotHasRecording(0) && p[2] > .9f && p[0] == 0.f, "per-key: afterwards the pad stays lit, blue as the picked sound");
   // A failed write still flashes red.
@@ -847,7 +864,7 @@ static void LateStart(){
   printf("--- any slice: start trimmed late (\"key\" out of \"monkey\") plays cleanly ---\n");
   PowerOn(true);
   in_gen=Monkey; Press(CHOMPI); monkey0=in_n+48*50; Wait(1100); Release(CHOMPI); Wait(400); in_gen=nullptr;
-  Wait(2500); // per-key: it lands on the first pad by itself (controls-22)
+  KeepOn(0); Wait(2500); // per-key: kept on the first pad (controls-28: no auto-save)
   Check(eng->SlotHasRecording(0), "monkey is kept on a key");
   // Turn knob 2 (start) right until the start is past "mon" (on CHOMPI's
   // copy), then save it back on the pad and empty CHOMPI (controls-24).
@@ -1026,7 +1043,7 @@ static void Autotune(){
   PowerOn(true);
   Record(1300);
   Check(page->enc_values_[0] == .5f, "per-key: a new sound starts at 1x");
-  Wait(2500); // lands on the first pad by itself (controls-22)
+  KeepOn(0); Wait(2500); // kept on the first pad (controls-28)
   Tap(CHOMPI); Tap(Key(0)); Wait(200);
   Turn(0, 4); Wait(800); Hold(KNOB1_SW, 2100);
   Check(page->enc_values_[0] == .5f, "per-key: a 1 s hold goes back to 1x");
@@ -1148,7 +1165,7 @@ static void ResetLive(){
   // Per-key: the picked pad's playing note follows the reset too.
   PowerOn(true);
   RecordWith(Sung, 2000); for(int i=0;i<40;i++) Wait(20);
-  Wait(2500); Tap(CHOMPI); Tap(Key(0)); Wait(800); // on the first pad by itself (controls-22), and on CHOMPI
+  KeepOn(0); Wait(2500); Tap(CHOMPI); Tap(Key(0)); Wait(800); // kept on the first pad (controls-28), and on CHOMPI
   Press(Key(0)); Wait(200);
   int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].key==Key(0)) vi=(int)i;
   const float s0 = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
@@ -1477,30 +1494,33 @@ static void Undo(){
 }
 
 static void PerKeyStraight(){
-  printf("--- per-key: a new take goes straight onto the next empty pad ---\n");
+  printf("--- per-key: a take waits on CHOMPI and plays on the next empty pad (controls-28) ---\n");
   PowerOn(true);
   in_amp=.3f; Hold(CHOMPI, 1300); in_amp=0;
-  bool blink=false, chompi_blue=false; const float* k0 = led_smt[KidPage::led_map[Key(0)]]; const float* c = led_pth[KidPage::kPthChompi];
-  for(int i=0;i<1200;i++){ Wait(1); if(Blue(k0)) blink=true; if(Blue(c)) chompi_blue=true; }
-  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("kid_01.wav"), "the take is kept on the first pad and saved, and stays on CHOMPI (controls-24)");
-  Check(blink && chompi_blue, "the pad and CHOMPI blink blue, as for any keep");
+  const float* k0 = led_smt[KidPage::led_map[Key(0)]]; const float* c = led_pth[KidPage::kPthChompi];
   Wait(2500);
+  Check(!eng->SlotHasRecording(0) && !FileExists("kid_01.wav") && eng->TempWaiting() && Blue(c), "the take waits on CHOMPI (blue), nothing saved");
+  KeepOn(0);
+  bool blink=false; for(int i=0;i<1200;i++){ Wait(1); if(Blue(k0)) blink=true; }
+  Wait(1500);
+  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("kid_01.wav") && blink, "CHOMPI, then a 1 s hold keeps it on the pad, and it stays on CHOMPI (controls-24)");
   Check(eng->GetTempOrigin() == 0 && Blue(k0), "the pad is lit blue, the sound on CHOMPI");
   { Press(Key(3)); Wait(100); bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target>0.f) any=true; Release(Key(3)); Wait(400);
     Check(!any, "empty pads stay silent"); }
-  Record(1300); Wait(2500);
-  Check(eng->SlotHasRecording(1), "the next take goes on the next pad");
+  Record(1300); Wait(2500); KeepOn(1); Wait(2500);
+  Check(eng->SlotHasRecording(1), "the next take kept on the next pad");
   // An undo backup's pad is skipped while another is free.
   ClearWaiting(); Wait(300);
   Tap(CHOMPI); Hold(Key(0), 2200); Wait(500);
   Check(!eng->SlotHasRecording(0) && eng->GetUndoSlot() == 0, "clearing a pad keeps it for undo");
   Record(1300); Wait(2500);
-  Check(!eng->SlotHasRecording(0) && eng->SlotHasRecording(2), "a new take skips the cleared pad, so undo still works");
+  Check(page->TakePad() == 2, "a waiting take plays on the next pad, not the cleared one, so undo still works");
+  KeepOn(2); Wait(2500);
   Tap(CHOMPI); Tap(Key(0)); Wait(1500);
   Check(eng->SlotHasRecording(0) && eng->GetUndoSlot() < 0, "per-key: CHOMPI, then a tap on the cleared pad, brings it back");
-  // controls-24: a fresh take goes to a pad; a copy of a pad never does.
+  // A copy of a pad on CHOMPI plays only on that pad.
   Tap(CHOMPI); Tap(Key(1)); Wait(2500);
-  Check(eng->GetTempOrigin() == 1 && !eng->SlotHasRecording(3), "a pad's copy on CHOMPI stays put (not onto a new pad)");
+  Check(eng->GetTempOrigin() == 1 && page->TakePad() < 0 && !eng->SlotHasRecording(3), "a pad's copy on CHOMPI stays put, no preview pad");
   // Every pad full: the take waits on CHOMPI, as before.
   for(int s=3;s<25;s++){ eng->slots_[s].length_frames = eng->slots_[0].Length()/2; eng->slot_meta_[s] = eng->slot_meta_[0]; }
   Record(1300); Wait(2500);
@@ -1511,7 +1531,6 @@ static void PerKeyStraight(){
   Tap(CHOMPI); Tap(Key(5)); Wait(1500);
   Check(eng->slots_[5].Length() == old5, "and undo brings the old one back");
 }
-
 
 // controls-25 (Dec 5, Steve: "maybe just don't let a save on the last
 // spare key?"): one key always stays dark, so CHOMPI, then a dark key,
@@ -1602,7 +1621,7 @@ static void LastSpare(){
   PowerOn(pk == 1);
   const char* m = pk ? "per-key" : "one sound";
   char w[200];
-  Record(1300); if(!pk) KeepOn(0); Wait(2500);
+  Record(1300); KeepOn(0); Wait(2500);
   ClearWaiting(); Wait(300);
   for(int s=1;s<24;s++){ eng->slots_[s].length_frames = eng->slots_[0].Length()/2; eng->slot_meta_[s] = eng->slot_meta_[0]; }
   Check(page->DarkKeyCount() == 1 && !eng->SlotHasRecording(24), "(24 keys full, one dark)");
@@ -1625,7 +1644,7 @@ static void LastSpare(){
   Tap(CHOMPI); Hold(Key(3), 2200); Wait(500);
   Check(!eng->SlotHasRecording(3) && eng->GetUndoSlot() == 3 && page->DarkKeyCount() == 2, "clearing a key makes a second dark key");
   Record(1300); Wait(2500);
-  if(!pk) KeepOn(24); Wait(2500);
+  KeepOn(24); Wait(2500);
   snprintf(w, sizeof w, "%s: a take can go on one of two dark keys", m);
   Check(page->DarkKeyCount() == 1 && (eng->SlotHasRecording(24) || eng->SlotHasRecording(3)), w);
   if(!eng->SlotHasRecording(3)){
