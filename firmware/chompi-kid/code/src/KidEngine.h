@@ -311,7 +311,10 @@ struct KidLayerFileHeader
     uint8_t  reserved8[3];
     float    layer_fade;    // controls-29: older-layer gain per newer layer
                             // and per overdub pass (0 in older files = 0.9)
-    uint32_t reserved[3];
+    uint8_t  flags;         // bit 0 = auto beat's beat (controls-31)
+    uint8_t  layer_vol[9];  // controls-35: each level's volume x100 + 1
+                            // (0 in older files = 1.0)
+    uint8_t  reserved10[2];
 };
 static_assert(sizeof(KidLayerFileHeader) == 64, "layer file header is 64 bytes");
 
@@ -487,6 +490,7 @@ public:
         if(undo_mem != nullptr)
             undo_.Init(undo_mem, kKidSlotFrames);
         undo_slot_ = -1;
+        lvl_pool_ = loop_mem;
         for(int i = 0; i < kKidLoopLevels; i++)
             lvl_mem_[i] = &loop_mem[(size_t)i * kKidLoopFrames * 2];
         loop_mix_mem_ = &loop_mem[(size_t)kKidLoopLevels * kKidLoopFrames * 2];
@@ -2668,6 +2672,7 @@ public:
         else if(!LoopLocked()) dst = loop_mix_mem_;
         if(dst == nullptr || dst == src) return false;
         AutoBeatApply(src, dst, len, cs, ce, on, n, beat_shift_, sr_);
+        BufVol(dst) = BufVol(src);
         lvl_mem_[idx] = dst;
         if(spare >= 0) lvl_mem_[spare] = src;
         else loop_mix_mem_ = src;
@@ -2782,6 +2787,7 @@ public:
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
+        loop_changed_ = true; // a layer: no longer the loop on its key
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
@@ -2789,6 +2795,7 @@ public:
         {
             int16_t* nb = lvl_mem_[lvl_count_]; // a free buffer
             std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
+            BufVol(nb) = 1.f;
             lay_mask_ = (uint16_t)(lay_mask_ | (1u << lvl_count_));
             lvl_count_++;
             lvl_on_++;
@@ -2816,6 +2823,7 @@ public:
         }
         int16_t* nb = freeb[0];
         std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
+        BufVol(nb) = 1.f;
         int k = 0;
         for(int i = 0; i < nk; i++) lvl_mem_[k++] = kept[i];
         lvl_mem_[k++] = nb;
@@ -2879,19 +2887,26 @@ public:
         merge_upto_ = 0;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         merge_skip_mem_ = a;
-        const float fade = layer_fade_;
+        // controls-35: with each layer's own volume. b keeps its volume
+        // (so the ISR plays it as heard all through), unless it's too low
+        // to scale a into: then both are folded in and b plays at 1.
+        const float vb = BufVol(b);
+        const bool keep_vb = vb >= .25f;
+        const float fade = layer_fade_ * BufVol(a) / (keep_vb ? vb : 1.f);
+        const float bg = keep_vb ? 1.f : vb;
         static constexpr size_t kChunk = 256;
         for(size_t f0 = 0; f0 < len; f0 += kChunk)
         {
             const size_t f1 = std::min(len, f0 + kChunk);
             for(size_t j = f0 * 2; j < f1 * 2; j++)
             {
-                const int32_t v = (int32_t)((float)a[j] * fade) + (int32_t)b[j];
+                const int32_t v = (int32_t)((float)a[j] * fade + (float)b[j] * bg);
                 b[j] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
             }
             std::atomic_signal_fence(std::memory_order_seq_cst);
             merge_upto_ = f1;
         }
+        if(!keep_vb) BufVol(b) = 1.f;
         // merge_skip_mem_ stays until the ISR takes the plan without a.
     }
     // The gain each kept layer plays at: a layer on plays at 0.9 for every
@@ -2902,7 +2917,7 @@ public:
         float gain = 1.f;
         for(int i = lvl_count_ - 1; i >= 0; i--)
         {
-            if(lay_mask_ & (1u << i)) { g[i] = gain; gain *= fade; }
+            if(lay_mask_ & (1u << i)) { g[i] = gain * LvlVol(i); gain *= fade; }
             else g[i] = 0.f;
         }
     }
@@ -3085,6 +3100,17 @@ public:
         }
     }
     // The gain layer i plays at now (0 = off), for the layer keys.
+    // controls-35 (Dec 5, Steve): one layer's own volume, 0..2 (knob 6,
+    // pressed, with the layer picked by a long press under yellow).
+    float GetLayerVol(int i) const { return (i >= 0 && i < lvl_count_) ? LvlVol(i) : 1.f; }
+    void SetLayerVol(int i, float v)
+    {
+        if(i < 0 || i >= lvl_count_ || LoopLocked()) return;
+        LvlVol(i) = daisysp::fclamp(v, 0.f, 2.f);
+        loop_changed_ = true;
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+    }
     float GetLoopLayerGain(int i) const
     {
         if(i < 0 || i >= lvl_count_) return 0.f;
@@ -3492,6 +3518,7 @@ public:
     }
     inline void SetStoreResult(StoreResult r, int slot, uint32_t until)
     {
+        if(slot == loop_pad_) loop_pad_ = -1; // its key changed
         store_result_ = r;
         store_result_slot_ = slot;
         store_result_until_ = until;
@@ -3654,7 +3681,9 @@ public:
             h.loop_vol = loop_vol_target_;
             h.fx_pre = 0; // controls-32: effects are baked in, never live on a kept loop
             h.layer_fade = layer_fade_;
-            h.reserved[0] = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
+            h.flags = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
+            for(int i = 0; i < lvl_count_ && i < 9; i++)
+                h.layer_vol[i] = (uint8_t)(1.5f + 100.f * LvlVol(i));
         }
 
         // Write the WAV in the background (tmp file, then rename, so a power
@@ -3979,6 +4008,7 @@ public:
     // concerned: show it.
     void FinishStore()
     {
+        const bool was_loop = store_kind_ == StoreKind::LOOP;
         store_active_ = false;
         store_kind_ = StoreKind::NONE;
         lay_phase_ = false;
@@ -4001,6 +4031,11 @@ public:
         const bool saved = SaveSlotMetaOrRetry();
         SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, store_slot_,
                        daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
+        if(was_loop && saved)
+        {
+            loop_pad_ = store_slot_; // the loop, as it is, is on this key
+            loop_changed_ = false;
+        }
     }
     // controls-26: open kid_NN.lyt and write the header. False if the
     // card won't take it (the key still plays the mix; it just reopens
@@ -4093,10 +4128,74 @@ public:
            || IsLoopReopening())
             return false;
         reopen_request_slot_ = slot;
+        reopen_switch_ = false;
         return true;
+    }
+    inline bool ReopenWasPadSwitch() const { return reopen_switch_; }
+    // ---- controls-35: per-key, a green pad is the loop that plays ----
+    // (Dec 5, Steve: "ok".) A tap on a green pad swaps its loop in at
+    // the next bar of the loop playing now (at once if none plays); a tap
+    // on the pad whose loop is in the looper stops it (or starts it
+    // again); a tap on the pad waiting to swap in calls the swap off.
+    // A loop that isn't on a key as it is (new, or a layer or an effect
+    // since) is never swapped out: false, and the pad plays its mix over
+    // it, as before. False too while the looper records or is busy.
+    inline int GetLoopPad() const { return loop_pad_; }
+    inline int GetLoopSwitchSlot() const { return switch_slot_; }
+    bool LoopPadTap(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots
+           || slot_meta_[slot].source != KidSlotSource::LOOP
+           || loop_state_ == KidLoopState::ARMED || IsLoopRecording()
+           || LoopLocked() || store_active_ || store_request_slot_ >= 0 || IsLoadingSlots())
+            return false;
+        if(slot == switch_slot_)
+        {
+            switch_slot_ = -1;
+            return true;
+        }
+        if(slot == loop_pad_ && !loop_.Empty())
+        {
+            switch_slot_ = -1;
+            ToggleLoopPlay();
+            return true;
+        }
+        if(!loop_.Empty() && !IsLoopSilent() && (loop_pad_ < 0 || loop_changed_))
+            return false;
+        switch_slot_ = slot;
+        switch_bar_ = LoopBar();
+        switch_pos_ = loop_pos_;
+        return true;
+    }
+    // Which bar (4 beats, or the whole loop if shorter) the playhead is in.
+    int32_t LoopBar() const
+    {
+        const size_t win = loop_end_frame_ > loop_start_frame_ ? loop_end_frame_ - loop_start_frame_ : 0;
+        size_t bar = loop_bf_ * 4;
+        if(bar == 0 || bar > win) bar = win;
+        if(bar == 0) return 0;
+        const size_t pos = (size_t)loop_pos_;
+        return pos < loop_start_frame_ ? -1 : (int32_t)((pos - loop_start_frame_) / bar);
+    }
+    void PollLoopSwitch()
+    {
+        if(switch_slot_ < 0) return;
+        const bool heard = loop_state_ == KidLoopState::PLAYING && !loop_pause_pending_
+                           && !IsLoopSilent();
+        // A new bar, or the loop came round (one bar or shorter).
+        const double pos = loop_pos_;
+        const bool wrapped = pos < switch_pos_;
+        switch_pos_ = pos;
+        if(heard && !wrapped && LoopBar() == switch_bar_) return;
+        if(RequestLoopReopen(switch_slot_))
+        {
+            switch_slot_ = -1;
+            reopen_switch_ = true;
+        }
     }
     void PollLoopReopen()
     {
+        PollLoopSwitch();
         if(reopen_request_slot_ >= 0 && !reopen_active_)
             BeginLoopReopen();
         else if(reopen_active_)
@@ -4233,11 +4332,15 @@ public:
         close_pending_ = false;
         loop_trim_pending_ = false;
         lvl_count_ = (int)h.count;
+        for(int i = 0; i < lvl_count_ && i < 9; i++)
+            LvlVol(i) = h.layer_vol[i] ? (float)(h.layer_vol[i] - 1) * .01f : 1.f;
         uint16_t mask = (uint16_t)(h.mask & ((1u << lvl_count_) - 1u));
         lay_overdub_ = nullptr;
         loop_.mem = lvl_mem_[0];
         loop_.length_frames = h.length_frames;
         lay_mask_ = mask;
+        loop_pad_ = reopen_slot_; // controls-35: its key's loop, as kept
+        loop_changed_ = false;
         int on = 0;
         for(int i = 0; i < lvl_count_; i++) if(mask & (1u << i)) on++;
         lvl_on_ = on;
@@ -4308,7 +4411,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-34";
+    static constexpr const char* kKidFwTag = "controls-35";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -6054,6 +6157,7 @@ public:
                || loop_state_ == KidLoopState::RECORDING || loop_state_ == KidLoopState::ARMED)
                 return false;
             if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
+            loop_changed_ = true; // no longer the loop on its key
         }
         fx_hold_ = true;
         bake_block_ = isr_blocks_;
@@ -6550,6 +6654,8 @@ private:
     volatile size_t merge_upto_ = 0;
     void ResetLoopLevels()
     {
+        loop_pad_ = -1; // a new loop (or none): on no key yet
+        for(int i = 0; i <= kKidLoopLevels; i++) buf_vol_[i] = 1.f;
         loop_beat_found_ = false;
         lvl_count_ = 0;
         lvl_on_ = 0;
@@ -6755,6 +6861,21 @@ private:
     bool      save_meta_pending_ = false;
     StoreKind store_kind_ = StoreKind::NONE;
     StoreRequest store_request_kind_ = StoreRequest::KEEP;
+    // Each loop buffer's own volume (controls-35), by buffer, so it moves
+    // with the buffer when layers are dropped or merged.
+    int16_t*  lvl_pool_ = nullptr;
+    float     buf_vol_[kKidLoopLevels + 1];
+    __attribute__((noinline)) float& BufVol(const int16_t* p) const
+    {
+        return const_cast<float&>(buf_vol_[(p - lvl_pool_) / ((ptrdiff_t)kKidLoopFrames * 2)]);
+    }
+    float& LvlVol(int i) const { return BufVol(lvl_mem_[i]); }
+    int       loop_pad_ = -1;        // controls-35: the key the loop is on, as kept
+    bool      loop_changed_ = false; // a layer or an effect since it was kept
+    int       switch_slot_ = -1;     // a green pad waiting for the next bar
+    int32_t   switch_bar_ = 0;
+    double    switch_pos_ = 0.;
+    bool      reopen_switch_ = false; // the reopen is a green pad's swap
     bool      store_keep_loop_ = false; // controls-34: the keep is the loop's
     int       store_slot_ = 0;
     const KidBuffer* store_src_ = nullptr;
