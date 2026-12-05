@@ -4,9 +4,12 @@
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT), cloned to `~/workspace/chompi`.
 **Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
-**Date:** 2026-11-27 (design), updated 2026-12-05 (controls-28)
+**Date:** 2026-11-27 (design), updated 2026-12-05 (controls-29)
 
-## Current state (Dec 5, controls-28)
+## Current state (Dec 5, controls-29)
+
+- **Loop fade** (controls-29, Steve Dec 5: "i also like the fading loops in TAPE"): hold yellow and turn the big purple knob. Right = more fade, left = less, ~1% per detent, from 1.0 (no fade, TAPE's default) to 0.4 (old layers gone within a few passes); it starts at 0.9, the fixed amount before controls-29. Each layer plays at the fade for every layer on above it, and an overdub pass scales the layer's own earlier passes by it, like TAPE's overdub gain. Turning it re-levels the layers live. The layer keys light at once while turning and each on layer dims with the gain it plays at. The setting lasts the session (a new loop keeps it) and is saved with a loop kept on a key (`layer_fade` in the .lay header; older files reopen at 0.9). The turn is the gesture: letting go of yellow does nothing else.
+- **Serial code out** (controls-29): an empty `dsy_uart_global_init` in chompi_main.cpp keeps libDaisy's unused UART driver out of the link (the kid firmware has no MIDI). Code space 228,344 -> 217,660 B (96.1% -> 91.6% of 232 KB).
 
 - **Controls:** the controls were redesigned from scratch on Dec 4. The Claude Doc "CHOMPI kid controls, from scratch" is the current reference for every gesture and light; the gesture descriptions in sections 3, 5 and 9 (hold CHOMPI then hold a key to store, 3 s knob holds, yellow 2 s/3 s holds, both buttons held to clear, smart sustain) are out of date.
 - **Slots and memory:** 25 slots, one per key, 7 s each, plus a 7 s waiting (temp) buffer. The loop is 12 s and keeps up to 8 layers on top of the first loop (9 levels), each muted or unmuted with hold yellow + tap its white key (controls-23). 12 voices (was 7).

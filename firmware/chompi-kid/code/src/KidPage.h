@@ -797,9 +797,17 @@ namespace chompi
             }
             if(encoderID == 4 && loop_held_)
             {
-                // Hold yellow + the big knob used to peel layers; the
-                // layer keys do that now (controls-23, Steve: "this can
-                // replace the purple dial"), so the turn does nothing.
+                // Hold yellow + turn the big knob: the loop fade
+                // (controls-29, Steve Dec 5, TAPE's fading loops). Right
+                // = more fade (older layers quieter, overdub passes fade
+                // away), left = less, down to none. ~1% per detent. The
+                // layer keys light at once and dim with their gain, and
+                // the turn is the gesture (no tap, pick or layer on
+                // release). (It peeled layers until controls-23.)
+                engine_->SetLayerFade(engine_->GetLayerFade()
+                                      - (float)turns * .01f);
+                loop_peeled_ = true;
+                loop_pick_press_ = false;
                 return true;
             }
             if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
@@ -2670,7 +2678,11 @@ namespace chompi
             {
                 const int sw = white_swid_[i];
                 if(sw == 0) continue;
-                const float k = engine_->GetLoopLayerOn(i) ? 1.f : kLayerOffDim;
+                // controls-29: an on layer dims with the gain it plays
+                // at (the loop fade), staying brighter than an off one.
+                const float k = engine_->GetLoopLayerOn(i)
+                                    ? .3f + .7f * engine_->GetLoopLayerGain(i)
+                                    : kLayerOffDim;
                 SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
             }
         }

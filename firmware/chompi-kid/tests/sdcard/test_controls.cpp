@@ -478,7 +478,9 @@ static void Layers(){
   { int dim=0; const int g = GreenKeys(&dim);
     Check(g == 3 && dim == 1, "a muted layer's key goes dim green, so it can be found again"); }
   Turn(4, -10); Wait(40);
-  Check(eng->GetLoopLayersOn() == 3, "the big knob no longer peels layers");
+  Check(eng->GetLoopLayersOn() == 3, "the big knob no longer peels layers (it's the loop fade now)");
+  Turn(4, 10); Wait(40);
+  Check(fabsf(eng->GetLayerFade() - .9f) < 1e-4f, "and turning it back puts the fade at 0.9 again");
   Release(LOOP); Wait(60);
   Check(eng->GetLoopState() == KidLoopState::PLAYING, "letting go after a layer tap doesn't start a layer");
   // What's heard is the layers that are on: mute all but the newest.
@@ -1537,6 +1539,75 @@ static void PerKeyStraight(){
 // can always empty CHOMPI.
 // controls-26 (Dec 5, Steve: "Build it"): a kept loop keeps its layers, and
 // CHOMPI, then its key, puts it back in the looper.
+static void LoopFade(){
+  printf("--- loop fade: hold yellow + turn the big knob (controls-29) ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
+  Check(eng->GetLoopLayerCount() == 4 && eng->GetLayerFade() > .899f && eng->GetLayerFade() < .901f, "4 levels, the fade at 0.9 as always");
+  { float g[9]; eng->LayerTargets(g);
+    Check(fabsf(g[3] - 1.f) < 1e-4f && fabsf(g[0] - .729f) < 1e-3f, "the newest plays at 1, the first loop at 0.9 cubed"); }
+  // Hold yellow and turn right: more fade.
+  Press(LOOP); Wait(100);
+  Turn(4, 30); Wait(40);
+  Check(fabsf(eng->GetLayerFade() - .6f) < 1e-3f, "30 detents right: the fade goes to 0.6");
+  { float g[9]; eng->LayerTargets(g);
+    Check(fabsf(g[0] - .216f) < 1e-3f && fabsf(g[2] - .6f) < 1e-3f, "the older layers play quieter at once");
+    Wait(30);
+    bool isr = eng->isr_count_ == 4;
+    for(int i = 0; i < 4 && isr; i++) isr = fabsf(eng->isr_target_[i] - g[i]) < 1e-4f;
+    Check(isr, "and the audio follows (the layer plan has the new gains)"); }
+  { const float* a = led_smt[KidPage::led_map[page->white_swid_[0]]];
+    const float* b = led_smt[KidPage::led_map[page->white_swid_[3]]];
+    Check(a[1] > 0.f && a[1] < b[1] - .2f && a[0] == 0.f, "the layer keys light at once, the first loop's dimmer than the newest");
+    const float* c = led_smt[KidPage::led_map[page->white_swid_[4]]];
+    Check(c[0] + c[1] + c[2] == 0.f, "and no key past the layers"); }
+  Release(LOOP); Wait(60);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 4, "letting go after the turn starts no layer");
+  // Limits: none (1.0) to strong (0.4).
+  Press(LOOP); Wait(100); Turn(4, -100); Release(LOOP); Wait(60);
+  Check(fabsf(eng->GetLayerFade() - 1.f) < 1e-4f, "all the way left: no fade (TAPE's default)");
+  { float g[9]; eng->LayerTargets(g); Check(fabsf(g[0] - 1.f) < 1e-4f, "every layer at full gain"); }
+  Press(LOOP); Wait(100); Turn(4, 200); Release(LOOP); Wait(60);
+  Check(fabsf(eng->GetLayerFade() - .4f) < 1e-4f, "all the way right: 0.4, old layers gone in a few passes");
+  // An overdub pass fades the layer's own earlier pass by the fade too.
+  { Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12));
+    const size_t len = eng->loop_.Length();
+    Wait((int)(len * 1000 / 48000) + 200); // one more pass with nothing played
+    Tap(LOOP); Wait(100);
+    const int16_t* m = eng->GetLoopLevelMem(eng->GetLoopLayerCount() - 1);
+    int pk = 0; for(size_t j = 0; j < len * 2; j++) pk = std::max(pk, abs((int)m[j]));
+    Check(eng->GetLoopLayerCount() == 5 && pk > 0, "a new layer recorded over two passes"); }
+  // Kept with the loop, and back when it's reopened.
+  Press(LOOP); Wait(100); Turn(4, -20); Release(LOOP); Wait(60);
+  Check(fabsf(eng->GetLayerFade() - .6f) < 1e-3f, "fade set to 0.6");
+  Tap(CHOMPI); Tap(LOOP); Wait(200); KeepOn(5); Wait(3000);
+  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && FileExists("kid_06.lay"), "the loop kept on a key");
+  Press(LOOP); Wait(100); Turn(4, -30); Release(LOOP); Wait(60);
+  Check(fabsf(eng->GetLayerFade() - .9f) < 1e-3f, "fade turned back to 0.9");
+  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(600);
+  Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 5 && fabsf(eng->GetLayerFade() - .6f) < 1e-3f,
+        "reopening the key brings the loop back with its own fade, 0.6");
+  // A layers file kept before controls-29 (no fade in it) reopens at 0.9.
+  { static FIL f; UINT bw = 0; static KidLayerFileHeader h __attribute__((aligned(32)));
+    const FRESULT fo = f_open(&f, "kid_06.lay", FA_READ | FA_WRITE); if(fo != FR_OK) printf("  f_open %d\n", (int)fo);
+    bool ok = fo == FR_OK;
+    FRESULT r1 = f_read(&f, &h, sizeof(h), &bw); ok = ok && r1 == FR_OK && bw == sizeof(h);
+    h.layer_fade = 0.f;
+    FRESULT r2 = f_lseek(&f, 0), r3 = f_write(&f, &h, sizeof(h), &bw);
+    if(!ok || r2 || r3) printf("  read %d (%u) seek %d write %d\n", (int)r1, (unsigned)bw, (int)r2, (int)r3);
+    ok = ok && r2 == FR_OK && r3 == FR_OK;
+    f_close(&f);
+    Check(ok, "(the file's fade cleared, as an older file)"); }
+  Press(LOOP); Wait(100); Turn(4, 30); Release(LOOP); Wait(60);
+  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(600);
+  Check(!eng->IsLoopReopening() && fabsf(eng->GetLayerFade() - .9f) < 1e-3f, "an older loop key reopens at 0.9, as it was heard");
+  // A new loop keeps the session's fade.
+  Press(LOOP); Wait(100); Turn(4, 10); Release(LOOP); Wait(60);
+  MuteAll(); Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Check(eng->GetLoopLayerCount() == 1 && fabsf(eng->GetLayerFade() - .8f) < 1e-3f, "a new loop keeps the fade you set (0.8)");
+}
 static FSIZE_t FileSize(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK ? fi.fsize : 0; }
 static void LoopKeys(){
   printf("--- loop keys keep their layers and reopen ---\n");
@@ -1775,7 +1846,7 @@ static void PerKeyEdit(){
   }
 }
 int main(){
-  if(getenv("ONLY")){ LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1787,6 +1858,7 @@ int main(){
   Undo();
   PerKeyStraight();
   LastSpare();
+  LoopFade();
   LoopKeys();
   PerKeyEdit();
   WaitingSound();

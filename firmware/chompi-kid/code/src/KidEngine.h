@@ -303,7 +303,9 @@ struct KidLayerFileHeader
     float    loop_vol;
     uint8_t  fx_pre;
     uint8_t  reserved8[3];
-    uint32_t reserved[4];
+    float    layer_fade;    // controls-29: older-layer gain per newer layer
+                            // and per overdub pass (0 in older files = 0.9)
+    uint32_t reserved[3];
 };
 static_assert(sizeof(KidLayerFileHeader) == 64, "layer file header is 64 bytes");
 
@@ -2574,8 +2576,8 @@ public:
         loop_state_ = KidLoopState::OVERDUBBING;
         loop_peaks_dirty_ = true; // the overdub changes the waveform
     }
-    // The two oldest layers (both on) become one: b = 0.9 a + b, which is
-    // exactly what was heard (a plays at 0.9 of b's gain). The ISR skips
+    // The two oldest layers (both on) become one: b = fade a + b, which is
+    // exactly what was heard (a plays at the loop fade of b's gain). The ISR skips
     // a wherever the merge has already folded it into b.
     void MergeOldestLayers(int16_t* a, int16_t* b)
     {
@@ -2583,13 +2585,14 @@ public:
         merge_upto_ = 0;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         merge_skip_mem_ = a;
+        const float fade = layer_fade_;
         static constexpr size_t kChunk = 256;
         for(size_t f0 = 0; f0 < len; f0 += kChunk)
         {
             const size_t f1 = std::min(len, f0 + kChunk);
             for(size_t j = f0 * 2; j < f1 * 2; j++)
             {
-                const int32_t v = (int32_t)((float)a[j] * kLayerDecay) + (int32_t)b[j];
+                const int32_t v = (int32_t)((float)a[j] * fade) + (int32_t)b[j];
                 b[j] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
             }
             std::atomic_signal_fence(std::memory_order_seq_cst);
@@ -2601,10 +2604,11 @@ public:
     // layer on above it (as overdubbing always did), off = 0.
     void LayerTargets(float* g) const
     {
+        const float fade = layer_fade_;
         float gain = 1.f;
         for(int i = lvl_count_ - 1; i >= 0; i--)
         {
-            if(lay_mask_ & (1u << i)) { g[i] = gain; gain *= kLayerDecay; }
+            if(lay_mask_ & (1u << i)) { g[i] = gain; gain *= fade; }
             else g[i] = 0.f;
         }
     }
@@ -2746,6 +2750,28 @@ public:
     inline int  GetLoopLayersOn() const   { return lvl_on_; }    // layers heard, 0 = silent
     inline bool IsLoopSilent() const      { return lvl_count_ > 0 && lvl_on_ == 0; }
     inline bool GetLoopLayerOn(int i) const { return i >= 0 && i < lvl_count_ && (lay_mask_ & (1u << i)); }
+    // controls-29: the loop fade (see layer_fade_). Turning it re-levels
+    // the layers live (10 ms fades) and the next overdub pass uses it.
+    inline float GetLayerFade() const { return layer_fade_; }
+    void SetLayerFade(float f)
+    {
+        f = daisysp::fclamp(f, kLayerFadeMin, 1.f);
+        if(f == layer_fade_) return;
+        layer_fade_ = f;
+        if(lvl_count_ > 0)
+        {
+            PostLayerPlan();
+            loop_peaks_dirty_ = true;
+        }
+    }
+    // The gain layer i plays at now (0 = off), for the layer keys.
+    float GetLoopLayerGain(int i) const
+    {
+        if(i < 0 || i >= lvl_count_) return 0.f;
+        float g[kKidLoopLevels];
+        LayerTargets(g);
+        return g[i];
+    }
     // Hold yellow + tap a layer's key (controls-23): turn that one layer
     // off or back on, any layer, oldest first from the left. A layer
     // being recorded is finished first. Returns true if it changed.
@@ -3308,6 +3334,7 @@ public:
             h.tempo_bpm = loop_tempo_bpm_;
             h.loop_vol = loop_vol_target_;
             h.fx_pre = loop_fx_pre_ ? 1 : 0;
+            h.layer_fade = layer_fade_;
         }
 
         // Write the WAV in the background (tmp file, then rename, so a power
@@ -3857,6 +3884,9 @@ public:
         loop_end_beat_ = loop_bf_ > 0 ? (int)(h.length_frames / loop_bf_) : 1;
         if(loop_end_beat_ < 1) loop_end_beat_ = 1;
         loop_fx_pre_ = h.fx_pre != 0;
+        // controls-29: the loop's own fade (files kept before it: 0.9).
+        layer_fade_ = (h.layer_fade >= kLayerFadeMin && h.layer_fade <= 1.f)
+                          ? h.layer_fade : kLayerFadeDefault;
         if(h.loop_vol > 0.f) loop_vol_target_ = daisysp::fclamp(h.loop_vol, 0.f, 1.f);
         loop_speed_eff_ = 1.f;
         loop_speed_target_ = 1.f;
@@ -3942,7 +3972,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-28";
+    static constexpr const char* kKidFwTag = "controls-29";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -4714,9 +4744,10 @@ public:
                         // itself). The existing layers are not re-recorded.
                         // Controls-23: the new layer's own buffer (it plays
                         // at full gain, the ones below it at 0.9 each).
-                        const int32_t ol = (int32_t)(lay[p * 2] * kLayerDecay)
+                        const float fade = layer_fade_;
+                        const int32_t ol = (int32_t)(lay[p * 2] * fade)
                                          + (int32_t)(f2s16(daisysp::fclamp(rec_l[i], -1.f, 1.f)) * .8f);
-                        const int32_t orr = (int32_t)(lay[p * 2 + 1] * kLayerDecay)
+                        const int32_t orr = (int32_t)(lay[p * 2 + 1] * fade)
                                           + (int32_t)(f2s16(daisysp::fclamp(rec_r[i], -1.f, 1.f)) * .8f);
                         lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
                         lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
@@ -5996,7 +6027,17 @@ private:
     uint16_t lay_mask_ = 0;     // which kept layers are on
     int16_t* lay_overdub_ = nullptr; // the layer being (or last) recorded
     int16_t* loop_mix_mem_ = nullptr; // mixdown for a keep
-    static constexpr float kLayerDecay = .9f;
+    // Loop fade (controls-29, Steve Dec 5: "i also like the fading loops in
+    // TAPE"): each layer plays at layer_fade_ for every layer on above it,
+    // and an overdub pass scales the layer's own earlier passes by it, as
+    // TAPE's overdub gain does. .9 is what it always was (fixed before
+    // controls-29); 1 = no fade (TAPE's default); kLayerFadeMin = old
+    // layers gone within a few passes. Hold yellow + turn the big knob.
+    // Kept for the session (a new loop keeps it) and saved with a loop on
+    // a key (KidLayerFileHeader::layer_fade). Main loop writes, ISR reads.
+    static constexpr float kLayerFadeDefault = .9f;
+    static constexpr float kLayerFadeMin = .4f;
+    volatile float layer_fade_ = kLayerFadeDefault;
     // What the ISR plays, swapped in from plan_ at the top of a block.
     struct LayerPlan
     {

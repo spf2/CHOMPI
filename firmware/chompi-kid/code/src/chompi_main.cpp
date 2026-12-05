@@ -130,6 +130,13 @@ void MainLoop(void* data)
     System::DelayUs(10);
 }
 
+// controls-29 (Steve Dec 5): the kid firmware has no MIDI and uses no
+// serial port, but libDaisy's System::Init calls dsy_uart_global_init,
+// which drags in its UART driver and the HAL UART code (~9.9 KB of the
+// 232 KB code space). This empty stand-in keeps that code out of the
+// link. Bring the real one back (delete this) if a UART is ever used.
+extern "C" void dsy_uart_global_init() {}
+
 int main(void)
 {
     hw.Init();
