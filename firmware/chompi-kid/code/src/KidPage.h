@@ -23,12 +23,10 @@
  *                              until it's written
  *        hold a lit key 2 s -> clear it (nothing waiting); blinks white
  *        tap yellow         -> the knobs edit the loop
- *      Two taps end the pick. Three taps arm hands-free: CHOMPI blinks
+ *        tap a dark key     -> empty CHOMPI (one sound: the theremin)
+ *      Two taps arm hands-free (controls-32; it was three): CHOMPI blinks
  *      red, recording starts at the first loud sound and stops on a tap
  *      or at 7 s; 10 s of quiet disarms it.
- *    - CHOMPI tap, then hold 2 s with a sound waiting: throw it away
- *      (CHOMPI blinks white, then goes dark). Nothing waiting: the hold
- *      records as usual.
  *    - Yellow tap: arm a loop (it starts at the first key), close it on
  *      the beat (auto loop: the beat is found from the keys played), or
  *      start / stop a layer. Hold yellow: the white keys from the left
@@ -252,19 +250,10 @@ namespace chompi
                     chompi_held_ = true;
                     chompi_hold_recorded_ = false;
                     chompi_press_time_ = now;
-                    // Tap CHOMPI, then hold it (controls-9, Dec 4,
-                    // Steve): with a blue sound waiting, the hold throws
-                    // it away after ~2 s (CHOMPI blinks white). With
-                    // nothing waiting it records, like any hold. Let go
-                    // quickly, it's just the next tap (two taps, three).
                     // controls-24: every CHOMPI hold records. Emptying
                     // CHOMPI is CHOMPI, then a tap on a dark key (Dec 4,
                     // Steve: "clearing buffer to get back to theramin
-                    // collides with record").
-                    chompi_clear_press_ = false;
-                    chompi_clear_done_ = false;
-                    if(chompi_clear_press_)
-                        return true; // no pre-roll: this can't record
+                    // collides with record"; tap-then-hold used to clear).
                     // Start capturing now: if this becomes a hold, the
                     // recording begins at the press, not 1 s later.
                     if(!engine_->IsRecording() && !engine_->IsLoopRecording()
@@ -274,18 +263,6 @@ namespace chompi
                 else if(released)
                 {
                     chompi_held_ = false;
-                    if(chompi_clear_press_)
-                    {
-                        chompi_clear_press_ = false;
-                        // Thrown away (TickHolds), or let go once the
-                        // white blink began but before the 2 s: done,
-                        // nothing more. A quick release is a tap.
-                        if(chompi_clear_done_ || now - chompi_press_time_ >= kHoldShowMs)
-                        {
-                            chompi_clear_done_ = false;
-                            return true;
-                        }
-                    }
                     if(engine_->IsRecording())
                     {
                         // Release stops a temp recording: the end of a
@@ -296,8 +273,9 @@ namespace chompi
                     else if(now - chompi_press_time_ < kChompiHoldMs)
                     {
                         // A tap (Dec 4, option B): one tap = pick a key
-                        // next (for 3 s), a second ends the pick, three
-                        // = arm hands-free. Taps count when each comes
+                        // next (for 3 s); two = arm hands-free (controls-32,
+                        // Dec 5, Steve: "Double tap hands-free"; it was three,
+                        // two only ended the pick). Taps count when each comes
                         // within kDoubleTapMs of the last. One tap arms
                         // the key pick at once (a quick tap, then a key,
                         // works), and its lights are already on.
@@ -316,8 +294,6 @@ namespace chompi
                             // knob turn brings it back.
                             HideTimingDisplay();
                         }
-                        else if(chompi_taps_ == 2)
-                            select_armed_until_ = 0;
                         else
                         {
                             chompi_taps_ = 0;
@@ -1439,25 +1415,11 @@ namespace chompi
                 }
             }
 
-            // ---- tap, then hold CHOMPI 2 s -> throw the waiting sound away ----
-            // From 300 ms (the white blink) it's no longer a tap: the key
-            // pick the first tap started ends, and the taps stop counting.
-            if(chompi_held_ && chompi_clear_press_ && now - chompi_press_time_ >= kHoldShowMs)
-            {
-                select_armed_until_ = 0;
-                chompi_taps_ = 0;
-            }
-            if(chompi_held_ && chompi_clear_press_ && !chompi_clear_done_
-               && now - chompi_press_time_ >= kClearHoldMs)
-            {
-                chompi_clear_done_ = true;
-                DiscardWaiting();
-            }
             // ---- CHOMPI hold (~1 s) -> start a temp recording ----
             // One recording per hold: when the 7 s buffer fills with
             // CHOMPI still held, the recording stops and is kept; it
             // used to start a new one at once, erasing it (Dec 3, Steve).
-            if(chompi_held_ && !chompi_clear_press_ && !chompi_hold_recorded_
+            if(chompi_held_ && !chompi_hold_recorded_
                && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
             {
@@ -1637,45 +1599,6 @@ namespace chompi
         {
             return engine_->TempWaiting()
                 || (loop_picked_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent());
-        }
-        // Tap, then hold CHOMPI 2 s: throw the waiting sound away. With
-        // one sound across the keys, the keys go back to the theremin
-        // (controls-19, Steve Dec 4: "clearing chompi buffer doesn't go
-        // back to theremin, it seems to keep last played sample"; it used
-        // to go back to the sound picked before). Picking the synth is
-        // picking an empty key, as CHOMPI then an empty key does. With
-        // all 25 keys full there's no synth, so it goes back to the
-        // picked sound. Per-key: back to the picked pad, as before.
-        void DiscardWaiting()
-        {
-            if(!engine_->TempWaiting())
-                return;
-            engine_->DiscardTemp();
-            if(!engine_->GetPerKeyMode())
-            {
-                int empty = -1;
-                for(int s = 0; s < 25 && empty < 0; s++)
-                    if(!engine_->SlotHasRecording(s))
-                        empty = s;
-                if(empty >= 0)
-                {
-                    loop_picked_ = false;
-                    engine_->SelectSlot(empty);
-                    SetKeysSpeedKnob(.5f); // the synth: normal pitch to start
-                    ResetCommonPageState();
-                    HideTimingDisplay();
-                    return;
-                }
-            }
-            const int sel = engine_->GetSelectedSlot();
-            const bool had = engine_->SlotHasRecording(sel)
-                && (!engine_->GetPerKeyMode() || engine_->HasPick());
-            if(had)
-                ApplySoundSettings(engine_->GetSlotSettings(sel));
-            else
-                SetKeysSpeedKnob(.5f);
-            ResetCommonPageState();
-            HideTimingDisplay();
         }
         void KeyTap(int slot, int key)
         {
@@ -3047,13 +2970,13 @@ namespace chompi
             // While armed the wave isn't drawn: the keys show only which
             // hold a sound.
             // The pick lights wait out the CHOMPI tap window, so two or
-            // three taps never flash them.
+            // two taps never flash them.
             // The pick lights show the moment CHOMPI goes down (Dec 4,
             // Steve: "keys with samples should light up instantly when you
             // hit the chompi key"), and stay after a tap. A hold that
-            // turns into a recording takes them away at 1 s; two taps end
-            // the pick and put them out.
-            const bool chompi_press_lights = chompi_held_ && !chompi_clear_press_
+            // turns into a recording takes them away at 1 s; two taps arm
+            // hands-free and put them out.
+            const bool chompi_press_lights = chompi_held_
                 && !engine_->IsRecording() && !engine_->IsHandsFreeArmed()
                 && now_ - chompi_press_time_ < kChompiHoldMs;
             const bool armed = ((now_ < select_armed_until_) && now_ >= select_shown_at_)
@@ -3295,15 +3218,6 @@ namespace chompi
                 if(f > 1.f)
                     f = 1.f;
                 SetPthLedFloat(kPthChompi, f, 0.f, 0.f);
-            }
-            else if(chompi_held_ && chompi_clear_press_ && !chompi_clear_done_
-                    && now_ - chompi_press_time_ >= kHoldShowMs)
-            {
-                // Tap, then hold CHOMPI with a sound waiting (controls-9):
-                // white blinks until the sound is thrown away at 2 s,
-                // then CHOMPI goes dark (nothing waits any more).
-                if(((now_ - chompi_press_time_ - kHoldShowMs) / 250) % 2 == 0)
-                    SetPthLedFloat(kPthChompi, 1.f, 1.f, 1.f);
             }
             else if(store_failed)
                 SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
@@ -3651,8 +3565,8 @@ namespace chompi
         // ---- hold timings (all ms) ----
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
         static const uint32_t kChompiRedMs = 400;     // a CHOMPI hold fades to red over the last 0.4 s before it records (controls-32)
-        static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: two end the pick, three arm hands-free
-        static const uint32_t kClearHoldMs = 2000;    // 2 s holds that clear: CHOMPI then a key with a sound; tap then hold CHOMPI
+        static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: two arm hands-free (controls-32)
+        static const uint32_t kClearHoldMs = 2000;    // 2 s holds: CHOMPI then a key with a sound (clear, or keep over it)
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a dark key (sound waiting) -> keep it there; a lit key takes kClearHoldMs
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
@@ -3818,12 +3732,9 @@ namespace chompi
 
         uint32_t now_ = 0;
 
-        // CHOMPI: hold to record, taps to pick a key or arm hands-free,
-        // tap then hold to throw a waiting sound away.
+        // CHOMPI: hold to record, taps to pick a key or arm hands-free.
         bool chompi_held_ = false;
         bool chompi_hold_recorded_ = false; // this hold already recorded
-        bool chompi_clear_press_ = false;   // tap, then this hold: clear the waiting sound
-        bool chompi_clear_done_ = false;    // ...and it's been cleared
         bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;
         uint32_t select_armed_until_ = 0;

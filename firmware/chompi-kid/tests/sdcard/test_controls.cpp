@@ -162,9 +162,11 @@ static void Discard(){
   Tap(CHOMPI); Wait(100); in_amp=.3f; Hold(CHOMPI, 1500); in_amp=0; Wait(300);
   Check(eng->TempWaiting() && eng->GetTempOrigin() < 0 && eng->SlotHasRecording(3), "with a copy on CHOMPI, tap then hold records a new take");
   ClearWaiting(); Wait(300);
-  // Two taps end the pick.
+  // Two taps arm hands-free (controls-32, Steve: "Double tap hands-free").
   Tap(CHOMPI); Tap(CHOMPI); Wait(300);
-  Check(page->select_armed_until_ <= daisy::System::GetNow(), "two taps end the key pick");
+  Check(page->select_armed_until_ <= daisy::System::GetNow() && eng->IsHandsFreeArmed(), "two taps arm hands-free and end the key pick");
+  Tap(CHOMPI); Wait(300);
+  Check(!eng->IsHandsFreeArmed(), "a tap disarms it");
   // One tap picks a key for 3 s, and the keys with sounds light the
   // moment CHOMPI goes down (Dec 4, Steve: "should light up instantly").
   Wait(500);
@@ -189,9 +191,9 @@ static void HandsFree(){
   printf("--- hands-free recording ---\n");
   PowerOn(false);
   Record(1300);
-  Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI);
-  Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "triple tap CHOMPI arms hands-free, not recording yet");
-  Check(page->select_armed_until_ <= daisy::System::GetNow(), "the triple tap doesn't leave the keys armed");
+  Tap(CHOMPI); Tap(CHOMPI);
+  Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "double tap CHOMPI arms hands-free, not recording yet");
+  Check(page->select_armed_until_ <= daisy::System::GetNow(), "the double tap doesn't leave the keys armed");
   Check(eng->TempWaiting(), "and doesn't throw the waiting sound away");
   Wait(3000);
   Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "quiet: it stays armed");
@@ -206,22 +208,26 @@ static void HandsFree(){
   Check(!eng->IsRecording() && eng->TempWaiting(), "it stops by itself at 7 s");
   Check(eng->temp_.Length() >= kKidSlotFrames - 2000, "and the 7 s counts from the sound");
   // Stopped by a tap.
-  Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); Wait(1000);
+  Tap(CHOMPI); Tap(CHOMPI); Wait(1000);
   in_amp=.3f; Wait(1500); Tap(CHOMPI); in_amp=0; Wait(300);
   printf("  tapped take %.2f s\n", eng->temp_.Length()/48000.f);
   Check(!eng->IsRecording() && eng->temp_.Length() < 48000*2, "a CHOMPI tap stops a hands-free recording");
   // Disarm after 10 s of quiet.
-  Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); Wait(9500);
+  Tap(CHOMPI); Tap(CHOMPI); Wait(9500);
   Check(eng->IsHandsFreeArmed(), "still armed after 9.5 s of quiet");
   Wait(1000);
   Check(!eng->IsHandsFreeArmed() && !eng->IsRecording(), "10 s of quiet disarms it");
   // A tap while armed just disarms.
-  Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); Wait(500);
+  Tap(CHOMPI); Tap(CHOMPI); Wait(500);
   Tap(CHOMPI);
   Check(!eng->IsHandsFreeArmed() && !eng->IsRecording(), "a tap while armed disarms");
   Check(page->select_armed_until_ <= daisy::System::GetNow(), "and does nothing else");
-  // The triple tap's own click doesn't start it.
-  Tap(CHOMPI); Tap(CHOMPI); in_amp=.3f; Tap(CHOMPI); Wait(100); in_amp=0;
+  // A third quick tap just disarms (triple tap is nothing special now).
+  Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); Wait(500);
+  Check(!eng->IsHandsFreeArmed() && !eng->IsRecording(), "three quick taps: armed, then disarmed");
+  Wait(500);
+  // The double tap's own click doesn't start it.
+  Tap(CHOMPI); in_amp=.3f; Tap(CHOMPI); Wait(100); in_amp=0;
   Check(eng->IsHandsFreeArmed() && !eng->IsRecording(), "a sound in the first 0.3 s (the tap's click) is ignored");
   Tap(CHOMPI);
 }
@@ -1120,7 +1126,8 @@ static void PressLights(){
   ClearWaiting(); Wait(6000);
   Tap(CHOMPI); Tap(CHOMPI); Wait(200);
   printf("  after two taps: key %.2f %.2f %.2f\n", k4[0], k4[1], k4[2]);
-  Check(page->select_armed_until_ <= daisy::System::GetNow() && k4[2] < .2f, "two taps end the pick and the lights go out");
+  Check(page->select_armed_until_ <= daisy::System::GetNow() && k4[2] < .2f && eng->IsHandsFreeArmed(), "two taps arm hands-free: the pick ends and the lights go out");
+  Tap(CHOMPI); Wait(200);
 }
 
 static void TrimLights(){
