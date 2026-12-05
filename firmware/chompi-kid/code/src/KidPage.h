@@ -3280,15 +3280,18 @@ namespace chompi
                 if(((now_ / 250) % 2) == 0)
                     SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
             }
-            else if(chompi_held_ && engine_->IsPrerolling())
+            else if(chompi_held_ && engine_->IsPrerolling()
+                    && now_ - chompi_press_time_ >= kChompiHoldMs - kChompiRedMs)
             {
                 // Held, already capturing (the pre-roll, so a recording
-                // keeps its start): red fades in from the press, full at
-                // 0.4 s, so a quick tap shows only a faint red (controls-32,
-                // Dec 5, Steve: tapping CHOMPI to save "turns indicator red
-                // for a second", then "the transition to red should take
-                // 0.4s"; it was a dim red at once, full at 1 s).
-                float f = (float)(now_ - chompi_press_time_) / (float)kChompiRedMs;
+                // keeps its start): no red before 0.6 s, then a 0.4 s fade
+                // to full red at 1 s, when the hold counts as a recording
+                // (controls-32, Dec 5, Steve: tapping CHOMPI to save "turns
+                // indicator red for a second", then "the transition to red
+                // should take 0.4s", "fade starts at 0.6s"; it was a dim
+                // red at once, full at 1 s). Before that: the pick lights.
+                float f = (float)(now_ - chompi_press_time_ - (kChompiHoldMs - kChompiRedMs))
+                          / (float)kChompiRedMs;
                 if(f > 1.f)
                     f = 1.f;
                 SetPthLedFloat(kPthChompi, f, 0.f, 0.f);
@@ -3647,7 +3650,7 @@ namespace chompi
 
         // ---- hold timings (all ms) ----
         static const uint32_t kChompiHoldMs = 1000;   // hold CHOMPI -> record
-        static const uint32_t kChompiRedMs = 400;     // a CHOMPI hold fades to full red over this (controls-32)
+        static const uint32_t kChompiRedMs = 400;     // a CHOMPI hold fades to red over the last 0.4 s before it records (controls-32)
         static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: two end the pick, three arm hands-free
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds that clear: CHOMPI then a key with a sound; tap then hold CHOMPI
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a dark key (sound waiting) -> keep it there; a lit key takes kClearHoldMs

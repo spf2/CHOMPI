@@ -2063,18 +2063,19 @@ static void Controls32(){
   { const float* ch = led_pth[KidPage::kPthChompi]; int off=0; Wait(3500);
     for(int i=0;i<1200;i++){ Wait(1); if(!Blue(ch)) off++; }
     Check(off == 0, "a kept sound back on CHOMPI: solid blue, no blink"); }
-  // A CHOMPI press fades to red over 0.4 s (Steve: "the transition to red
-  // should take 0.4s"): a quick tap shows only a faint red.
+  // A CHOMPI hold: no red before 0.6 s, then a 0.4 s fade to full red at
+  // 1 s, as it records (Steve: "fade starts at 0.6s").
   { const float* ch = led_pth[KidPage::kPthChompi]; float top=0.f;
-    in_amp=.3f; Press(CHOMPI); for(int i=0;i<120;i++){ Wait(1); top=fmaxf(top, ch[0]); } Release(CHOMPI); in_amp=0;
+    in_amp=.3f; Press(CHOMPI); for(int i=0;i<150;i++){ Wait(1); top=fmaxf(top, ch[0]); } Release(CHOMPI); in_amp=0;
     for(int i=0;i<1000;i++){ Wait(1); top=fmaxf(top, ch[0]); }
-    printf("  tap: brightest red %.2f\n", top);
-    Check(top < .4f && !eng->IsRecording(), "a CHOMPI tap: only a faint red, nothing recorded");
-    Wait(3500);
-    in_amp=.3f; Press(CHOMPI); Wait(200); const float mid = ch[0]; Wait(250); const bool full = ch[0] > .99f && ch[2] == 0.f;
-    Wait(1050); Release(CHOMPI); in_amp=0; Wait(300);
-    printf("  hold: red %.2f at 0.2 s\n", mid);
-    Check(mid > .3f && mid < .7f && full, "a CHOMPI hold: half red at 0.2 s, full red by 0.45 s");
+    Check(top == 0.f && !eng->IsRecording(), "a CHOMPI tap: no red, nothing recorded");
+    Wait(3500); top=0.f;
+    in_amp=.3f; Press(CHOMPI); for(int i=0;i<590;i++){ Wait(1); top=fmaxf(top, ch[0]); }
+    Wait(210); const float mid = ch[0]; Wait(230); const bool full = ch[0] > .99f && ch[2] == 0.f && eng->IsRecording();
+    Wait(470); Release(CHOMPI); in_amp=0; Wait(300);
+    printf("  hold: red %.2f at 0.8 s\n", mid);
+    Check(top == 0.f, "a CHOMPI hold: no red before 0.6 s");
+    Check(mid > .3f && mid < .7f && full, "then half red at 0.8 s, full red and recording at 1 s");
     printf("  held 1.5 s: take %.3f s\n", eng->GetTempSeconds());
     Check(eng->GetTempSeconds() > 1.3f, "and the take still starts at the press");
     ClearWaiting(); Wait(300); }
