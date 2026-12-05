@@ -73,7 +73,8 @@ static void Scenario(bool perkey){
   f_mount(&fs, "", 1);
   { static FIL f; f_open(&f, "kid_meta.dat", FA_CREATE_ALWAYS|FA_WRITE); f_close(&f); } // Steve's 0-byte file
   PowerOn(perkey);
-  // Per-key (controls-22): a new take goes straight onto the first empty pad.
+  // Per-key (controls-22): a new take goes straight onto the first empty
+  // pad (and, controls-24, stays on CHOMPI as that pad's copy).
   const int slot = perkey ? 0 : 5;
   // Record (hold CHOMPI), then keep it on key 6: tap CHOMPI, hold the key.
   in_amp=.3f; Press(Sw(Hardware::SwId::KEY_26)); Wait(1800); Release(Sw(Hardware::SwId::KEY_26)); in_amp=0; Wait(300);
@@ -84,13 +85,20 @@ static void Scenario(bool perkey){
   Wait(2500);
   printf("  after store: kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
   Check(eng->SlotHasRecording(slot), "the recording is kept on key 6");
-  // Steve's steps: power on, tap CHOMPI then the key, change speed and trim, wait 2 s, power off.
+  // Steve's steps: power on, tap CHOMPI then the key (copies it onto
+  // CHOMPI), change speed and trim, save it back (tap CHOMPI, hold the
+  // key 2 s), wait 2 s, power off.
   PowerOn(perkey);
   Check(eng->SlotHasRecording(slot), "key 6 still has its sound after a power cycle");
   const KidSlotMeta before = eng->GetSlotMeta(slot);
   Tap(Sw(Hardware::SwId::KEY_26)); Tap(KeyForSlot(slot)); Wait(200);
+  Check(eng->TempWaiting() && eng->GetTempOrigin() == slot, "CHOMPI then the key copies its sound onto CHOMPI");
   Turn(0, 8);   // knob 1: speed
   Turn(1, 6);   // knob 2: start trim
+  Wait(300);
+  Check(fabsf(eng->GetSlotMeta(slot).start_trim - before.start_trim) < 1e-6f, "the key keeps its original until saved");
+  Tap(Sw(Hardware::SwId::KEY_26));
+  Press(KeyForSlot(slot)); Wait(2300); Release(KeyForSlot(slot));
   Wait(2000);
   const KidSlotMeta changed = eng->GetSlotMeta(slot);
   printf("  before: speed %.3f start %.3f   changed: speed %.3f start %.3f\n",
@@ -121,7 +129,10 @@ static void EarlyChompi(){
   Check(!eng->IsRecording() && now_select_off(), "that tap neither records nor arms the selector");
   const KidSlotMeta before = eng->GetSlotMeta(slot);
   Tap(Sw(Hardware::SwId::KEY_26)); Tap(KeyForSlot(slot)); Wait(200);
-  Turn(0, -5); Wait(2000);
+  Turn(0, -5); Wait(200);
+  Tap(Sw(Hardware::SwId::KEY_26));
+  Press(KeyForSlot(slot)); Wait(2300); Release(KeyForSlot(slot));
+  Wait(2000);
   PowerOn(true);
   Check(fabsf(eng->GetSlotMeta(slot).settings.speed_knob - before.settings.speed_knob) > 1e-3f,
         "a speed change made right after the smile is saved");

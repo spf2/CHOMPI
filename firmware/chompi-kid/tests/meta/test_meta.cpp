@@ -118,8 +118,8 @@ int main(){
     printf("  per-key, nothing picked: key 5 %.3f (own %.3f), key 6 %.3f\n", eng->VoiceSpeedForKey(10), own5, eng->VoiceSpeedForKey(11));
     Check(Near(eng->VoiceSpeedForKey(10),own5) && Near(eng->VoiceSpeedForKey(11),1.f), "per-key: each key plays at its own sound's speed, not knob 1");
     eng->QueueNoteOff(10); eng->QueueNoteOff(11); Run(400);
-    eng->SelectSlot(5); Run(40);
-    Check(eng->GetEditSlot()==5, "per-key: CHOMPI + key picks that sound for the knobs");
+    eng->LoadSlotToTemp(5); Run(40); // controls-24: CHOMPI + key copies it onto CHOMPI
+    Check(eng->GetTempOrigin()==5 && eng->GetEditSlot()<0, "per-key: CHOMPI + key puts that sound on CHOMPI for the knobs");
     eng->QueueNoteOn(10,48+5); eng->QueueNoteOn(11,48+6); Run(40);
     bool rev=false; const float live=KidEngine::KnobToSpeed(.3f,&rev)*(rev?-1.f:1.f);
     printf("  per-key, 5 picked: key 5 %.5f (knob %.5f, engine %.5f), key 6 %.3f\n", eng->VoiceSpeedForKey(10), live, eng->GetSpeedMagnitude(), eng->VoiceSpeedForKey(11));

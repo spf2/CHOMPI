@@ -511,6 +511,7 @@ public:
         tempo_bpm_ = kKidTempoDefBpm;
         loop_tempo_bpm_ = kKidTempoDefBpm;
         temp_waiting_ = false;
+        temp_origin_ = -1;
         recording_ = false; record_source_ = KidRecordSource::MIC;
         loop_state_ = KidLoopState::EMPTY;
         loop_pos_ = 0.f;
@@ -1185,6 +1186,7 @@ public:
     {
         if(!temp_waiting_) return;
         temp_waiting_ = false;
+        temp_origin_ = -1;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
     }
     // Select a slot for playback. Discards a waiting temp recording (per brief).
@@ -1194,17 +1196,58 @@ public:
         selected_slot_ = slot;
         picked_ = true;
         temp_waiting_ = false;
+        temp_origin_ = -1;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
     }
     // The sound the knobs edit, or -1. Chromatic: the selected slot.
     // Per-key: the slot picked with CHOMPI + key (or just stored), so
     // the knobs never edit a sound nobody chose (Dec 3, Steve: "i want
     // to be able to adjust samples from per-key mode", option 1).
-    inline int GetEditSlot() const
+    // controls-24 (Dec 5, Steve: "yeah let's try this", the CHOMPI
+    // workbench): the knobs edit only what's on CHOMPI, never a kept
+    // sound in place, so there is no edit slot any more.
+    inline int GetEditSlot() const { return -1; }
+    // The kept sound the keys play when nothing is on CHOMPI (one sound
+    // across the keys), or -1: its saved pitch is what knob 1 shows.
+    inline int GetPlaySlot() const
     {
-        if(per_key_mode_ && !picked_)
-            return -1;
-        return SlotHasRecording(selected_slot_) ? selected_slot_ : -1;
+        return (!per_key_mode_ && SlotHasRecording(selected_slot_)) ? selected_slot_ : -1;
+    }
+    // The key whose sound was copied onto CHOMPI to edit, or -1 (a new
+    // recording, or nothing on CHOMPI).
+    inline int GetTempOrigin() const { return temp_waiting_ ? temp_origin_ : -1; }
+    // CHOMPI, then a key with a sound (controls-24): copy that sound onto
+    // CHOMPI with everything it keeps (trims, pitch, fades, volume, its
+    // speed), so the knobs edit the copy and the key keeps the original
+    // until a save. A kept loop streams from the card and won't fit, so
+    // it can't go on CHOMPI (returns false). Main loop only.
+    bool LoadSlotToTemp(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots || recording_ || store_active_)
+            return false;
+        return CopySlotToTemp(slot);
+    }
+    bool CopySlotToTemp(int slot)
+    {
+        if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty())
+            return false;
+        StopAllVoices();
+        prerolling_ = false;
+        temp_waiting_ = false; // no voice reads it while it's copied
+        temp_.Clear();
+        const size_t frames = slots_[slot].Length() < temp_.capacity_frames
+                                  ? slots_[slot].Length() : temp_.capacity_frames;
+        std::copy(&slots_[slot].mem[0], &slots_[slot].mem[frames * 2], &temp_.mem[0]);
+        temp_.length_frames = frames;
+        temp_meta_ = slot_meta_[slot];
+        temp_meta_.source = KidSlotSource::EMPTY; // a temp has no source until kept
+        temp_vol_set_ = true; // keep its own volume when it's kept
+        auto_trim_pending_ = false;
+        selected_slot_ = slot;
+        picked_ = true;
+        temp_origin_ = slot;
+        temp_waiting_ = true;
+        return true;
     }
     inline bool HasPick() const { return picked_; }
     // Host tests: the signed speed of the voice a key is playing (0 if none).
@@ -1387,6 +1430,7 @@ public:
             preroll_.Clear();
             prerolling_ = false;
             temp_meta_ = KidSlotMeta(); temp_vol_set_ = false;
+            temp_origin_ = -1;
             record_source_ = source;
             rec_env_target_ = 1.f; // keep rec_env_: it is mid-recording
             recording_ = true;
@@ -1406,6 +1450,7 @@ public:
             cut_voices_ = true; // see BeginPreroll: the mic hears the speaker
         temp_.Clear();
         temp_meta_ = KidSlotMeta(); temp_vol_set_ = false; // fresh temp: no boundaries, no trim
+        temp_origin_ = -1;
         record_source_ = source;
         // Fade in from 0 to full (avoids a click at the start): rec_env_
         // starts at 0 and slews up to rec_env_target_ = 1 in Process().
@@ -3151,7 +3196,13 @@ public:
             // sound's volume. Knob 6 can change it any time.
             if(!temp_vol_set_)
                 meta.volume = BalanceGainForPeak(BufferPeak(&temp_, 0, frames));
-            temp_waiting_ = false; // stored now; the slot is the sound
+            // controls-24, CHOMPI is the workbench: the sound stays on
+            // CHOMPI after it's saved, now as a copy of this key, so he
+            // can go on tweaking it and save again.
+            temp_waiting_ = true;
+            temp_origin_ = slot;
+            temp_meta_.volume = meta.volume;
+            temp_vol_set_ = true;
             meta.settings = cur_settings_; // it keeps the speed/FX it had
             // The slot just written is now the current sound (chromatic),
             // so the keys keep playing it and a CHOMPI tap shows it blue
@@ -3308,6 +3359,9 @@ public:
         if(slot < 0 || slot != undo_slot_)
             return false;
         edit_arm_slot_ = -1;
+        // controls-24: a copy of this key on CHOMPI follows the undo, so
+        // CHOMPI holds the sound now on the key.
+        reload_temp_after_undo_ = temp_waiting_ && temp_origin_ == slot;
         if(undo_edit_)
         {
             // An edit: only the settings swap (a second undo redoes).
@@ -3317,6 +3371,7 @@ public:
             selected_slot_ = slot;
             picked_ = true;
             undo_count_++;
+            ReloadTempAfterUndo(slot);
             save_reason_ = "undo edit";
             const bool saved = SaveSlotMetaOrRetry();
             SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
@@ -3359,11 +3414,22 @@ public:
         selected_slot_ = slot;
         picked_ = true;
         undo_count_++;
+        ReloadTempAfterUndo(slot);
         save_reason_ = "undo";
         const bool saved = SaveSlotMetaOrRetry();
         SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
                        daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
         return true;
+    }
+    void ReloadTempAfterUndo(int slot)
+    {
+        if(!reload_temp_after_undo_) return;
+        reload_temp_after_undo_ = false;
+        if(!CopySlotToTemp(slot))
+        {
+            temp_waiting_ = false;
+            temp_origin_ = -1;
+        }
     }
     // A slot's file is about to be renamed: no stream may keep reading it.
     void CloseSlotStreams(int slot)
@@ -3508,7 +3574,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-23";
+    static constexpr const char* kKidFwTag = "controls-24";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -4871,7 +4937,9 @@ private:
         // Per-key: an empty pad is silent and dark (Dec 4, Steve:
         // "Silent", "Lit means full"); the theremin plays only in
         // chromatic mode.
-        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty()))
+        // A fresh take waiting on CHOMPI plays on the empty pads; a copy
+        // of a pad (controls-24) plays only on that pad.
+        if(per_key_mode_ && !(temp_waiting_ && !temp_.Empty() && temp_origin_ < 0))
         {
             const int s = GetSlotForKey(midi_note);
             if(!SlotHasRecording(s))
@@ -4967,8 +5035,12 @@ private:
         // Per-key: the waiting sound plays only on empty pads; a pad with
         // a sound keeps playing its own (Dec 4, Steve: one sound goes to
         // the one key you pick).
+        // controls-24: the pad copied onto CHOMPI plays the copy, so its
+        // edits are heard on it before they're saved.
         if(temp_waiting_ && !temp_.Empty()
-           && !(per_key_mode_ && SlotHasRecording(GetSlotForKey(midi_note))))
+           && !(per_key_mode_
+                && (temp_origin_ >= 0 ? GetSlotForKey(midi_note) != temp_origin_
+                                      : SlotHasRecording(GetSlotForKey(midi_note)))))
         {
             use_temp = true;
             src = &temp_;
@@ -5674,6 +5746,8 @@ private:
     KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;
     bool  temp_waiting_ = false;
+    int   temp_origin_ = -1; // key copied onto CHOMPI to edit (controls-24)
+    bool  reload_temp_after_undo_ = false;
     // Undo backup (controls-22): see BackupSlot.
     static constexpr const char* kUndoFile = "kid_undo.wav";
     static constexpr const char* kUndoSwap = "kid_swap.tmp";

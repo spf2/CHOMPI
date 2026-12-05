@@ -257,9 +257,11 @@ namespace chompi
                     // it away after ~2 s (CHOMPI blinks white). With
                     // nothing waiting it records, like any hold. Let go
                     // quickly, it's just the next tap (two taps, three).
-                    chompi_clear_press_ = chompi_taps_ >= 1
-                        && now - last_chompi_tap_time_ <= kDoubleTapMs
-                        && engine_->TempWaiting();
+                    // controls-24: every CHOMPI hold records. Emptying
+                    // CHOMPI is CHOMPI, then a tap on a dark key (Dec 4,
+                    // Steve: "clearing buffer to get back to theramin
+                    // collides with record").
+                    chompi_clear_press_ = false;
                     chompi_clear_done_ = false;
                     if(chompi_clear_press_)
                         return true; // no pre-roll: this can't record
@@ -668,9 +670,11 @@ namespace chompi
                     tempo_pos_ = daisysp::fclamp(tempo_pos_ + (float)turns * .01f, 0.f, 1.f);
                     ApplyKnob(0);
                 }
-                else if(engine_->GetPerKeyMode() && !engine_->TempWaiting()
-                        && engine_->GetEditSlot() < 0)
+                else if(!engine_->TempWaiting() && !SynthPicked())
                 {
+                    // controls-24: knob 1 edits only what's on CHOMPI (or
+                    // the theremin, which isn't a kept sound). Nothing on
+                    // CHOMPI: nothing to turn.
                     // Per-key, nothing picked: each key plays at its own
                     // sound's speed, so there is nothing to turn. Pick a
                     // sound with CHOMPI + key first.
@@ -1171,7 +1175,7 @@ namespace chompi
                         tempo_pos_ = .5f; // 60 + .5*80 = 100 BPM
                         ApplyKnob(0);
                     }
-                    else
+                    else if(engine_->TempWaiting() || SynthPicked()) // controls-24: only CHOMPI's sound
                         SetKeysSpeedKnob(TunedKeysKnob()); // in tune, else 1x
                     break;
                 case 1:
@@ -1284,7 +1288,7 @@ namespace chompi
                     engine_->SetLoopVol(loop_vol_);
                     if(engine_->TempWaiting())
                         engine_->ResetTempVol(); // back to the auto volume at keep
-                    else if(!engine_->GetPerKeyMode() || engine_->GetEditSlot() >= 0)
+                    else if(engine_->GetEditSlot() >= 0) // never (controls-24)
                     {
                         const int slot = engine_->GetSelectedSlot();
                         sample_vol_ = 1.f;
@@ -1339,9 +1343,9 @@ namespace chompi
                 // pick that up. Back in chromatic, the selected sound's
                 // own speed and FX return (per-key FX are the whole
                 // keyboard's, so they shouldn't stick to it).
-                if(!tog && settings_booted_)
+                if(!tog && settings_booted_ && !engine_->TempWaiting())
                 {
-                    const int slot = CurrentSettingsSlot();
+                    const int slot = engine_->GetPlaySlot();
                     if(slot >= 0)
                     {
                         ApplySoundSettings(engine_->GetSlotSettings(slot));
@@ -1493,7 +1497,12 @@ namespace chompi
             // kept on the next empty pad from the left, which blinks blue
             // with CHOMPI until written, like any keep. With every pad
             // full it waits on CHOMPI (blue) as before, for an overwrite.
-            if(engine_->GetPerKeyMode() && engine_->TempPitchReady()
+            // controls-24, the workbench: the take also stays on CHOMPI
+            // (blue) as a copy of its pad, so the knobs edit it and a 2 s
+            // hold on the pad saves the edits. Empty pads stay silent
+            // (Steve: a waiting take "played on every empty pad").
+            if(kStraightToPad && engine_->GetPerKeyMode() && engine_->TempPitchReady()
+               && engine_->GetTempOrigin() < 0
                && !engine_->IsRecording() && !engine_->StoreBusy()
                && !engine_->IsLoadingSlots() && !chompi_held_ && !store_pending_)
             {
@@ -1514,7 +1523,8 @@ namespace chompi
             {
                 seen_undo_count_ = engine_->UndoCount();
                 const int sel = engine_->GetSelectedSlot();
-                if(!engine_->TempWaiting() && engine_->SlotHasRecording(sel))
+                if((!engine_->TempWaiting() || engine_->GetTempOrigin() == sel)
+                   && engine_->SlotHasRecording(sel))
                 {
                     ApplySoundSettings(engine_->GetSlotSettings(sel));
                     ResetCommonPageState();
@@ -1645,8 +1655,6 @@ namespace chompi
             // came from (it glows orange) swaps the sound back.
             if(UndoTapAllowed(slot))
             {
-                if(slot != engine_->GetSelectedSlot())
-                    RememberSettingsOnCurrentSlot();
                 engine_->RequestUndo(slot);
                 loop_picked_ = false;
                 store_blink_key_ = key;
@@ -1655,55 +1663,65 @@ namespace chompi
                 store_solid_until_ = 0;
                 return;
             }
-            // A sound waiting and a tap on a lit key picks that key's
-            // sound and throws the waiting one away (controls-16, Dec 4,
-            // Steve: "it's hard to pick a sample b/c if the buffer is
-            // full, you have to clear it first ... picking a sample just
-            // discards the buffer"). This replaces controls-10's white
-            // flash that kept the waiting sound. SelectSlot drops it.
+            // controls-24, CHOMPI is the workbench (Dec 5, Steve: "yeah
+            // let's try this"): CHOMPI, then a tap on a key puts that key's
+            // sound on CHOMPI, and the knobs edit only what's on CHOMPI.
+            // An empty key empties CHOMPI: unsaved edits are dropped and,
+            // with one sound across the keys, the keys play the theremin.
+            // (This replaces tap-then-hold CHOMPI, which collided with
+            // recording; a CHOMPI hold now always records.)
             if(!engine_->SlotHasRecording(slot))
             {
-                const bool can_keep = CanKeep();
-                // Keeping takes a hold now (option B): a tap on a dark
-                // key with a sound waiting does nothing.
-                if(can_keep)
-                    return;
-            }
-            loop_picked_ = false;
-            if(engine_->GetPerKeyMode())
-            {
-                // An empty pad is silent in per-key mode (no synth), so
-                // with nothing to keep there is nothing to pick.
-                if(engine_->SlotHasRecording(slot))
-                    PickPerKeySlot(slot);
+                loop_picked_ = false;
+                if(engine_->GetPerKeyMode())
+                {
+                    // Pads: an empty one is silent, so there is no synth.
+                    engine_->DiscardTemp();
+                    SetKeysSpeedKnob(.5f);
+                }
+                else
+                {
+                    engine_->SelectSlot(slot); // drops what's on CHOMPI
+                    SetKeysSpeedKnob(.5f); // the synth: normal pitch to start
+                }
+                ResetCommonPageState();
+                HideTimingDisplay();
                 return;
             }
-            // Switching to another sound brings that sound's own speed
-            // (Dec 3, Steve: "adjustments to one sample should not carry
-            // over when switching to the next"). Re-picking the same
-            // slot keeps the current settings.
-            const bool switching = slot != engine_->GetSelectedSlot()
-                                   || engine_->TempWaiting();
-            if(switching)
-                RememberSettingsOnCurrentSlot();
-            engine_->SelectSlot(slot);
-            if(switching)
+            // The key already on CHOMPI: keep the edits, just show it.
+            if(engine_->GetTempOrigin() == slot)
             {
-                if(engine_->SlotHasRecording(slot))
-                    ApplySoundSettings(engine_->GetSlotSettings(slot));
-                else
-                    SetKeysSpeedKnob(.5f); // the synth: normal pitch to start
-                ResetCommonPageState();
+                loop_picked_ = false;
+                if(!engine_->GetPerKeyMode())
+                {
+                    pick_blink_key_ = key;
+                    pick_blink_start_ = now_;
+                }
+                return;
             }
+            loop_picked_ = false;
+            if(engine_->LoadSlotToTemp(slot))
+            {
+                ApplySoundSettings(engine_->GetSlotSettings(slot));
+            }
+            else
+            {
+                // A kept loop streams from the card and can't go on
+                // CHOMPI: the keys play it, and the knobs leave it alone.
+                engine_->SelectSlot(slot);
+                ApplySoundSettings(engine_->GetSlotSettings(slot));
+            }
+            ResetCommonPageState();
             // The picked key blinks blue a few times (controls-23, Dec 4,
             // Steve: "when slecting a sample in chromatic mode it should
-            // blink the selected sample briefly").
-            if(engine_->SlotHasRecording(slot))
+            // blink the selected sample briefly"). A pad stays blue.
+            if(!engine_->GetPerKeyMode())
             {
                 pick_blink_key_ = key;
                 pick_blink_start_ = now_;
             }
         }
+
         // CHOMPI, then yellow: the knobs edit the loop (trim, volume).
         void PickLoop()
         {
@@ -1771,29 +1789,13 @@ namespace chompi
                 return false;
             if(!engine_->SlotHasRecording(slot))
                 return true;
-            return engine_->GetSelectedSlot() == slot && !engine_->TempWaiting()
+            // controls-24: a copy of the key on CHOMPI doesn't hide its undo
+            // (the copy follows the undo).
+            return engine_->GetSelectedSlot() == slot
+                && (!engine_->TempWaiting() || engine_->GetTempOrigin() == slot)
                 && !loop_picked_ && (!engine_->GetPerKeyMode() || engine_->HasPick());
         }
 
-        // Per-key: CHOMPI + key picks that key's sound for the knobs.
-        // Knob 1 takes its own speed; the FX stay as they are.
-        void PickPerKeySlot(int slot)
-        {
-            const bool switching = slot != engine_->GetSelectedSlot()
-                                   || engine_->TempWaiting()
-                                   || !engine_->HasPick();
-            if(switching)
-                RememberSettingsOnCurrentSlot();
-            engine_->SelectSlot(slot);
-            if(switching && engine_->SlotHasRecording(slot))
-            {
-                ApplySoundSettings(engine_->GetSlotSettings(slot));
-                ResetCommonPageState();
-            }
-            // Picked for editing (controls-23): the first knob change
-            // keeps the pad as it was, for undo.
-            engine_->ArmEditBackup(slot);
-        }
         void ApplySoundSettings(const KidSoundSettings& st)
         {
             SetKeysSpeedKnob(st.speed_knob);
@@ -1817,7 +1819,7 @@ namespace chompi
             if(!settings_booted_ && !engine_->IsLoadingSlots())
             {
                 settings_booted_ = true;
-                const int slot = CurrentSettingsSlot();
+                const int slot = engine_->GetPlaySlot();
                 if(slot >= 0)
                     ApplySoundSettings(engine_->GetSlotSettings(slot));
             }
@@ -2164,10 +2166,7 @@ namespace chompi
             if(!knob_hold_[5].held) return VolTarget::MASTER;
             if(loop_picked_) return VolTarget::LOOP;
             if(engine_->TempWaiting()) return VolTarget::TEMP;
-            if(engine_->GetPerKeyMode() && engine_->GetEditSlot() < 0)
-                return VolTarget::NONE; // per-key, nothing picked
-            *slot_out = engine_->GetSelectedSlot();
-            return VolTarget::SAMPLE;
+            return VolTarget::NONE; // controls-24: only what's on CHOMPI
         }
 
         // Keep the volume knob on the current target's value when the
@@ -2492,8 +2491,9 @@ namespace chompi
             const uint32_t now = now_;
             if(now >= pitch_guide_until_ + kPitchGuideFadeMs)
                 return;
-            const int slot = engine_->GetEditSlot();
-            if(slot < 0 || engine_->TempWaiting() || slot_swid_[slot] == 0)
+            // controls-24: the pad whose sound is on CHOMPI.
+            const int slot = engine_->GetTempOrigin();
+            if(slot < 0 || slot >= 25 || slot_swid_[slot] == 0)
                 return;
             float bright = 1.f;
             if(now >= pitch_guide_until_)
@@ -2993,12 +2993,11 @@ namespace chompi
                 for(int slot = 0; slot < 25; slot++)
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
                         SetSmtLedFloat(led_map[slot_swid_[slot]], kFullR, kFullG, kFullB);
-                // The picked pad, if any, is the active sound: blue.
-                const int sel = engine_->GetSelectedSlot();
-                if(engine_->HasPick() && !engine_->TempWaiting() && !loop_picked_
-                   && sel >= 0 && sel < 25 && slot_swid_[sel] != 0
-                   && engine_->SlotHasRecording(sel))
-                    SetSmtLedFloat(led_map[slot_swid_[sel]], kSampleR, kSampleG, kSampleB);
+                // The pad whose sound is on CHOMPI is blue, with CHOMPI
+                // (controls-24: blue means on the workbench).
+                const int org = engine_->GetTempOrigin();
+                if(org >= 0 && org < 25 && slot_swid_[org] != 0)
+                    SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
             }
             if(!armed && !show_layers)
                 DrawTimingDisplay();
@@ -3015,9 +3014,11 @@ namespace chompi
                 }
                 // The active sound's key is blue, so you can find it to
                 // come back to it (controls-20). Per-key: once picked.
-                if(!can_keep && (!engine_->GetPerKeyMode() || engine_->HasPick()))
+                // controls-24: with a key's sound on CHOMPI, that key.
+                if(engine_->GetTempOrigin() >= 0 || (!can_keep && !engine_->GetPerKeyMode()))
                 {
-                    const int sel = engine_->GetSelectedSlot();
+                    const int sel = engine_->GetTempOrigin() >= 0
+                                        ? engine_->GetTempOrigin() : engine_->GetSelectedSlot();
                     // An empty key stays dark even when it's the synth.
                     if(sel >= 0 && sel < 25 && slot_swid_[sel] != 0
                        && engine_->SlotHasRecording(sel))
@@ -3531,6 +3532,7 @@ namespace chompi
         static const uint32_t kKeepHoldMs = 1000;     // CHOMPI, then hold a dark key (sound waiting) -> keep it there; a lit key takes kClearHoldMs
         static const uint32_t kHoldShowMs = 300;      // a key hold starts blinking here; a shorter press is a tap
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
+        static constexpr bool kStraightToPad = true;  // controls-22's per-key straight-to-pad
         static const uint32_t kLayerShowMs = 500;     // yellow: shorter is a tap; from here the layer keys light and the release does nothing
         static const uint32_t kFadePageMs = 5000;     // fade page drops back
         static const uint32_t kSelectWindowMs = 5000; // CHOMPI tap -> key window (Steve: 5 s)
