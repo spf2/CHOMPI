@@ -1386,6 +1386,8 @@ public:
 
     // ---- temp recording ------------------------------------------------------
     inline bool IsRecording() const { return recording_; }
+    // How loud the take being recorded is now, 0..1 (controls-33).
+    inline float GetRecordLevel() const { return recording_ ? rec_level_ : 0.f; }
     inline KidRecordSource GetRecordSource() const { return record_source_; }
 
     // source: MIC (in[0]), LINE_IN (in[2]/in[3] stereo), RESAMPLE (master).
@@ -2222,6 +2224,17 @@ public:
     inline bool IsLoopRecording() const{ return loop_state_ == KidLoopState::RECORDING || loop_state_ == KidLoopState::OVERDUBBING; }
     inline bool IsLoopClosing() const  { return close_pending_; }
     inline uint32_t GetLoopRecordStartMs() const { return record_start_ms_; }
+    // Where the playing loop is in its beat, 0..1 from each beat's start
+    // (controls-33: yellow pulses on the beat). False with no beat.
+    inline bool GetLoopBeatPhase(float* ph) const
+    {
+        if(loop_state_ != KidLoopState::PLAYING || loop_bf_ == 0) return false;
+        double rel = (double)loop_pos_ - (double)loop_start_frame_;
+        if(rel < 0.) rel = 0.;
+        const double beats = rel / (double)loop_bf_;
+        *ph = (float)(beats - (double)(uint32_t)beats);
+        return true;
+    }
     // Playhead position inside the loop's trim window, 0..1.
     inline float GetLoopPosition() const
     {
@@ -4221,7 +4234,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-32";
+    static constexpr const char* kKidFwTag = "controls-33";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -5153,7 +5166,6 @@ public:
                 rb.mem[w * 2] = l;
                 rb.mem[w * 2 + 1] = r;
                 rb.length_frames = w + 1;
-                if(hf_armed_)
                 {
                     const float a = fabsf((float)l) > fabsf((float)r)
                                         ? fabsf((float)l) : fabsf((float)r);
@@ -5162,6 +5174,14 @@ public:
             }
             if(hf_armed_ && prerolling_ && !recording_)
                 HandsFreeBlock(hf_peak * (1.f / 32768.f), size);
+            // controls-33: the level CHOMPI's red follows (a peak that
+            // falls back over ~150 ms), from the pre-roll on, so it's
+            // there the moment a hold turns into a recording.
+            {
+                const float pk = hf_peak * (1.f / 32768.f);
+                const float held = rec_level_ * expf(-(float)size / (.15f * sr_));
+                rec_level_ = pk > held ? pk : held;
+            }
         }
 
         // --- final gain (capped) + limiter -> headphone + line out ---
@@ -6411,6 +6431,7 @@ private:
     float synth_last_hz_ = 0.f;
     float synth_glide_coef16_ = 0.f;
     volatile bool hf_armed_ = false;
+    volatile float rec_level_ = 0.f; // recording level, peak held ~150 ms
     uint32_t hf_quiet_frames_ = 0;
     static constexpr float  kHfThreshold = .08f;  // "loud": peak after mic gain
     static constexpr size_t kHfPreFrames = 1920;  // 40 ms kept before the sound
