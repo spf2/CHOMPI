@@ -1756,9 +1756,15 @@ namespace chompi
             return engine_->TempWaiting() && engine_->GetTempOrigin() < 0
                    && !engine_->IsRecording();
         }
-        // The unsaved blink: a slow 1 Hz blink, so it reads apart from
-        // the quick pick-window blink after a CHOMPI tap.
-        bool UnsavedBlinkOn() const { return ((now_ / 500) % 2) == 0; }
+        // An unsaved take breathes: a slow, smooth blue (2 s a breath),
+        // "something's waiting", apart from the crisp quick blink of the
+        // pick window after a CHOMPI tap, "do something now" (controls-32,
+        // Dec 5, Steve: "i think this works").
+        float UnsavedBreath() const
+        {
+            const float ph = (float)(now_ % 2000) / 2000.f;
+            return .1f + .9f * (.5f - .5f * cosf(6.2831853f * ph));
+        }
         // The preview pad while a fresh take waits in per-key mode, else -1.
         int TakePad() const
         {
@@ -1766,16 +1772,14 @@ namespace chompi
                 return -1;
             return PreviewPad();
         }
-        // It blinks in step with CHOMPI (on: lit blue, off: dark).
-        void DrawTakePad(bool on)
+        // It shows what CHOMPI shows, at level lv (breathing, or the pick
+        // window's blink: 1 lit, 0 dark).
+        void DrawTakePad(float lv)
         {
             const int tp = TakePad();
             if(tp < 0 || slot_swid_[tp] == 0)
                 return;
-            if(on)
-                SetSmtLedFloat(led_map[slot_swid_[tp]], kSampleR, kSampleG, kSampleB);
-            else
-                SetSmtLedFloat(led_map[slot_swid_[tp]], 0.f, 0.f, 0.f);
+            SetSmtLedFloat(led_map[slot_swid_[tp]], kSampleR * lv, kSampleG * lv, kSampleB * lv);
         }
         // controls-25: keys with no sound. A save never fills the last
         // one, so CHOMPI, then a dark key, always has a key to tap.
@@ -3002,7 +3006,7 @@ namespace chompi
                 const int org = engine_->GetTempOrigin();
                 if(org >= 0 && org < 25 && slot_swid_[org] != 0)
                     SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
-                DrawTakePad(UnsavedBlinkOn()); // in step with CHOMPI
+                DrawTakePad(UnsavedBreath()); // in step with CHOMPI
             }
             if(!armed && !show_layers)
                 DrawTimingDisplay();
@@ -3030,7 +3034,7 @@ namespace chompi
                         SetSmtLedFloat(led_map[slot_swid_[sel]], kSampleR, kSampleG, kSampleB);
                 }
                 // In step with CHOMPI's quick pick-window blink.
-                DrawTakePad(((now_ / 250) % 2) == 0);
+                DrawTakePad(((now_ / 250) % 2) == 0 ? 1.f : 0.f);
                 // Undo (controls-22): the key a tap would bring a sound
                 // back to glows orange, breathing once a second.
                 const int u = engine_->GetUndoSlot();
@@ -3182,7 +3186,7 @@ namespace chompi
             // Priority: recording (solid red) > save failed (solid red,
             // like the key) > saving (blinking blue, in step with the
             // destination key) > armed (blinking blue) > temp waiting
-            // (slow blue blink while unsaved, controls-32; solid blue once
+            // (slow blue breathing while unsaved, controls-32; solid blue once
             // kept) > loop picked (green) > off.
             // A failed settings save (kid_meta.dat) also shows solid red
             // for 3 s: otherwise it would be invisible until the next boot.
@@ -3248,10 +3252,10 @@ namespace chompi
             }
             else if(engine_->TempWaiting())
             {
-                // controls-32 (Steve: "Do that"): blinking blue while a
-                // fresh take is unsaved, in both modes; solid once kept.
-                if(!TakeUnsaved() || UnsavedBlinkOn())
-                    SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
+                // controls-32: breathing blue while a fresh take is unsaved,
+                // in both modes; solid once kept.
+                const float lv = TakeUnsaved() ? UnsavedBreath() : 1.f;
+                SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
             }
             else if(engine_->GetPerKeyMode() && !loop_picked_ && engine_->GetEditSlot() >= 0)
             {

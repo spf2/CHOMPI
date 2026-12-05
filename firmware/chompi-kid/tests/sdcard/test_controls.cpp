@@ -325,7 +325,7 @@ static bool LoopHeard(){ // the loop playing on its own, keys up
 // waiting to the end of the sample"; then "held key loops whole sound").
 static void RecordWith(float (*g)(uint64_t), int ms);
 static bool Blue(const float* c);
-// controls-32: an unsaved take blinks CHOMPI blue (1 Hz): blue within a blink.
+// controls-32: an unsaved take breathes CHOMPI blue (2 s): blue within a breath.
 static bool BlueSoon(const float* c);
 static float MiddleCPitch();
 static uint32_t nrng=7; static float nz_amp=0;
@@ -614,17 +614,19 @@ static void Knobs(){
   // Per-key (controls-28, Steve Dec 5: "remove auto save in next pad"):
   // a new take waits on CHOMPI and plays only on the first empty pad;
   // it's kept with CHOMPI, then a 1 s hold. controls-32 (Steve: "Do
-  // that"): unsaved, CHOMPI blinks blue and that pad blinks with it.
+  // that", then "i think this works"): unsaved, CHOMPI breathes blue and
+  // that pad breathes with it.
   PowerOn(true);
   Record(1200); Wait(2500);
   Check(!eng->SlotHasRecording(0) && eng->TempWaiting() && eng->GetTempOrigin() < 0, "per-key: a new take waits on CHOMPI, kept nowhere");
   { const float* c0 = led_smt[KidPage::led_map[Key(0)]]; const float* ch = led_pth[KidPage::kPthChompi];
-    int on=0, off=0, apart=0; bool red=false;
-    for(int i=0;i<2000;i++){ Wait(1); const bool p = Blue(c0), c = Blue(ch); if(p) on++; else off++; if(p != c) apart++; if(c0[0] > 0.f) red=true; }
+    float lo=1.f, hi=0.f, step=0.f, apart=0.f, prev=c0[2]; bool red=false;
+    for(int i=0;i<2000;i++){ Wait(1); lo=fminf(lo,c0[2]); hi=fmaxf(hi,c0[2]); step=fmaxf(step,fabsf(c0[2]-prev)); prev=c0[2];
+      apart=fmaxf(apart,fabsf(c0[2]-ch[2])); if(c0[0] > 0.f) red=true; }
     const float* c12 = led_smt[KidPage::led_map[Key(12)]];
-    printf("  unsaved: pad on %d, off %d, out of step with CHOMPI %d\n", on, off, apart);
-    Check(on > 500 && off > 500 && !red && c12[0]+c12[1]+c12[2] == 0.f, "per-key: the first empty pad blinks blue, other empty pads stay dark");
-    Check(apart < 40, "per-key: it blinks in step with CHOMPI");
+    printf("  unsaved: pad blue %.2f..%.2f, biggest step %.3f, off CHOMPI by %.3f\n", lo, hi, step, apart);
+    Check(lo < .2f && hi > .9f && step < .05f && !red && c12[0]+c12[1]+c12[2] == 0.f, "per-key: the first empty pad breathes blue, smoothly; other empty pads stay dark");
+    Check(apart < .05f, "per-key: it breathes in step with CHOMPI");
     Press(Key(0)); Wait(100);
     bool tmp=false; for(auto& v: eng->voices_) if(v.active && v.is_temp && v.env_target > 0.f) tmp=true;
     Release(Key(0)); Wait(300);
@@ -705,7 +707,7 @@ static void Knobs(){
 // blink until write is done, then key turn solid".
 extern bool g_fail_writes;
 static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
-static bool BlueSoon(const float* c){ for(int i = 0; i < 1100; i++){ if(Blue(c)) return true; Wait(1); } return false; }
+static bool BlueSoon(const float* c){ for(int i = 0; i < 2100; i++){ if(Blue(c)) return true; Wait(1); } return false; }
 static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
 static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
 static void LayersAfterChompi(){
@@ -1519,7 +1521,7 @@ static void PerKeyStraight(){
   in_amp=.3f; Hold(CHOMPI, 1300); in_amp=0;
   const float* k0 = led_smt[KidPage::led_map[Key(0)]]; const float* c = led_pth[KidPage::kPthChompi];
   Wait(2500);
-  Check(!eng->SlotHasRecording(0) && !FileExists("kid_01.wav") && eng->TempWaiting() && Blue(c), "the take waits on CHOMPI (blue), nothing saved");
+  Check(!eng->SlotHasRecording(0) && !FileExists("kid_01.wav") && eng->TempWaiting() && BlueSoon(c), "the take waits on CHOMPI (blue), nothing saved");
   KeepOn(0);
   bool blink=false; for(int i=0;i<1200;i++){ Wait(1); if(Blue(k0)) blink=true; }
   Wait(1500);
@@ -2041,9 +2043,14 @@ static void Controls32(){
   // A take on CHOMPI: the effect is on it, and keeping it bakes it in.
   Check(!eng->fx_on_loop_, "the loop isn't picked: the effect is on CHOMPI");
   Record(1300); Wait(2500);
-  { const float* ch = led_pth[KidPage::kPthChompi]; int on=0, off=0;
-    for(int i=0;i<2000;i++){ Wait(1); if(Blue(ch)) on++; else off++; }
-    Check(on > 500 && off > 500, "one-sound mode: CHOMPI blinks blue while the take is unsaved"); }
+  { const float* ch = led_pth[KidPage::kPthChompi]; float lo=1.f, hi=0.f, step=0.f, prev=ch[2];
+    for(int i=0;i<2000;i++){ Wait(1); lo=fminf(lo,ch[2]); hi=fmaxf(hi,ch[2]); step=fmaxf(step,fabsf(ch[2]-prev)); prev=ch[2]; }
+    Check(lo < .2f && hi > .9f && step < .05f && ch[0] == 0.f, "one-sound mode: CHOMPI breathes blue while the take is unsaved");
+    // A tap: the pick window's quick, crisp blink (fully on or off).
+    Tap(CHOMPI); bool crisp=true; int flips=0; bool was=ch[2] > .5f;
+    for(int i=0;i<1500;i++){ Wait(1); if(ch[2] > .01f && ch[2] < .99f) crisp=false; const bool on = ch[2] > .5f; if(on != was) flips++; was=on; }
+    Check(crisp && flips >= 4, "a CHOMPI tap: CHOMPI blinks quickly, on or off, no fade");
+    Wait(2000); }
   const size_t len = eng->temp_.Length();
   const size_t win = len - (size_t)(eng->temp_meta_.start_trim * len) - (size_t)(eng->temp_meta_.end_trim * len);
   const uint32_t b0 = eng->BakeCount();
@@ -2089,7 +2096,7 @@ static void Controls32(){
   // Per-key: a take is kept on any pad, not just the one it blinks on.
   PowerOn(true);
   Record(1300); Wait(2500);
-  Check(page->TakePad() == 0, "per-key: the take blinks on the first empty pad");
+  Check(page->TakePad() == 0, "per-key: the take breathes on the first empty pad");
   KeepOn(5); Wait(2500);
   Check(eng->SlotHasRecording(5) && !eng->SlotHasRecording(0) && page->TakePad() < 0, "kept on another pad: it lands there, the first pad stays empty");
 }
