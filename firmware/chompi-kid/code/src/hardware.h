@@ -224,12 +224,44 @@ namespace chompi
         }
 
         /* Ported from TEMPO hardware.h: non-blocking battery check. Reads the battery IC without
-        blocking so MIDI and UI don't lag */
+        blocking so MIDI and UI don't lag.
+
+        The MP2722 has no fuel gauge: the only level reading is the
+        BATT_LOW comparator, so the check briefly raises its threshold to
+        3.3 V and sees which side the battery is on (MEDIUM below, HIGH
+        above), then puts it back to 3 V for the lockout.
+
+        Dec 3, 2026 (Steve: the boot bars showed amber even after a long
+        charge): the reading was never actually taken at boot — the first
+        check was gated 30 s out, so the boot bars always showed the
+        MEDIUM default. And the result was read from whatever status read
+        landed last, which by then was usually taken back at 3 V. Now
+        BootBattCheck() takes a real reading before the UI starts, and
+        the periodic check captures the status read that happens while
+        the 3.3 V threshold is set. The I2C writes wait for an in-flight
+        status read (read_ready) so they don't collide with the DMA. */
         uint8_t batt_check_state = 0;
+        volatile uint8_t medium_capture_ = 0; // 1 = armed, 2 = captured
+        volatile bool medium_low_stat_ = false;
         void BMCMediumBattCheck()
         {
-            if(batt_level == BatteryLevel::FULL)
+            #if NO_BATT
                 return;
+            #endif
+            if(batt_level == BatteryLevel::FULL)
+            {
+                // A full battery skips the check; leave the threshold at
+                // 3 V if a check was cut short by the charger finishing.
+                if(batt_check_state != 0 && read_ready)
+                {
+                    MpWrite(0x0c, 0B01010001); // BATT_LOW back to 3V
+                    medium_capture_ = 0;
+                    batt_check_state = 0;
+                }
+                return;
+            }
+            if(!read_ready)
+                return; // a status read is in flight on the I2C bus
 
             uint32_t now = System::GetNow();
             if (batt_check_state == 0 && now - batt_level_checkt > 30000) { // Check every 30s
@@ -238,18 +270,55 @@ namespace chompi
                 batt_check_state = 1;
             }
             else if (batt_check_state == 1 && now - batt_level_checkt > 30) {
-                MpReadAll();
-                MpWrite(0x0c, 0B01010001); // set BATT_LOW to 3V
+                // Threshold has settled: the next status read (MainLoop
+                // reads every 20 ms) is captured in the callback.
+                medium_low_stat_ = false;
+                medium_capture_ = 1;
                 batt_level_checkt = now;
                 batt_check_state = 2;
             }
-            else if (batt_check_state == 2 && now - batt_level_checkt > 30) {
-                const bool batt_low_stat = mp_buff_[5] >> 4 & 1;
-                batt_level = batt_low_stat ? BatteryLevel::MEDIUM : BatteryLevel::HIGH;
+            else if (batt_check_state == 2
+                     && (medium_capture_ == 2 || now - batt_level_checkt > 200)) {
+                MpWrite(0x0c, 0B01010001); // set BATT_LOW to 3V
+                if(medium_capture_ == 2)
+                    batt_level = medium_low_stat_ ? BatteryLevel::MEDIUM
+                                                  : BatteryLevel::HIGH;
+                medium_capture_ = 0;
                 batt_level_checkt = now;
                 batt_check_state = 0;
             }
         }
+
+        /** Blocking battery reading at boot (before the UI and audio start),
+         *  so the boot smile's teeth show a real level, not the default. */
+        void BootBattCheck()
+        {
+            #if NO_BATT
+                return;
+            #endif
+            uint32_t t0 = System::GetNow();
+            while(!read_ready && System::GetNow() - t0 < 50) {}
+            MpWrite(0x0c, 0B01011101); // BATT_LOW to 3V3
+            System::Delay(30);
+            medium_low_stat_ = false;
+            medium_capture_ = 1;
+            MpReadAll();
+            t0 = System::GetNow();
+            while(medium_capture_ != 2 && System::GetNow() - t0 < 50) {}
+            t0 = System::GetNow();
+            while(!read_ready && System::GetNow() - t0 < 50) {}
+            MpWrite(0x0c, 0B01010001); // back to 3V
+            if(medium_capture_ == 2 && batt_level != BatteryLevel::FULL)
+                batt_level = medium_low_stat_ ? BatteryLevel::MEDIUM
+                                              : BatteryLevel::HIGH;
+            medium_capture_ = 0;
+            batt_check_state = 0;
+            batt_level_checkt = System::GetNow();
+        }
+
+        /** Plugged in and the charger is charging (not idle, not done). */
+        inline bool IsCharging() const { return charging_; }
+        volatile bool charging_ = false;
 
         /** in case ofbatt_level_checkt legacy cable sleep, shut off leds first */
         void LedsOff()
@@ -268,7 +337,7 @@ namespace chompi
             fill_led_data();
         }
 
-        uint32_t batt_level_checkt;
+        uint32_t batt_level_checkt = 0;
         uint32_t batt_fullt;
         /** Called periodically from MainLoop() (see chompi_main.cpp) to protect the
          *  battery from running on too low battery. */
@@ -278,6 +347,10 @@ namespace chompi
                 return;
             #endif 
 
+            // Medium-level check first, while the previous status read
+            // (20 ms ago) is finished and the bus is free; then start a
+            // new status read.
+            BMCMediumBattCheck();
             BMCPerformCheck();
 
             if(batt_low_bounce == 0xff && vin_gd_bounce == 0x00) // unplugged and low battery
@@ -310,8 +383,7 @@ namespace chompi
                 HAL_PWR_EnterSTOPMode(PWR_LOWPOWERREGULATOR_ON , PWR_STOPENTRY_WFI);
             }
 
-            // check for medium state every 30 seconds (gate lives inside BMCMediumBattCheck now)
-            BMCMediumBattCheck();
+            // (The 30 s medium-level check runs at the top, before the read.)
         }
 
         void MpWrite(uint8_t reg, uint8_t data)
@@ -347,7 +419,10 @@ namespace chompi
         {
             Hardware *self = static_cast<Hardware*>(context);
             if(result != daisy::I2CHandle::Result::OK)
-                return; // handle error or retry later
+            {
+                self->read_ready = true; // bus free again; retry next poll
+                return;
+            }
 
             uint8_t *buff = self->mp_buff_;
 
@@ -362,6 +437,13 @@ namespace chompi
             self->iindpm_stat_bounce  = (self->iindpm_stat_bounce << 1) | iindpm_stat;
 
             const uint8_t chg_stat = (buff[2] >> 5) & 0B111;
+            // 0 = not charging, 0b101 = charge done, else charging.
+            self->charging_ = vin_gd && chg_stat != 0 && chg_stat != 0B101;
+            if(self->medium_capture_ == 1)
+            {
+                self->medium_low_stat_ = batt_low_stat;
+                self->medium_capture_ = 2;
+            }
             if(chg_stat == 0B101)
             {
                 self->batt_fullt = System::GetNow();

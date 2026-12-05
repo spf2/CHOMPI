@@ -6,6 +6,8 @@ struct FIL { int x; }; struct DIR { int x; }; struct FILINFO { char fname[13]; u
 #define FA_READ 1
 #define FA_WRITE 2
 #define FA_CREATE_ALWAYS 8
+#define FA_OPEN_ALWAYS 0x10
+#define f_size(fp) ((FSIZE_t)0)
 #define AM_DIR 0x10
 inline FRESULT f_open(FIL*, const char*, int){ return FR_NO_FILE; }
 inline FRESULT f_close(FIL*){ return FR_OK; }

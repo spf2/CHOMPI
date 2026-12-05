@@ -73,6 +73,32 @@ static float GenSaw(float t, void* ctx)
     return 0.5f * s;
 }
 
+// Dec 3 harder cases ("fix the yin tuner").
+// A note whose 2nd harmonic carries the energy (voice / low note, small mic).
+static float GenWeakFund(float t, void* ctx)
+{
+    const float f = *(float*)ctx;
+    const float w = 2.f * (float)M_PI * f * t;
+    return 0.2f * (.05f * sinf(w) + sinf(2.f * w) + .8f * sinf(3.f * w) + .6f * sinf(4.f * w));
+}
+// A sung note that scoops up 100 cents into pitch over 0.3 s, with vibrato.
+static float GenScoop(float t, void* ctx)
+{
+    const float f = *(float*)ctx;
+    // phase of a pitch rising linearly in cents: integrate numerically-free
+    // by using the closed form of a short glide (small enough to treat as
+    // linear in frequency).
+    const float T = 0.3f, f0 = f * powf(2.f, -100.f / 1200.f);
+    float ph;
+    if(t < T) ph = 2.f * (float)M_PI * (f0 * t + 0.5f * (f - f0) * t * t / T);
+    else ph = 2.f * (float)M_PI * (f0 * T + 0.5f * (f - f0) * T + f * (t - T));
+    ph -= (0.006f * f / 5.5f) * cosf(2.f * (float)M_PI * 5.5f * t);
+    float s = 0.f;
+    const float a[] = {1.f, .7f, .5f, .3f, .2f};
+    for(int h = 1; h <= 5; h++) s += a[h - 1] * sinf(h * ph);
+    return 0.2f * s;
+}
+
 static int failures = 0;
 static void Check(const char* name, KidYinResult r, bool expect_pitch,
                   float expect_freq, float tol_cents)
@@ -267,6 +293,38 @@ int main()
         KidYinResult r = KidYinDetect(buf.data(), buf.size() / 2, SR,
                                       0.f, 1.f, scratch_win, scratch_cmnd);
         Check("sawtooth 440", r, true, 440.f, 15.f);
+    }
+    // Dec 3: weak fundamental (used to get no pitch at all).
+    {
+        float f = 130.81f;
+        auto buf = MakeStereo(1.5f, GenWeakFund, &f);
+        KidYinResult r = KidYinDetect(buf.data(), buf.size() / 2, SR,
+                                      0.f, 1.f, scratch_win, scratch_cmnd);
+        Check("weak fundamental C3", r, true, 130.81f, 10.f);
+    }
+    // Dec 3: a scooped sung note reads its steady pitch, not the scoop
+    // (it read -35 cents when only the first ~0.2 s was analysed).
+    {
+        float f = 220.f;
+        auto buf = MakeStereo(1.5f, GenScoop, &f);
+        KidYinResult r = KidYinDetect(buf.data(), buf.size() / 2, SR,
+                                      0.f, 1.f, scratch_win, scratch_cmnd);
+        Check("scooped sung A3", r, true, 220.f, 10.f);
+    }
+    // Dec 3: a high whistle (above the old 2 kHz limit), to the cent.
+    {
+        float f = 2349.32f; // D7
+        auto buf = MakeStereo(1.0f, GenSine, &f);
+        KidYinResult r = KidYinDetect(buf.data(), buf.size() / 2, SR,
+                                      0.f, 1.f, scratch_win, scratch_cmnd);
+        Check("whistle D7 2349 Hz", r, true, 2349.32f, 5.f);
+    }
+    {
+        float f = 1318.51f; // E6: high notes stay precise
+        auto buf = MakeStereo(1.0f, GenSine, &f);
+        KidYinResult r = KidYinDetect(buf.data(), buf.size() / 2, SR,
+                                      0.f, 1.f, scratch_win, scratch_cmnd);
+        Check("high note E6 1319 Hz", r, true, 1318.51f, 5.f);
     }
 
     printf("\n%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
