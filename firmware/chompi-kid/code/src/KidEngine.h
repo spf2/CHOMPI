@@ -317,8 +317,9 @@ struct KidLayerFileHeader
     uint8_t  reserved10[2];
     // version 2 (controls-36): each level's own effects, played live
     uint8_t  fx_page[9];    // the page knob 4 last showed for it
-    uint8_t  fx_amt[9][4];  // each page's amount x254 + 1 (0 = none)
-    uint8_t  reserved64[19];
+    uint8_t  fx_amt[9][5];  // each page's amount x254 + 1 (0 = none),
+                            // pages as kFxEcho.. (controls-37: five)
+    uint8_t  reserved64[10];
 };
 static_assert(sizeof(KidLayerFileHeader) == 128, "layer file header is 128 bytes");
 static constexpr size_t kKidLayerHdrV1 = 64; // version 1 files: the first 64
@@ -469,6 +470,12 @@ private:
 enum class KidLoopState { EMPTY, ARMED, RECORDING, PLAYING, PAUSED, OVERDUBBING };
 enum class KidRecordSource : uint8_t { MIC, LINE_IN, RESAMPLE };
 
+// Knob 4's effect pages (controls-37, Dec 5, Steve: most fun first;
+// reverb its own effect; every effect set plays at once, stacked).
+enum : int { kFxEcho = 0, kFxWarble = 1, kFxReverb = 2, kFxLofi = 3, kFxFilter = 4, kFxPages = 5 };
+static constexpr float kKidReverbTime = .8f; // a big, dreamy space
+static constexpr float kKidReverbMix = .7f;  // the wet share at full
+
 // Main-loop code that runs rarely: kept small (the ISR's stays fast).
 #define KID_SMALL __attribute__((noinline, optimize("Os")))
 
@@ -476,8 +483,8 @@ class KidEngine
 {
 public:
     // controls-36: a loop layer's effects (see lfx_), and as played.
-    struct LayerFx { float amt[4]; float cur[4]; uint8_t page; };
-    struct LayerFxRt { uint8_t on; float drive, q, comp, echo, dry; DjFilter* f; Warble* w; };
+    struct LayerFx { float amt[kFxPages]; float cur[kFxPages]; uint8_t page; };
+    struct LayerFxRt { uint8_t on; float drive, q, comp, echo, rev, dry; DjFilter* f; Warble* w; };
     KidEngine() {}
     ~KidEngine() {}
 
@@ -518,12 +525,8 @@ public:
         }
 
         reverb_ = reverb;
-        reverb_->Init(samplerate);
+        InitReverb(reverb_, samplerate);
         reverb_->SetAmount(0.f);
-        reverb_->SetInputGain(.3f);
-        reverb_->SetLowpass(1.f);
-        reverb_->SetTime(.6f);
-        reverb_->SetDiffusion(.6f);
 
         del_.Init(del_mem, kKidDelayFrames);
         del_.SetDelay(delay_time_ * sr_); // default 0.375 s echo
@@ -553,9 +556,7 @@ public:
         // defaults (knobs at boot)
         speed_ = 1.f; reverse_ = false; speed_glide_ = 1.f;
         fx_page_ = 0;
-        fx_amount_[0] = fx_amount_[1] = fx_amount_[3] = 0.f;
-        fx_amount_[2] = FxNeutral(2);
-        fx_amount_cur_ = 0.f;
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = fx_cur_[p] = FxNeutral(p);
         fx_bypassed_ = false;
         loop_speed_ = 1.f; loop_reverse_ = false; loop_speed_glide_ = 1.f;
         master_vol_ = .7f; master_vol_target_ = .7f;
@@ -1071,17 +1072,23 @@ public:
     inline void SetFxPage(int p)
     {
         const int b = FxBuf();
-        if(b >= 0) { lfx_[b].page = (uint8_t)(p % 4); return; } // controls-36
-        // Only a real page change clears the tails: re-applying the same
-        // page (picking a sound) used to cut the echo off mid-ring.
-        if(p % 4 == fx_page_)
-            return;
-        fx_page_ = p % 4;
-        ClearFxTails();
+        if(b >= 0) { lfx_[b].page = (uint8_t)(p % kFxPages); return; } // controls-36
+        // controls-37: the effects stack, so a page change only moves
+        // what the knob edits (no tails are cleared).
+        fx_page_ = p % kFxPages;
     }
     // Each page's "no effect" amount: 0, except the filter, whose
     // middle is open (0 = dark low-pass, 1 = bright high-pass).
-    static float FxNeutral(int page) { return (page % 4) == 2 ? .5f : 0.f; }
+    static float FxNeutral(int page) { return (page % kFxPages) == kFxFilter ? .5f : 0.f; }
+    // CHOMPI's reverb and the loop's are set up alike.
+    static void InitReverb(daisysp::Reverb* r, float sr)
+    {
+        r->Init(sr);
+        r->SetInputGain(.3f);
+        r->SetLowpass(1.f);
+        r->SetTime(kKidReverbTime);
+        r->SetDiffusion(.6f);
+    }
     // The hold-and-rotate settings back to their defaults (reset all).
     void ResetFxParams()
     {
@@ -1110,11 +1117,19 @@ public:
     // Tests: a level's effect setting.
     float GetLayerFx(int i, int page) const
     {
-        return (i >= 0 && i < lvl_count_) ? lfx_[BufIdx(lvl_mem_[i])].amt[page % 4] : 0.f;
+        return (i >= 0 && i < lvl_count_) ? lfx_[BufIdx(lvl_mem_[i])].amt[page % kFxPages] : 0.f;
     }
     // The loop's echo (and the mixdown's) memory: two 1 s stereo lines.
-    void SetLoopEchoMem(InterpolatedDelayLine::AudioSample* live, InterpolatedDelayLine::AudioSample* mix)
+    // controls-37: and the loop's reverb (the mixdown borrows it).
+    void SetLoopEchoMem(InterpolatedDelayLine::AudioSample* live, InterpolatedDelayLine::AudioSample* mix,
+                        daisysp::Reverb* rev = nullptr)
     {
+        if(rev != nullptr)
+        {
+            InitReverb(rev, sr_);
+            rev->SetAmount(1.f); // all wet: the layers' sends are its input
+            lrev_ = rev;
+        }
         ldel_.Init(live, kKidDelayFrames);
         mix_del_.Init(mix, kKidDelayFrames);
         ldel_ok_ = true;
@@ -1158,16 +1173,16 @@ public:
         const int b = FxBuf();
         if(b >= 0)
         {
-            lfx_[b].amt[page % 4] = daisysp::fclamp(v, 0.f, 1.f);
+            lfx_[b].amt[page % kFxPages] = daisysp::fclamp(v, 0.f, 1.f);
             loop_changed_ = true; // no longer the loop on its key
             return;
         }
-        fx_amount_[page % 4] = daisysp::fclamp(v, 0.f, 1.f);
+        fx_amount_[page % kFxPages] = daisysp::fclamp(v, 0.f, 1.f);
     }
     inline float GetFxAmount(int page) const
     {
         const int b = FxBuf();
-        return b >= 0 ? lfx_[b].amt[page % 4] : fx_amount_[page % 4];
+        return b >= 0 ? lfx_[b].amt[page % kFxPages] : fx_amount_[page % kFxPages];
     }
     inline void SetFxBypass(bool b) { fx_bypassed_ = b; }
     inline bool GetFxBypass() const { return fx_bypassed_; }
@@ -3083,6 +3098,10 @@ public:
         mix_fb_ = mx * .6f;
         MixdownLoop(loop_mix_mem_, true);
         mix_lvl_ = -1;
+        // controls-37: the job borrows the loop's reverb, so the ISR
+        // leaves it alone meanwhile (a brief dropout of the loop's
+        // reverb while it is kept; two blocks to be sure).
+        mix_block_ = isr_blocks_;
         mix_job_ = true;
         NextMixLayer();
         return true;
@@ -3096,6 +3115,7 @@ public:
             mix_filt_.Init(sr_);
             mix_warb_.Init(sr_);
             mix_del_.FullClear();
+            mix_rclear_ = true; // the reverb starts empty for each layer
             LayerFxParams(mix_rt_, lfx_[b].amt, lfx_[b].amt, &mix_filt_, &mix_warb_);
             const size_t len = loop_.Length();
             mix_left_ = (size_t)(sr_ * 3.f);
@@ -3103,12 +3123,20 @@ public:
             mix_wind_ = true;
             return;
         }
+        if(lrev_ != nullptr) lrev_->Clear(); // the live reverb starts again
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         mix_job_ = false;
         mix_done_ = true;
     }
     KID_SMALL void PollMixJob()
     {
         if(!mix_job_) return;
+        if((int32_t)(isr_blocks_ - mix_block_) < 2) return;
+        if(mix_rclear_)
+        {
+            if(lrev_ != nullptr) lrev_->Clear();
+            mix_rclear_ = false;
+        }
         const size_t len = loop_.Length();
         const int16_t* src = lvl_mem_[mix_lvl_];
         int16_t* dst = loop_mix_mem_;
@@ -3121,6 +3149,7 @@ public:
             LayerFxSample(f, l, r);
             l *= g;
             r *= g;
+            float ol = l * f.dry, or_ = r * f.dry;
             if(f.on & 8)
             {
                 const InterpolatedDelayLine::AudioSample d = mix_del_.Read();
@@ -3130,9 +3159,18 @@ public:
                     (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                     (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
                 mix_del_.Write(w);
-                l = l * f.dry + dl * .5f;
-                r = r * f.dry + dr * .5f;
+                ol += dl * .5f;
+                or_ += dr * .5f;
             }
+            if(f.on & 16)
+            {
+                float wl = l * f.rev, wr = r * f.rev;
+                lrev_->Process(&wl, &wr);
+                ol += wl;
+                or_ += wr;
+            }
+            l = ol;
+            r = or_;
             if(mix_wind_)
             {
                 if(++mix_pos_ >= len) mix_pos_ = 0;
@@ -3863,7 +3901,7 @@ public:
                 h.layer_vol[i] = (uint8_t)(1.5f + 100.f * LvlVol(i));
                 const LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
                 h.fx_page[i] = x.page;
-                for(int p = 0; p < 4; p++)
+                for(int p = 0; p < kFxPages; p++)
                     h.fx_amt[i][p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
             }
         }
@@ -4528,8 +4566,8 @@ public:
         {
             LvlVol(i) = h.layer_vol[i] ? (float)(h.layer_vol[i] - 1) * .01f : 1.f;
             LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
-            x.page = (uint8_t)(h.fx_page[i] % 4); // a version 1 file: zeros, none
-            for(int p = 0; p < 4; p++)
+            x.page = (uint8_t)(h.fx_page[i] % kFxPages); // a version 1 file: zeros, none
+            for(int p = 0; p < kFxPages; p++)
                 x.amt[p] = x.cur[p] = h.fx_amt[i][p] ? (float)(h.fx_amt[i][p] - 1) * (1.f / 254.f)
                                                      : FxNeutral(p);
         }
@@ -4611,7 +4649,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-36";
+    static constexpr const char* kKidFwTag = "controls-37";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -5459,6 +5497,7 @@ public:
 
         // --- master: the loop, with its echo (controls-36: the layers'
         // other effects are already on them) ---
+        RunLoopReverb(loop_l, loop_r, size); // before the echo clears the sends
         RunLoopEcho(loop_l, loop_r, size);
         for(size_t i = 0; i < size; i++)
         {
@@ -6301,7 +6340,7 @@ private:
         const float frac = (float)(fpos - (double)ipos);
         // Controls-23: the sum of the layers, each at its own gain, which
         // glides to its target over 10 ms so a layer never clicks on or off.
-        float nl = 0.f, nr = 0.f, el = 0.f, er = 0.f;
+        float nl = 0.f, nr = 0.f, el = 0.f, er = 0.f, rl = 0.f, rr = 0.f;
         const int n = isr_count_;
         const float step = 1.f / (float)kKidLoopXfadeFrames;
         for(int k = 0; k < n; k++)
@@ -6329,9 +6368,14 @@ private:
                 {
                     el += g * sl * f.echo;
                     er += g * sr * f.echo;
-                    sl *= f.dry;
-                    sr *= f.dry;
                 }
+                if(f.on & 16) // controls-37: its reverb send
+                {
+                    rl += g * sl * f.rev;
+                    rr += g * sr * f.rev;
+                }
+                sl *= f.dry;
+                sr *= f.dry;
                 sl *= 32768.f;
                 sr *= 32768.f;
             }
@@ -6346,6 +6390,8 @@ private:
         {
             lsend_l_[lsend_n_] = el;
             lsend_r_[lsend_n_] = er;
+            lrsend_l_[lsend_n_] = rl;
+            lrsend_r_[lsend_n_] = rr;
             lsend_n_++;
         }
         loop_pos_ += spd;
@@ -6369,33 +6415,42 @@ private:
     KID_SMALL void LayerFxParams(LayerFxRt& f, const float* a, const float* t, DjFilter* flt, Warble* w)
     {
         f.on = 0;
+        f.dry = 1.f;
         if(fx_bypassed_) return;
-        if(a[1] > .001f || t[1] > .001f)
+        const float lo = a[kFxLofi], fl = a[kFxFilter], wa = a[kFxWarble];
+        const float ec = a[kFxEcho], rv = a[kFxReverb];
+        if(lo > .001f || t[kFxLofi] > .001f)
         {
             f.on |= 1;
-            f.drive = 1.f + a[1] * 12.f;
-            f.q = powf(2.f, 16.f - a[1] * 10.f);
-            f.comp = 1.f - a[1] * .3f;
+            f.drive = 1.f + lo * 12.f;
+            f.q = powf(2.f, 16.f - lo * 10.f);
+            f.comp = 1.f - lo * .3f;
         }
-        if(fabsf(a[2] - .5f) > .001f || fabsf(t[2] - .5f) > .001f)
+        if(fabsf(fl - .5f) > .001f || fabsf(t[kFxFilter] - .5f) > .001f)
         {
             f.on |= 2;
             f.f = flt;
-            flt->SetControl(a[2]);
+            flt->SetControl(fl);
             flt->SetRes(filter_res_);
         }
-        if(a[3] > .001f || t[3] > .001f)
+        if(wa > .001f || t[kFxWarble] > .001f)
         {
             f.on |= 4;
             f.w = w;
-            w->SetFreq(a[3]);
+            w->SetFreq(wa);
             w->SetDepth(warble_depth_);
         }
-        if(ldel_ok_ && (a[0] > .001f || t[0] > .001f))
+        if(ldel_ok_ && (ec > .001f || t[kFxEcho] > .001f))
         {
             f.on |= 8;
-            f.echo = a[0];
-            f.dry = 1.f - a[0] * .25f;
+            f.echo = ec;
+            f.dry *= 1.f - ec * .25f;
+        }
+        if(lrev_ != nullptr && (rv > .001f || t[kFxReverb] > .001f))
+        {
+            f.on |= 16;
+            f.rev = rv * kKidReverbMix;
+            f.dry *= 1.f - f.rev;
         }
     }
     // Once a block, before the loop is read: each playing layer's effects.
@@ -6403,16 +6458,51 @@ private:
     void PrepLayerFx()
     {
         lsend_n_ = 0;
-        float mx = 0.f;
+        float mx = 0.f, mr = 0.f;
         for(int k = 0; k < isr_count_; k++)
         {
             const int b = BufIdx(isr_mem_[k]);
             LayerFx& x = lfx_[b];
-            for(int p = 0; p < 4; p++) daisysp::fonepole(x.cur[p], x.amt[p], .002f);
+            for(int p = 0; p < kFxPages; p++) daisysp::fonepole(x.cur[p], x.amt[p], .002f);
             LayerFxParams(isr_fx_[k], x.cur, x.amt, &lfilt_[b], &lwarb_[b]);
-            if((isr_fx_[k].on & 8) && isr_target_[k] > 0.f && x.cur[0] > mx) mx = x.cur[0];
+            if(isr_target_[k] <= 0.f) continue;
+            if((isr_fx_[k].on & 8) && x.cur[kFxEcho] > mx) mx = x.cur[kFxEcho];
+            if((isr_fx_[k].on & 16) && x.cur[kFxReverb] > mr) mr = x.cur[kFxReverb];
         }
         lbus_target_ = mx;
+        lrev_target_ = mr;
+    }
+    // controls-37: the loop's reverb, what the layers sent this block, at
+    // the loop's volume. It rings on 8 s after the last reverb is turned
+    // down, then is cleared. A keep's mixdown borrows it (mix_job_): the
+    // loop's reverb drops out meanwhile.
+    __attribute__((noinline))
+    void RunLoopReverb(float* ll, float* lr, size_t size)
+    {
+        if(lrev_ == nullptr || mix_job_) return;
+        if(lrev_target_ > .001f)
+            lrev_tail_ = (int32_t)(sr_ * 8.f);
+        else if(lrev_tail_ <= 0)
+        {
+            if(lrev_on_)
+            {
+                lrev_->Clear();
+                lrev_on_ = false;
+            }
+            return;
+        }
+        else
+            lrev_tail_ -= (int32_t)size;
+        lrev_on_ = true;
+        const float out = loop_vol_ * loop_decay_gain_;
+        for(size_t i = 0; i < size; i++)
+        {
+            float sl = i < lsend_n_ ? lrsend_l_[i] : 0.f;
+            float sr = i < lsend_n_ ? lrsend_r_[i] : 0.f;
+            lrev_->Process(&sl, &sr);
+            ll[i] += sl * out;
+            lr[i] += sr * out;
+        }
     }
     // The loop's echo: what the layers sent this block, at the loop's
     // volume. It rings on 4 s after the last echo is turned down, then is
@@ -6465,11 +6555,10 @@ private:
         warble_.Init(sr_);
         warble_.SetFreq(0.f);
         warble_.SetDepth(warble_depth_);
-        // Start from the page's own "off" so the new page fades in from
-        // no effect (the filter used to sweep up from dark low-pass).
-        fx_amount_cur_ = FxNeutral(fx_page_);
-        dly_amt_ = 0.f;
-        reverb_amt_ = 0.f;
+        // Start from each effect's own "off" so it fades in from no
+        // effect (the filter used to sweep up from dark low-pass).
+        for(int p = 0; p < kFxPages; p++) fx_cur_[p] = FxNeutral(p);
+        fx_echo_on_ = fx_rev_on_ = false;
         fx_active_ = false;
     }
 
@@ -6490,7 +6579,10 @@ public:
     inline uint32_t BakeCount() const { return bake_count_; }
     bool FxIsOn() const
     {
-        return !fx_bypassed_ && fabsf(fx_amount_[fx_page_] - FxNeutral(fx_page_)) > .001f;
+        if(fx_bypassed_) return false;
+        for(int p = 0; p < kFxPages; p++)
+            if(fabsf(fx_amount_[p] - FxNeutral(p)) > .001f) return true;
+        return false;
     }
     bool RequestBake(BakeKind k)
     {
@@ -6592,11 +6684,9 @@ public:
 private:
     void BakeStart()
     {
-        // The effect as set, from its start (no fade in).
+        // The effects as set, from their start (no fade in).
         ClearFxTails();
-        fx_amount_cur_ = fx_amount_[fx_page_];
-        dly_amt_ = fx_amount_cur_;
-        reverb_amt_ = fx_amount_cur_;
+        for(int p = 0; p < kFxPages; p++) fx_cur_[p] = fx_amount_[p];
         bake_w_ = 0;
         if(bake_kind_ == BakeKind::LOOP)
         {
@@ -6621,7 +6711,7 @@ private:
     }
     void BakeFinish()
     {
-        fx_amount_[fx_page_] = FxNeutral(fx_page_);
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
         ClearFxTails();
         if(bake_kind_ == BakeKind::TEMP) temp_.gen = temp_.gen + 1;
         bake_kind_ = BakeKind::NONE;
@@ -6640,36 +6730,59 @@ private:
     uint32_t bake_count_ = 0;
     bool store_bake_checked_ = false;
 private:
+    // controls-37 (Dec 5, Steve: "agree with your fx suggestions
+    // including stacking"): every effect set plays at once, as on a loop
+    // layer, in the order lo-fi, filter, warble, echo, reverb. Each
+    // glides to its own setting.
     void ApplyFx(float* l, float* r, size_t size)
     {
         if(fx_bypassed_)
             return; // all FX off, amounts preserved
-        const float amount = fx_amount_[fx_page_];
-        const float off = FxNeutral(fx_page_);
-        if(fabsf(amount - off) <= .001f && fabsf(fx_amount_cur_ - off) <= .001f)
+        bool any = false;
+        for(int p = 0; p < kFxPages; p++)
+        {
+            daisysp::fonepole(fx_cur_[p], fx_amount_[p], .002f);
+            const float off = FxNeutral(p);
+            if(fabsf(fx_amount_[p] - off) > .001f || fabsf(fx_cur_[p] - off) > .001f)
+                any = true;
+        }
+        if(!any)
         {
             // No effect. Once it has faded out, clear the echo and
-            // reverb, so turning it back up later doesn't replay
-            // what was in the delay line back then.
+            // reverb, so turning one back up later doesn't replay
+            // what was in it back then.
             if(fx_active_)
                 ClearFxTails();
             return;
         }
         fx_active_ = true;
-
-        daisysp::fonepole(fx_amount_cur_, amount, .002f);
-
-        if(fx_page_ == 0)
+        // Lo-fi, filter and warble as a layer's (bits 1, 2, 4).
+        LayerFxRt f;
+        LayerFxParams(f, fx_cur_, fx_amount_, &filter_, &warble_);
+        f.on &= 7;
+        // Echo: a ping-pong delay. Delay time adjustable (hold-and-rotate
+        // on knob 4, 0.1..1 s, default 0.375 s).
+        const float e = fx_cur_[kFxEcho];
+        const bool echo = e > .001f || fx_amount_[kFxEcho] > .001f;
+        if(!echo && fx_echo_on_) del_.FullClear(); // turned down: no replay
+        fx_echo_on_ = echo;
+        // Reverb: a big space, the wet share up to kKidReverbMix.
+        const float rv = fx_cur_[kFxReverb];
+        const bool rev = rv > .001f || fx_amount_[kFxReverb] > .001f;
+        if(!rev && fx_rev_on_) reverb_->Clear();
+        fx_rev_on_ = rev;
+        if(rev)
         {
-            // Echo: delay + reverb. Delay time adjustable (hold-and-
-            // rotate on knob 4, 0.1..1 s, default 0.375 s).
-            daisysp::fonepole(dly_amt_, fx_amount_cur_, .002f);
-            daisysp::fonepole(reverb_amt_, fx_amount_cur_, .002f);
-            reverb_->SetAmount(reverb_amt_ * reverb_amt_ * .5f);
-            reverb_->SetTime(.6f);
-            for(size_t i = 0; i < size; i++)
+            reverb_->SetAmount(rv * kKidReverbMix);
+            reverb_->SetTime(kKidReverbTime);
+        }
+        const float fb = e * .6f;
+        const float wet = e * .5f;
+        for(size_t i = 0; i < size; i++)
+        {
+            if(f.on) LayerFxSample(f, l[i], r[i]);
+            if(echo)
             {
-                const float fb = dly_amt_ * .6f;
                 const InterpolatedDelayLine::AudioSample d = del_.Read();
                 const float dl = s162f(d.l), dr = s162f(d.r);
                 const float mono = (l[i] + r[i]) * .5f;
@@ -6678,48 +6791,10 @@ private:
                     (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                     (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
                 del_.Write(w);
-                const float wet = dly_amt_ * .5f;
                 l[i] = l[i] * (1.f - wet * .5f) + dl * wet;
                 r[i] = r[i] * (1.f - wet * .5f) + dr * wet;
-                reverb_->Process(&l[i], &r[i]);
             }
-        }
-        else if(fx_page_ == 1)
-        {
-            // Lo-fi: saturation + bit crush.
-            const float drive = 1.f + fx_amount_cur_ * 12.f;
-            const float bits = 16.f - fx_amount_cur_ * 10.f; // -> 6 bits at max
-            const float q = powf(2.f, bits);
-            const float comp = 1.f - fx_amount_cur_ * .3f;
-            for(size_t i = 0; i < size; i++)
-            {
-                float sl = daisysp::SoftClip(l[i] * drive);
-                float sr = daisysp::SoftClip(r[i] * drive);
-                sl = roundf(sl * q) / q;
-                sr = roundf(sr * q) / q;
-                l[i] = sl * comp;
-                r[i] = sr * comp;
-            }
-        }
-        else if(fx_page_ == 2)
-        {
-            // Filter: DJ filter, 0 = dark low-pass, .5 = open, 1 = bright
-            // high-pass. Resonance adjustable (hold-and-rotate on knob 4,
-            // 0..0.9, default 0.35).
-            filter_.SetControl(fx_amount_cur_);
-            filter_.SetRes(filter_res_);
-            for(size_t i = 0; i < size; i++)
-                filter_.Process(l[i], r[i], &l[i], &r[i]);
-        }
-        else
-        {
-            // Warble: wobbly pitch / chorus (TAPE's menu-only effect,
-            // promoted to a 4th magic page). Amount = mix + how often
-            // (SetFreq); depth = the pitch excursion (hold-and-rotate
-            // on knob 4, 0..1, default 1 = the full 100–980 range).
-            warble_.SetFreq(fx_amount_cur_);
-            for(size_t i = 0; i < size; i++)
-                warble_.Process(l[i], r[i], &l[i], &r[i]);
+            if(rev) reverb_->Process(&l[i], &r[i]);
         }
     }
 
@@ -7005,13 +7080,13 @@ private:
     KID_SMALL void ResetBufFx(int b)
     {
         LayerFx& x = lfx_[b];
-        for(int p = 0; p < 4; p++) x.amt[p] = x.cur[p] = FxNeutral(p);
+        for(int p = 0; p < kFxPages; p++) x.amt[p] = x.cur[p] = FxNeutral(p);
         x.page = 0;
         fx_gen_++;
     }
     KID_SMALL bool BufFxOn(int b) const
     {
-        for(int p = 0; p < 4; p++)
+        for(int p = 0; p < kFxPages; p++)
             if(fabsf(lfx_[b].amt[p] - FxNeutral(p)) > .001f) return true;
         return false;
     }
@@ -7072,7 +7147,7 @@ private:
     float tempo_bpm_ = kKidTempoDefBpm;
     float loop_tempo_bpm_ = kKidTempoDefBpm;
     int   fx_page_ = 0;
-    float fx_amount_[4] = {0.f, 0.f, .5f, 0.f};
+    float fx_amount_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
     bool  fx_active_ = false; // an effect was audible (tails to clear)
     bool  fx_bypassed_ = false;
     float delay_time_ = kKidDelayDefSec; // echo delay time, seconds (main loop)
@@ -7130,8 +7205,8 @@ private:
     uint32_t undo_count_ = 0;
 
     // FX slew state (ISR only)
-    float fx_amount_cur_ = 0.f;
-    float dly_amt_ = 0.f, reverb_amt_ = 0.f;
+    float fx_cur_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f}; // as played (glides)
+    bool  fx_echo_on_ = false, fx_rev_on_ = false;
 
     // Recording (ISR writes temp_/loop_ lengths; main loop reads flags)
     bool recording_ = false;
@@ -7254,6 +7329,11 @@ private:
     InterpolatedDelayLine ldel_, mix_del_;
     bool     ldel_ok_ = false;
     float    lsend_l_[64], lsend_r_[64];
+    float    lrsend_l_[64], lrsend_r_[64]; // controls-37: the reverb sends
+    daisysp::Reverb* lrev_ = nullptr;      // the loop's reverb
+    float    lrev_target_ = 0.f;
+    int32_t  lrev_tail_ = 0;
+    bool     lrev_on_ = false;
     size_t   lsend_n_ = 0;
     float    lbus_lvl_ = 0.f, lbus_target_ = 0.f;
     int32_t  lbus_tail_ = 0;
@@ -7262,6 +7342,8 @@ private:
     // pass, one layer at a time (a layer's effects are its own).
     bool     mix_job_ = false, mix_done_ = false;
     bool     mix_wind_ = false;
+    bool     mix_rclear_ = false;
+    uint32_t mix_block_ = 0;
     int      mix_lvl_ = -1;
     size_t   mix_pos_ = 0, mix_left_ = 0;
     float    mix_g_[kKidLoopLevels];

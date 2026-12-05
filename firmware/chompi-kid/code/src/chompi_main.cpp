@@ -35,6 +35,7 @@ SdmmcHandler sdmmc;
 FatFSInterface fsi;
 
 daisysp::Reverb DSY_DTCMRAM_BSS reverb;
+daisysp::Reverb loop_reverb; // controls-37: the loop's own reverb (SRAM)
 chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS del_mem[kKidDelayFrames];
 // controls-36: the loop's own echo, and the one a keep renders with.
 chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS loop_del_mem[kKidDelayFrames];
@@ -183,7 +184,7 @@ int main(void)
                 &stream_mem[0],
                 &preroll_mem[0],
                 &undo_mem[0]);
-    engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0]);
+    engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0], &loop_reverb);
 
     now = daisy::System::GetNow();
     uit = now;

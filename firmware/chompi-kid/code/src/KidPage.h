@@ -77,8 +77,9 @@
  *    - Knobs 2/3: start / end of the picked loop, the waiting sound, or
  *      the picked sound. A tap on either flips both to the fades
  *      (attack / decay) for 5 s. On the theremin: wobble and ring.
- *    - Knob 4: effect amount; tap for the next effect (echo, lo-fi,
- *      filter, warble); press and turn for its second setting. On the
+ *    - Knob 4: effect amount; tap for the next effect (echo, warble,
+ *      reverb, lo-fi, filter: controls-37); every effect set plays at
+ *      once, stacked; press and turn for its second setting. On the
  *      loop it edits one layer's own effects, played live and kept with
  *      the loop: the newest layer, or one long-pressed under held yellow
  *      (controls-36); its 2 s hold resets just that layer's.
@@ -128,7 +129,7 @@ namespace chompi
 
             tempo_pos_ = .5f; // 100 BPM (60 + .5 * 80)
             fx_page_ = 0;
-            for(int p = 0; p < 4; p++)
+            for(int p = 0; p < kFxPages; p++)
                 fx_amount_pos_[p] = KidEngine::FxNeutral(p);
             master_vol_ = .7f;
             loop_vol_ = .8f;
@@ -600,7 +601,7 @@ namespace chompi
                 {
                     if(KnobRelease(3, now) && !engine_->IsBaking())
                     {
-                        fx_page_ = (fx_page_ + 1) % 4;
+                        fx_page_ = (fx_page_ + 1) % kFxPages;
                         engine_->SetFxPage(fx_page_);
                         // Each page remembers its own amount: the knob
                         // follows the new page.
@@ -850,18 +851,18 @@ namespace chompi
                 // Hold-and-rotate on knob 4: on the echo page it adjusts
                 // the delay time (0.1..1 s); on the filter page it
                 // adjusts the resonance (0..0.9); on the warble page it
-                // adjusts the tape modulation depth (0..1). On the lo-fi
-                // page it does nothing. Either way the turn is momentary
-                // — the knob goes back to FX amount on release, and the
-                // turn suppresses the page cycle, the bypass, and the
-                // reset for this hold.
-                if(fx_page_ == 0)
+                // adjusts the tape modulation depth (0..1). On the reverb
+                // and lo-fi pages it does nothing. Either way the turn is
+                // momentary — the knob goes back to FX amount on release,
+                // and the turn suppresses the page cycle, the bypass, and
+                // the reset for this hold.
+                if(fx_page_ == kFxEcho)
                     engine_->SetDelayTime(engine_->GetDelayTime()
                                           + (float)turns * 0.009f);
-                else if(fx_page_ == 2)
+                else if(fx_page_ == kFxFilter)
                     engine_->SetFilterRes(engine_->GetFilterRes()
                                           + (float)turns * 0.009f);
-                else if(fx_page_ == 3)
+                else if(fx_page_ == kFxWarble)
                     engine_->SetWarbleDepth(engine_->GetWarbleDepth()
                                             + (float)turns * 0.01f);
                 return true;
@@ -1187,7 +1188,7 @@ namespace chompi
                     // FX amount for the current page (each page keeps its own).
                     // The filter page stops just above 0: a stored 0 means
                     // an old, never-touched filter (see ApplySoundSettings).
-                    if(fx_page_ == 2 && enc_values_[3] < kFilterFloor)
+                    if(fx_page_ == kFxFilter && enc_values_[3] < kFilterFloor)
                         enc_values_[3] = kFilterFloor;
                     fx_amount_pos_[fx_page_] = enc_values_[3];
                     engine_->SetFxAmount(fx_page_, enc_values_[3]);
@@ -1337,7 +1338,7 @@ namespace chompi
                     // controls-36: on the loop, only the layer knob 4
                     // edits goes back to none.
                     const bool layer = engine_->FxBuf() >= 0;
-                    for(int p = 0; p < 4; p++)
+                    for(int p = 0; p < kFxPages; p++)
                     {
                         fx_amount_pos_[p] = KidEngine::FxNeutral(p);
                         engine_->SetFxAmount(p, fx_amount_pos_[p]);
@@ -1699,7 +1700,7 @@ namespace chompi
                 // one's page and amount.
                 seen_fx_key_ = engine_->FxKey();
                 fx_page_ = engine_->GetFxPage();
-                for(int p = 0; p < 4; p++) fx_amount_pos_[p] = engine_->GetFxAmount(p);
+                for(int p = 0; p < kFxPages; p++) fx_amount_pos_[p] = engine_->GetFxAmount(p);
                 enc_values_[3] = fx_amount_pos_[fx_page_];
             }
             // ---- a loop key landed back in the looper (controls-26) ----
@@ -3012,8 +3013,9 @@ namespace chompi
         }
 
         // FX-knob colour: the page sets the hue family, the amount the
-        // brightness. Page 0 echo teal->blue, 1 lo-fi yellow->orange->red,
-        // 2 filter purple->pink->white, 3 warble dark green->bright green.
+        // brightness. Echo teal->blue, warble dark green->bright green,
+        // reverb lilac->white, lo-fi yellow->orange->red, filter
+        // purple->pink->white (controls-37 page order).
         static void FxColor(int page, float amt, float* r, float* g, float* b)
         {
             static const float teal[3] = {0.f, 1.f, .8f};
@@ -3026,30 +3028,31 @@ namespace chompi
             static const float white[3] = {1.f, 1.f, 1.f};
             static const float dark_green[3] = {0.f, .3f, .1f};
             static const float bright_green[3] = {0.f, 1.f, .3f};
-            if(page == 0)
+            static const float lilac[3] = {.55f, .45f, 1.f};
+            if(page == kFxEcho)
                 Lerp3(amt, teal, blue, r, g, b);
-            else if(page == 1)
+            else if(page == kFxWarble)
+                Lerp3(amt, dark_green, bright_green, r, g, b);
+            else if(page == kFxReverb)
+                Lerp3(amt, lilac, white, r, g, b);
+            else if(page == kFxLofi)
             {
                 if(amt < .5f)
                     Lerp3(amt * 2.f, yellow, orange, r, g, b);
                 else
                     Lerp3((amt - .5f) * 2.f, orange, red, r, g, b);
             }
-            else if(page == 2)
+            else
             {
                 if(amt < .5f)
                     Lerp3(amt * 2.f, purple, pink, r, g, b);
                 else
                     Lerp3((amt - .5f) * 2.f, pink, white, r, g, b);
             }
-            else
-            {
-                Lerp3(amt, dark_green, bright_green, r, g, b);
-            }
             // Amount also drives brightness: dry is dim, wet is bright.
             // The filter's dry is the middle, so its brightness is how
             // far the knob is from there.
-            const float wet = page == 2 ? fabsf(amt - .5f) * 2.f : amt;
+            const float wet = page == kFxFilter ? fabsf(amt - .5f) * 2.f : amt;
             const float bright = .15f + .85f * wet;
             *r *= bright;
             *g *= bright;
@@ -4242,7 +4245,7 @@ namespace chompi
         float enc_values_[6] = {.5f, 0.f, 0.f, 0.f, .5f, .7f};
         float tempo_pos_ = .5f; // 0..1 -> 60..140 BPM (knob 1, recording)
         int fx_page_ = 0;
-        float fx_amount_pos_[4] = {0.f, 0.f, 0.f, 0.f}; // per-page amounts
+        float fx_amount_pos_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f}; // per-page amounts
         float master_vol_ = .7f;
         float loop_vol_ = .8f;
         float sample_vol_ = 1.f;

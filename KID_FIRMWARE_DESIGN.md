@@ -6,7 +6,17 @@
 **Status:** Built and running on the device (`firmware/chompi-kid`). This brief started as the Nov 27 design; sections 2-10 are kept as the design record and show the decisions as they were made. Where they disagree with the firmware, the firmware and the "Current state" section below win.
 **Date:** 2026-11-27 (design), updated 2026-12-05 (controls-33)
 
-## Current state (Dec 5, controls-36)
+## Current state (Dec 5, controls-37)
+
+- **controls-37** (Steve Dec 5: "agree with your fx suggestions including stacking"; not yet tried on the device):
+  - Knob 4's pages, most fun first: echo (delay only), warble, reverb, lo-fi, filter. Tap steps through them; each keeps its own amount.
+  - Reverb is its own effect now (it used to ride with the echo). Its colour is lilac to white.
+  - CHOMPI's sound plays every effect that is turned up, stacked: lo-fi, filter, warble, echo, reverb. A page change no longer cuts tails. Keeping a sound bakes them all, then every page goes back to none.
+  - Loop layers have a reverb send into a second, loop-only reverb (SRAM, 64 KB), like the shared loop echo. Keeping a loop renders the reverb into the key's mix using that same reverb, so the loop's live reverb drops out for the moment the mix is made.
+  - .lay header v2 now stores five amounts per level (still 128 bytes; v2 never shipped).
+  - Press and turn: echo = delay time, warble = depth, filter = resonance; reverb and lo-fi have none.
+
+### Earlier: controls-36
 
 - **controls-36** (Steve Dec 5: "Do that"; not yet tried on the device; code space 91.4%):
   - **Each layer keeps its own effects, played live.** A loop is never baked any more. While the knobs are on the loop, knob 4 edits one layer: the newest, or the one picked with a long press under held yellow (as for its volume). Each layer has its own lo-fi, filter and warble, and its own echo amount, which sends that layer into the loop's one shared echo (a ping-pong delay like CHOMPI's, without the reverb; its feedback follows the highest echo among the layers heard). The knob shows that layer's page and amount; a tap on knob 4 changes its page, and the other pages it has set keep playing. Holding knob 4 puts only that layer's effects back to none (the delay time, resonance and depth stay). A new layer starts dry. Muting a layer stops its echo send; the echo rings out, and is cleared 4 s after the last echo is turned down.
