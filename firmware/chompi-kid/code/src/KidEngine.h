@@ -281,6 +281,32 @@ struct KidSlotMeta
     KidSoundSettings settings;
 };
 
+// ---- a kept loop's layers on the card (controls-26) ------------------------
+// Dec 5, Steve: "Look into it", then "Build it": a loop kept on a key also
+// keeps its layers, so CHOMPI, then that key, puts it back in the looper
+// with every layer (muted ones too) and its trim. kid_NN.lay holds this
+// header, then each kept level, oldest first, the whole loop each
+// (length_frames stereo int16 frames). kid_NN.wav (the loop as heard,
+// trimmed) is still what a tap on the key streams.
+struct KidLayerFileHeader
+{
+    char     magic[4];      // "KLAY"
+    uint32_t version;       // 1
+    uint32_t count;         // levels kept (first loop + layers), 1..9
+    uint32_t mask;          // which levels are on
+    uint32_t length_frames; // the whole loop, every level
+    uint32_t start_frame;   // trim window
+    uint32_t end_frame;
+    uint32_t auto_end;      // auto trim's end (0 = the whole loop)
+    uint32_t beat_frames;   // the loop's beat
+    float    tempo_bpm;
+    float    loop_vol;
+    uint8_t  fx_pre;
+    uint8_t  reserved8[3];
+    uint32_t reserved[4];
+};
+static_assert(sizeof(KidLayerFileHeader) == 64, "layer file header is 64 bytes");
+
 // ---- stream channel (loop-sourced slot playback) ---------------------------
 // One per voice (at most kKidMaxPoly). The main loop (PollStreams) fills
 // the two chunk buffers from the slot's WAV file; the ISR only reads them.
@@ -1059,6 +1085,7 @@ public:
     inline bool GetFxBypass() const { return fx_bypassed_; }
     inline void SetMasterVol(float v) { master_vol_target_ = daisysp::fclamp(v, 0.f, 1.f) * kKidMasterGainCap; }
     inline void SetLoopVol(float v)   { loop_vol_target_ = daisysp::fclamp(v, 0.f, 1.f); }
+    inline float GetLoopVolTarget() const { return loop_vol_target_; }
     // Loop decay, 0..1 (default 0 = off). Set by holding knob 5 and
     // turning it while the loop is paused; live — the next wrap uses
     // the new amount. Session-only (resets to 0 on a new loop).
@@ -2207,6 +2234,7 @@ public:
     // discarded. The metronome blink starts at that first note, not here.
     void StartLoopRecord()
     {
+        if(LoopLocked()) return; // controls-26: the loop is going to or from a key
         loop_.Clear();
         // (A loop being written to a key is written from the mixdown
         // buffer, never a layer, so a new loop can't overwrite the file.)
@@ -2497,6 +2525,7 @@ public:
     void StartOverdub()
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
+        if(LoopLocked()) return; // controls-26: its levels are being written
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
@@ -3218,10 +3247,15 @@ public:
             store_src_ = &dst;
             store_src_offset_ = 0;
             store_total_frames_ = frames;
+            lay_store_ = false;
         }
         else // LOOP: streamed from SD. The stored file is the loop as heard
              // (its trim window); the slot keeps no RAM copy.
         {
+            // A layer being recorded is finished first, so the layers
+            // written to the card are the ones heard.
+            if(loop_state_ == KidLoopState::OVERDUBBING)
+                StopOverdub();
             dst.Clear();
             meta = KidSlotMeta();
             meta.source = KidSlotSource::LOOP;
@@ -3250,6 +3284,27 @@ public:
             store_src_ = &loop_store_view_;
             store_src_offset_ = loop_start_frame_;
             store_total_frames_ = loop_end_frame_ - loop_start_frame_;
+            // controls-26: then every kept level, muted ones too, the
+            // whole loop each, so the key can go back in the looper.
+            lay_store_ = true;
+            lay_phase_ = false;
+            lay_count_ = lvl_count_;
+            for(int i = 0; i < kKidLoopLevels; i++)
+                lay_src_[i] = i < lvl_count_ ? lvl_mem_[i] : nullptr;
+            KidLayerFileHeader& h = lay_hdr_;
+            memset(&h, 0, sizeof(h));
+            memcpy(h.magic, "KLAY", 4);
+            h.version = 1;
+            h.count = (uint32_t)lvl_count_;
+            h.mask = lay_mask_;
+            h.length_frames = (uint32_t)loop_.Length();
+            h.start_frame = (uint32_t)loop_start_frame_;
+            h.end_frame = (uint32_t)loop_end_frame_;
+            h.auto_end = (uint32_t)loop_auto_end_;
+            h.beat_frames = (uint32_t)loop_bf_;
+            h.tempo_bpm = loop_tempo_bpm_;
+            h.loop_vol = loop_vol_target_;
+            h.fx_pre = loop_fx_pre_ ? 1 : 0;
         }
 
         // Write the WAV in the background (tmp file, then rename, so a power
@@ -3258,8 +3313,10 @@ public:
         snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(slot + 1));
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
         strcpy(store_final_name_, name);
+        store_t0_ = daisy::System::GetNow();
         if(f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
         {
+            lay_store_ = false;
             // The RAM copy (TEMP) already done; the slot plays fine, it just
             // won't survive a power cycle. Show it as a failure so the
             // missing save is visible (red flash on the slot key).
@@ -3327,6 +3384,7 @@ public:
         undo_meta_ = slot_meta_[slot];
         undo_.Clear();
         undo_file_ = false; // an older backup's file is stale now
+        undo_lay_ = false;
         undo_edit_ = true;
         undo_slot_ = slot;
     }
@@ -3340,6 +3398,13 @@ public:
         CloseSlotStreams(slot);
         f_unlink(kUndoFile);
         undo_file_ = f_rename(name, kUndoFile) == FR_OK;
+        // A kept loop's layers go with it (controls-26).
+        {
+            char lay[16];
+            LayName(lay, slot);
+            f_unlink(kUndoLay);
+            undo_lay_ = f_rename(lay, kUndoLay) == FR_OK;
+        }
         undo_.Clear();
         const KidBuffer& src = slots_[slot];
         if(undo_.mem != nullptr && src.Length() > 0)
@@ -3401,6 +3466,18 @@ public:
         if(had)
             f_rename(kUndoSwap, kUndoFile);
         undo_file_ = had;
+        {
+            // A loop's layers swap with it (controls-26).
+            char lay[16];
+            LayName(lay, slot);
+            f_unlink(kUndoLaySwap);
+            const bool had_lay = f_rename(lay, kUndoLaySwap) == FR_OK;
+            if(undo_lay_)
+                f_rename(kUndoLay, lay);
+            if(had_lay)
+                f_rename(kUndoLaySwap, kUndoLay);
+            undo_lay_ = had_lay;
+        }
         // Nothing was on the key (an undone clear): nothing to swap back.
         if(undo_meta_.source == KidSlotSource::EMPTY)
         {
@@ -3409,6 +3486,9 @@ public:
             if(undo_file_)
                 f_unlink(kUndoFile);
             undo_file_ = false;
+            if(undo_lay_)
+                f_unlink(kUndoLay);
+            undo_lay_ = false;
         }
         // The sound back on the key is the active one.
         selected_slot_ = slot;
@@ -3465,8 +3545,11 @@ public:
     // (or when no store is pending).
     bool PollStore()
     {
+        PollLoopReopen(); // controls-26: a loop key read back runs here too
         if(!store_active_)
             return true;
+        if(lay_phase_)
+            return PollLayerStore();
 
         const size_t left = store_total_frames_ - store_frames_written_;
         size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
@@ -3491,6 +3574,7 @@ public:
                 f_unlink(tmp);
                 store_active_ = false;
                 store_kind_ = StoreKind::NONE;
+                lay_store_ = false;
                 SetStoreResult(StoreResult::FAIL, store_slot_,
                                daisy::System::GetNow() + kStoreFailMs);
                 return true;
@@ -3507,18 +3591,299 @@ public:
             char tmp[16];
             snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
             f_rename(tmp, store_final_name_);
-            store_active_ = false;
-            store_kind_ = StoreKind::NONE;
-            // The slot's source/boundaries are now on disk. If the
-            // metadata can't be written, the save failed as far as a
-            // power cycle is concerned: show it.
-            save_reason_ = "store";
-            const bool saved = SaveSlotMetaOrRetry();
-            SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, store_slot_,
-                           daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
+            store_wav_ms_ = daisy::System::GetNow() - store_t0_;
+            // controls-26: a loop goes on to write its layers.
+            if(lay_store_ && BeginLayerStore())
+                return false;
+            if(!lay_store_)
+            {
+                // A sound, not a loop: no layers may be left from before.
+                char lay[16];
+                LayName(lay, store_slot_);
+                f_unlink(lay);
+            }
+            FinishStore();
             return true;
         }
         return false;
+    }
+    static void LayName(char* out, int slot)
+    {
+        snprintf(out, 16, "kid_%02d.lay", (int)(uint8_t)(slot + 1));
+    }
+    // The key's file (and its layers) are on the card: save the metadata.
+    // If it can't be written, the save failed as far as a power cycle is
+    // concerned: show it.
+    void FinishStore()
+    {
+        store_active_ = false;
+        store_kind_ = StoreKind::NONE;
+        lay_phase_ = false;
+        if(lay_store_)
+        {
+            // The card's real speed (controls-26), for kid_log.txt.
+            const uint32_t all_ms = daisy::System::GetNow() - store_t0_;
+            const uint32_t mix_kb = (uint32_t)(store_total_frames_ * 4 / 1024);
+            const uint32_t lay_kb = (uint32_t)((uint64_t)lay_count_ * lay_hdr_.length_frames * 4 / 1024);
+            const uint32_t lay_ms = all_ms - store_wav_ms_;
+            char line[112];
+            snprintf(line, sizeof(line),
+                     "loop key %d saved: mix %lu KB in %lu ms, %d levels %lu KB in %lu ms\r\n",
+                     store_slot_ + 1, (unsigned long)mix_kb, (unsigned long)store_wav_ms_,
+                     lay_count_, (unsigned long)lay_kb, (unsigned long)lay_ms);
+            QueueLog(line);
+        }
+        lay_store_ = false;
+        save_reason_ = "store";
+        const bool saved = SaveSlotMetaOrRetry();
+        SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, store_slot_,
+                       daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
+    }
+    // controls-26: open kid_NN.lyt and write the header. False if the
+    // card won't take it (the key still plays the mix; it just reopens
+    // as one level).
+    bool BeginLayerStore()
+    {
+        char tmp[16], lay[16];
+        snprintf(tmp, sizeof(tmp), "kid_%02d.lyt", (int)(uint8_t)(store_slot_ + 1));
+        LayName(lay, store_slot_);
+        f_unlink(lay); // the old layers belong to the old sound
+        UINT bw = 0;
+        if(f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+        {
+            QueueLog("loop layers: open failed\r\n");
+            lay_store_ = false;
+            return false;
+        }
+        if(f_write(&store_file_, &lay_hdr_, sizeof(lay_hdr_), &bw) != FR_OK
+           || bw != sizeof(lay_hdr_))
+        {
+            f_close(&store_file_);
+            f_unlink(tmp);
+            QueueLog("loop layers: header write failed\r\n");
+            lay_store_ = false;
+            return false;
+        }
+        lay_phase_ = true;
+        lay_idx_ = 0;
+        lay_frames_ = 0;
+        return true;
+    }
+    bool PollLayerStore()
+    {
+        char tmp[16], lay[16];
+        snprintf(tmp, sizeof(tmp), "kid_%02d.lyt", (int)(uint8_t)(store_slot_ + 1));
+        LayName(lay, store_slot_);
+        const size_t len = lay_hdr_.length_frames;
+        if(lay_idx_ < lay_count_ && len > 0)
+        {
+            const size_t left = len - lay_frames_;
+            const size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
+            UINT bw = 0;
+            const FRESULT wr = f_write(&store_file_, &lay_src_[lay_idx_][lay_frames_ * 2],
+                                       want * 4, &bw);
+            if(wr != FR_OK || bw == 0)
+            {
+                f_close(&store_file_);
+                f_unlink(tmp);
+                QueueLog("loop layers: write failed (the key keeps the mix)\r\n");
+                lay_store_ = false;
+                FinishStore();
+                return true;
+            }
+            lay_frames_ += bw / 4;
+            if(lay_frames_ >= len)
+            {
+                lay_idx_++;
+                lay_frames_ = 0;
+            }
+        }
+        if(lay_idx_ >= lay_count_ || len == 0)
+        {
+            f_sync(&store_file_);
+            f_close(&store_file_);
+            f_unlink(lay);
+            f_rename(tmp, lay);
+            FinishStore();
+            return true;
+        }
+        return false;
+    }
+    // controls-26: the looper's buffers are being written to a key or read
+    // back from one: no new loop or layer until it's done.
+    inline bool LoopLocked() const
+    {
+        return (store_active_ && lay_store_) || reopen_active_ || reopen_request_slot_ >= 0;
+    }
+    inline bool IsLoopReopening() const { return reopen_active_ || reopen_request_slot_ >= 0; }
+    inline int GetReopenSlot() const { return reopen_active_ ? reopen_slot_ : reopen_request_slot_; }
+    inline uint32_t LoopReopenCount() const { return reopen_count_; }
+    // controls-26: CHOMPI, then a kept loop's key: put it back in the
+    // looper (any context; the main loop reads it). The loop playing now
+    // is replaced. False if the key holds no loop or the card is busy.
+    bool RequestLoopReopen(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots
+           || slot_meta_[slot].source != KidSlotSource::LOOP
+           || store_active_ || store_request_slot_ >= 0 || IsLoadingSlots()
+           || IsLoopReopening())
+            return false;
+        reopen_request_slot_ = slot;
+        return true;
+    }
+    void PollLoopReopen()
+    {
+        if(reopen_request_slot_ >= 0 && !reopen_active_)
+            BeginLoopReopen();
+        else if(reopen_active_)
+            ReadLoopReopen();
+    }
+    void BeginLoopReopen()
+    {
+        const int slot = reopen_request_slot_;
+        reopen_slot_ = slot;
+        reopen_t0_ = daisy::System::GetNow();
+        // The loop playing now goes; nothing reads its buffers after this
+        // (the first read waits a few ms, so the ISR is past any block
+        // that still wrote to them).
+        StopAllVoices();
+        ClearLoop();
+        reopen_start_at_ = reopen_t0_ + 3;
+        KidLayerFileHeader& h = reopen_hdr_;
+        memset(&h, 0, sizeof(h));
+        bool ok = false;
+        reopen_flat_ = false;
+        char name[16];
+        LayName(name, slot);
+        if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
+        {
+            UINT br = 0;
+            if(f_read(&reopen_file_, &h, sizeof(h), &br) == FR_OK && br == sizeof(h)
+               && memcmp(h.magic, "KLAY", 4) == 0 && h.version == 1
+               && h.count >= 1 && h.count <= (uint32_t)kKidLoopLevels
+               && h.length_frames > 0 && h.length_frames <= kKidLoopFrames
+               && h.end_frame <= h.length_frames && h.start_frame < h.end_frame
+               && f_size(&reopen_file_) >= sizeof(h) + (FSIZE_t)h.count * h.length_frames * 4)
+                ok = true;
+            else
+                f_close(&reopen_file_);
+        }
+        if(!ok)
+        {
+            // No layers kept (a loop key from before controls-26): the mix
+            // comes back as the first loop, one level.
+            snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+            uint32_t bytes = 0;
+            if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
+            {
+                if(ParseWavHeader(&reopen_file_, &bytes) && bytes >= 4)
+                {
+                    size_t frames = bytes / 4;
+                    if(frames > kKidLoopFrames) frames = kKidLoopFrames;
+                    memcpy(h.magic, "KLAY", 4);
+                    h.version = 1;
+                    h.count = 1;
+                    h.mask = 1;
+                    h.length_frames = (uint32_t)frames;
+                    h.start_frame = 0;
+                    h.end_frame = (uint32_t)frames;
+                    h.auto_end = 0;
+                    h.beat_frames = (uint32_t)BeatFrames(tempo_bpm_);
+                    h.tempo_bpm = tempo_bpm_;
+                    h.loop_vol = loop_vol_target_;
+                    h.fx_pre = 0;
+                    reopen_flat_ = true;
+                    ok = true;
+                }
+                else
+                    f_close(&reopen_file_);
+            }
+        }
+        reopen_request_slot_ = -1;
+        if(!ok)
+        {
+            QueueLog("loop key reopen: no file\r\n");
+            SetStoreResult(StoreResult::FAIL, slot, daisy::System::GetNow() + kStoreFailMs);
+            return;
+        }
+        reopen_idx_ = 0;
+        reopen_frames_ = 0;
+        reopen_active_ = true;
+    }
+    void ReadLoopReopen()
+    {
+        if((int32_t)(daisy::System::GetNow() - reopen_start_at_) < 0)
+            return;
+        const KidLayerFileHeader& h = reopen_hdr_;
+        const size_t len = h.length_frames;
+        const size_t left = len - reopen_frames_;
+        const size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
+        UINT br = 0;
+        const FRESULT fr = f_read(&reopen_file_, &lvl_mem_[reopen_idx_][reopen_frames_ * 2],
+                                  want * 4, &br);
+        if(fr != FR_OK || br != want * 4)
+        {
+            f_close(&reopen_file_);
+            reopen_active_ = false;
+            QueueLog("loop key reopen: read failed\r\n");
+            SetStoreResult(StoreResult::FAIL, reopen_slot_, daisy::System::GetNow() + kStoreFailMs);
+            return;
+        }
+        reopen_frames_ += want;
+        if(reopen_frames_ < len)
+            return;
+        reopen_frames_ = 0;
+        if(++reopen_idx_ < (int)h.count)
+            return;
+        f_close(&reopen_file_);
+        FinishLoopReopen();
+    }
+    // Every level is in: the loop plays from the top of its window, as it
+    // was kept (layers on and off, trim, beat, volume).
+    void FinishLoopReopen()
+    {
+        const KidLayerFileHeader& h = reopen_hdr_;
+        loop_pos_ = (double)h.start_frame;
+        loop_start_frame_ = h.start_frame;
+        loop_end_frame_ = h.end_frame;
+        loop_auto_end_ = h.auto_end <= h.length_frames ? h.auto_end : 0;
+        loop_bf_ = h.beat_frames > 0 ? h.beat_frames : BeatFrames(tempo_bpm_);
+        loop_tempo_bpm_ = h.tempo_bpm > 0.f ? h.tempo_bpm
+                          : (loop_bf_ > 0 ? sr_ * 60.f / (float)loop_bf_ : tempo_bpm_);
+        loop_start_beat_ = 0;
+        loop_end_beat_ = loop_bf_ > 0 ? (int)(h.length_frames / loop_bf_) : 1;
+        if(loop_end_beat_ < 1) loop_end_beat_ = 1;
+        loop_fx_pre_ = h.fx_pre != 0;
+        if(h.loop_vol > 0.f) loop_vol_target_ = daisysp::fclamp(h.loop_vol, 0.f, 1.f);
+        loop_speed_eff_ = 1.f;
+        loop_speed_target_ = 1.f;
+        loop_pause_pending_ = false;
+        loop_decay_gain_ = 1.f;
+        loop_scrub_ = 0.f;
+        loop_scrub_turns_ = 0.f;
+        close_pending_ = false;
+        loop_trim_pending_ = false;
+        lvl_count_ = (int)h.count;
+        uint16_t mask = (uint16_t)(h.mask & ((1u << lvl_count_) - 1u));
+        lay_overdub_ = nullptr;
+        loop_.mem = lvl_mem_[0];
+        loop_.length_frames = h.length_frames;
+        lay_mask_ = mask;
+        int on = 0;
+        for(int i = 0; i < lvl_count_; i++) if(mask & (1u << i)) on++;
+        lvl_on_ = on;
+        PostLayerPlan();
+        ComputeLoopPeaks();
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        loop_state_ = KidLoopState::PLAYING;
+        reopen_active_ = false;
+        reopen_count_ = reopen_count_ + 1;
+        char line[96];
+        const uint32_t kb = (uint32_t)((uint64_t)h.count * h.length_frames * 4 / 1024);
+        snprintf(line, sizeof(line), "loop key %d reopened: %lu levels%s, %lu KB in %lu ms\r\n",
+                 reopen_slot_ + 1, (unsigned long)h.count, reopen_flat_ ? " (mix only)" : "",
+                 (unsigned long)kb, (unsigned long)(daisy::System::GetNow() - reopen_t0_));
+        QueueLog(line);
     }
     inline bool StorePending() const { return store_active_; }
     // Slot-load progress (MainLoop loads kid_01..kid_25.wav at boot).
@@ -3574,7 +3939,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-25";
+    static constexpr const char* kKidFwTag = "controls-26";
     void QueueLog(const char* line)
     {
         const int i = log_q_head_;
@@ -5751,6 +6116,8 @@ private:
     // Undo backup (controls-22): see BackupSlot.
     static constexpr const char* kUndoFile = "kid_undo.wav";
     static constexpr const char* kUndoSwap = "kid_swap.tmp";
+    static constexpr const char* kUndoLay = "kid_undo.lay";
+    static constexpr const char* kUndoLaySwap = "kid_swpl.tmp";
     KidBuffer undo_;
     KidSlotMeta undo_meta_;
     int undo_slot_ = -1;
@@ -5858,6 +6225,31 @@ private:
     char      store_final_name_[16] = {0};
     alignas(32) FIL store_file_; // padded: see KidStreamChannel::file
     KID_FIL_PAD(store_file_pad_);
+    // controls-26: a kept loop also writes its layers (kid_NN.lay) once
+    // kid_NN.wav is done. The levels are written straight from the loop's
+    // buffers, so the looper is locked (LoopLocked) until the file is done.
+    bool      lay_store_ = false;   // this store also writes the layers
+    bool      lay_phase_ = false;   // writing kid_NN.lay now
+    int       lay_count_ = 0;       // levels to write
+    int       lay_idx_ = 0;         // the level being written
+    size_t    lay_frames_ = 0;      // frames of that level written
+    int16_t*  lay_src_[kKidLoopLevels] = {};
+    KidLayerFileHeader lay_hdr_ __attribute__((aligned(32)));
+    uint32_t  store_t0_ = 0, store_wav_ms_ = 0; // card timing, for kid_log.txt
+    // controls-26: CHOMPI, then a kept loop's key, reads it back into the
+    // looper (main loop, a chunk at a time). The looper is locked till done.
+    volatile int reopen_request_slot_ = -1;
+    bool      reopen_active_ = false;
+    int       reopen_slot_ = -1;
+    bool      reopen_flat_ = false; // no kid_NN.lay: the mix as one level
+    int       reopen_idx_ = 0;
+    size_t    reopen_frames_ = 0;
+    uint32_t  reopen_t0_ = 0, reopen_start_at_ = 0;
+    volatile uint32_t reopen_count_ = 0; // reopens landed (the page follows)
+    KidLayerFileHeader reopen_hdr_ __attribute__((aligned(32)));
+    alignas(32) FIL reopen_file_;
+    KID_FIL_PAD(reopen_file_pad_);
+    bool      undo_lay_ = false; // kid_undo.lay holds the backup's layers
 };
 
 } // namespace chompi

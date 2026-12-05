@@ -1516,6 +1516,86 @@ static void PerKeyStraight(){
 // controls-25 (Dec 5, Steve: "maybe just don't let a save on the last
 // spare key?"): one key always stays dark, so CHOMPI, then a dark key,
 // can always empty CHOMPI.
+// controls-26 (Dec 5, Steve: "Build it"): a kept loop keeps its layers, and
+// CHOMPI, then its key, puts it back in the looper.
+static FSIZE_t FileSize(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK ? fi.fsize : 0; }
+static void LoopKeys(){
+  printf("--- loop keys keep their layers and reopen ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  for(int i = 0; i < 2; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
+  ToggleLayers({1});
+  Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopLayersOn() == 2 && !eng->GetLoopLayerOn(1), "a loop of 3 levels, the middle one muted");
+  Tap(CHOMPI); Tap(LOOP); Wait(200);
+  Turn(1, 8); Wait(100);
+  const size_t len = eng->loop_.Length(), sf = eng->GetLoopStartFrame(), ef = eng->loop_end_frame_;
+  Check(sf > 0, "the loop picked and its start trimmed");
+  std::vector<std::vector<int16_t>> lv(3);
+  for(int i = 0; i < 3; i++) lv[i].assign(eng->GetLoopLevelMem(i), eng->GetLoopLevelMem(i) + len * 2);
+  // The looper is locked while its levels are written.
+  Tap(CHOMPI); Press(Key(6));
+  { int t = 0; while(!(eng->store_active_ && eng->lay_store_) && t++ < 3000) Wait(1);
+    const int n = eng->GetLoopLayerCount();
+    Check(eng->LoopLocked(), "keeping the loop locks the looper while it's written");
+    page->ToggleLoopRecord();
+    Check(eng->GetLoopLayerCount() == n && eng->GetLoopState() == KidLoopState::PLAYING, "yellow does nothing until the layers are on the card"); }
+  Release(Key(6)); Wait(3000);
+  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && FileExists("kid_07.wav") && FileExists("kid_07.lay")
+        && !FileExists("kid_07.lyt"), "CHOMPI, then hold a dark key, keeps the loop with a layers file");
+  Check(FileSize("kid_07.lay") == 64 + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
+  Check(!eng->LoopLocked(), "and the looper is free again");
+  // A new loop replaces the old one in the looper.
+  MuteAll(); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(600); Tap(LOOP); Wait(800);
+  Check(eng->GetLoopLayerCount() == 1, "a new one-level loop in the looper");
+  Record(1300); // a sound on CHOMPI: the reopened loop drops it
+  // Reopen.
+  { const uint32_t c0 = eng->LoopReopenCount();
+    Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(2);
+    Check(eng->IsLoopReopening() && page->reopen_key_ == (int)Key(6), "CHOMPI, then the loop key, starts reading it back (key and CHOMPI blink green)");
+    Wait(300);
+    Check(eng->LoopReopenCount() == c0 + 1, "and it lands in the looper"); }
+  Check(!eng->IsLoopReopening() && eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 3
+        && eng->GetLoopLayersOn() == 2 && !eng->GetLoopLayerOn(1), "the loop is back with its 3 levels, the middle one still muted");
+  { bool same = eng->loop_.Length() == len;
+    for(int i = 0; i < 3 && same; i++){ const int16_t* m = eng->GetLoopLevelMem(i);
+      for(size_t f = 0; f < len * 2 && same; f += 31) same = m[f] == lv[i][f]; }
+    Check(same, "every level comes back exactly as kept"); }
+  Check(eng->GetLoopStartFrame() == sf && eng->loop_end_frame_ == ef, "with its trim");
+  Check(page->loop_picked_ && !eng->TempWaiting(), "CHOMPI is green: the loop is picked (the sound on CHOMPI dropped)");
+  ToggleLayers({1});
+  Check(eng->GetLoopLayersOn() == 3, "a muted layer can be brought back");
+  Tap(LOOP); Press(Key(13)); Wait(200); Release(Key(13)); Wait(1200); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 4, "and a new layer goes on top");
+  // Save back over the key (2 s), then undo.
+  Tap(CHOMPI); Tap(LOOP); Wait(200);
+  KeepOver(6); Wait(3000);
+  Check(FileSize("kid_07.lay") == 64 + (FSIZE_t)4 * len * 4 && FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones go to the undo");
+  Tap(CHOMPI); Tap(Key(6)); Wait(1000);
+  Check(FileSize("kid_07.lay") == 64 + (FSIZE_t)3 * len * 4, "CHOMPI, then the orange key, brings the 3-level loop back");
+  // A plain tap on the key plays the mix (it doesn't reopen).
+  { const int n = eng->GetLoopLayerCount(); Tap(Key(6)); Wait(300);
+    Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == n, "a plain tap on a loop key just plays it"); }
+  // A loop key from before controls-26 (no layers file) reopens as one level.
+  f_unlink("kid_07.lay");
+  const size_t mix = eng->GetSlotMeta(6).file_frames;
+  Tap(CHOMPI); Tap(Key(5)); Wait(100); // pick something else first (the undo glow is on key 7)
+  eng->undo_slot_ = -1;
+  Tap(CHOMPI); Tap(Key(6)); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1 && eng->loop_.Length() == mix,
+        "an old loop key (no layers file) reopens as its mix, one level");
+  // A sound kept over a loop key takes its layers file with it to the undo.
+  ClearWaiting(); Record(1300); KeepOver(6); Wait(2500);
+  Check(eng->GetSlotSource(6) == KidSlotSource::MIC && !FileExists("kid_07.lay"), "a sound kept over a loop key leaves no layers file");
+  { static FIL f; static char buf[16384]; UINT br = 0; std::string log;
+    if(f_open(&f, "kid_log.txt", FA_READ) == FR_OK){ f_read(&f, buf, sizeof buf - 1, &br); buf[br] = 0; log = buf; f_close(&f); }
+    const size_t a = log.find("loop key 7 saved: mix "), b = log.find("loop key 7 reopened: 3 levels, ");
+    if(a != std::string::npos) printf("  %s", log.substr(a, log.find('\n', a) - a + 1).c_str());
+    if(b != std::string::npos) printf("  %s", log.substr(b, log.find('\n', b) - b + 1).c_str());
+    Check(a != std::string::npos && b != std::string::npos && log.find("reopened: 1 levels (mix only)") != std::string::npos,
+          "kid_log.txt gets the card's save and reopen times"); }
+}
+
 static void LastSpare(){
   printf("--- the last dark key never takes a save ---\n");
   for(int pk = 0; pk < 2; pk++){
@@ -1676,7 +1756,7 @@ static void PerKeyEdit(){
   }
 }
 int main(){
-  if(getenv("ONLY")){ LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   TrimLights();
   PressLights();
   ResetLive();
@@ -1688,6 +1768,7 @@ int main(){
   Undo();
   PerKeyStraight();
   LastSpare();
+  LoopKeys();
   PerKeyEdit();
   WaitingSound();
   Discard();

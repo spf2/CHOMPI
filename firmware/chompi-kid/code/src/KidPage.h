@@ -1305,6 +1305,10 @@ namespace chompi
 
         void ToggleLoopRecord()
         {
+            // controls-26: while the loop goes to or comes back from a key,
+            // yellow waits (its layers are being written or read).
+            if(engine_->LoopLocked())
+                return;
             switch(engine_->GetLoopState())
             {
                 case KidLoopState::EMPTY: engine_->StartLoopRecord(); break;
@@ -1525,6 +1529,14 @@ namespace chompi
                     select_armed_until_ = 0;
                 }
             }
+            // ---- a loop key landed back in the looper (controls-26) ----
+            if(engine_->LoopReopenCount() != seen_reopen_count_)
+            {
+                seen_reopen_count_ = engine_->LoopReopenCount();
+                ResetKnob(4); // loop speed 1x, as for a new loop
+                loop_vol_ = engine_->GetLoopVolTarget();
+                PickLoop(); // CHOMPI green: the knobs edit it
+            }
             // ---- an undo landed: the knobs follow the sound back ----
             if(engine_->UndoCount() != seen_undo_count_)
             {
@@ -1711,10 +1723,25 @@ namespace chompi
             {
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
             }
+            else if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
+            {
+                // controls-26 (Dec 5, Steve: "Build it"): a kept loop goes
+                // back in the looper with its layers, replacing the loop
+                // playing now. The key and CHOMPI blink green while it's
+                // read from the card; then CHOMPI is green (the loop
+                // picked), holding yellow shows its layers and the knobs
+                // trim it. A plain tap on the key still plays the mix.
+                if(engine_->RequestLoopReopen(slot))
+                {
+                    reopen_key_ = key;
+                    reopen_blink_start_ = now_;
+                    reopen_blink_until_ = now_ + kReopenBlinkMinMs;
+                }
+                ResetCommonPageState();
+                return;
+            }
             else
             {
-                // A kept loop streams from the card and can't go on
-                // CHOMPI: the keys play it, and the knobs leave it alone.
                 engine_->SelectSlot(slot);
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
             }
@@ -1814,6 +1841,10 @@ namespace chompi
                 return false;
             if(!engine_->SlotHasRecording(slot))
                 return !LastDarkKey(slot); // controls-25: the spare key stays dark
+            // controls-26: a kept loop is never the picked sound (CHOMPI, then
+            // its key, reopens it), so its undo goes by the orange glow alone.
+            if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
+                return true;
             // controls-24: a copy of the key on CHOMPI doesn't hide its undo
             // (the copy follows the undo).
             return engine_->GetSelectedSlot() == slot
@@ -3145,6 +3176,17 @@ namespace chompi
                 }
             }
 
+            // Reopening a loop key (controls-26): the key and CHOMPI blink
+            // green until its layers are back in the looper.
+            const bool reopening = reopen_key_ >= 0
+                && (now_ < reopen_blink_until_ || engine_->IsLoopReopening());
+            const bool reopen_blink_on = ((now_ - reopen_blink_start_) / 250) % 2 == 0;
+            if(reopening)
+                SetSmtLedFloat(led_map[reopen_key_], reopen_blink_on ? kLoopR : 0.f,
+                               reopen_blink_on ? kLoopG : 0.f, reopen_blink_on ? kLoopB : 0.f);
+            else
+                reopen_key_ = -1;
+
             // Store result: only failure shows. On success the blue blink
             // just ends (it runs for max(2 s, the store), so it completes
             // its last flash cleanly) — a green flash on top of it was
@@ -3242,6 +3284,11 @@ namespace chompi
             {
                 if(store_blink_on)
                     SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
+            }
+            else if(reopening)
+            {
+                if(reopen_blink_on)
+                    SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
             }
             else if(armed)
             {
@@ -3747,6 +3794,10 @@ namespace chompi
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;
         int store_blink_key_ = -1; // SwId blinking blue while storing
+        int reopen_key_ = -1;      // SwId blinking green while a loop key reopens (controls-26)
+        uint32_t reopen_blink_start_ = 0, reopen_blink_until_ = 0;
+        static constexpr uint32_t kReopenBlinkMinMs = 500;
+        uint32_t seen_reopen_count_ = 0;
         int pick_blink_key_ = -1;  // SwId blinking blue after a pick (one-sound mode)
         uint32_t pick_blink_start_ = 0;
         uint32_t seen_undo_count_ = 0; // engine undos the knobs have followed
