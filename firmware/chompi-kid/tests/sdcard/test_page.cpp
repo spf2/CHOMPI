@@ -103,11 +103,7 @@ static void Scenario(bool perkey){
          before.settings.speed_knob, before.start_trim, changed.settings.speed_knob, changed.start_trim);
   Check(changed.settings.speed_knob != before.settings.speed_knob, "knob 1 changed the sound's speed");
   Check(changed.start_trim != before.start_trim, "knob 2 changed the sound's start");
-  const std::string log = ReadText("kid_log.txt");
-  const size_t boot2 = log.rfind("--- boot");
-  const std::string since = log.substr(boot2);
-  printf("  kid_log.txt since this boot:\n%s", since.c_str());
-  Check(since.find(": ok,") != std::string::npos, "a settings save ran and logged ok within 2 s");
+  Check(eng->GetMetaSaveFailCount() == 0 && ReadText("kid_log.txt").empty(), "the settings save had no failure, and no kid_log.txt is written (logging off)");
   PowerOn(perkey);
   const KidSlotMeta after = eng->GetSlotMeta(slot);
   printf("  after power cycle: speed %.3f start %.3f, kid_meta.dat %ld bytes\n", after.settings.speed_knob, after.start_trim, FileSize("kid_meta.dat"));

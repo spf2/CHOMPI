@@ -52,9 +52,7 @@ int main(){
   Check(FileSize("kid_meta.dat")==0, "start like Steve's card: kid_meta.dat is 0 bytes");
   Boot();
   Check(!eng->IsLoadingSlots(), "boot finishes loading the slots");
-  std::string log = ReadText("kid_log.txt");
-  Check(log.find("--- boot") != std::string::npos, "boot writes a line to kid_log.txt");
-  printf("  kid_log.txt after boot:\n%s", log.c_str());
+  Check(ReadText("kid_log.txt").empty(), "boot writes no kid_log.txt (logging off since the PR 6 merge)");
   // record and store a sound on slot 5 (key 6)
   Run(200);
   in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(1500); eng->StopTempRecord(); in_amp=0;
@@ -69,8 +67,7 @@ int main(){
   KidSoundSettings st = eng->GetSlotSettings(5); st.speed_knob=.62f; eng->SetSlotSettings(5, st);
   eng->RequestSaveSlotMeta("settings");
   for(int i=0;i<10;i++){ MainLoopPass(); Run(2); }
-  log = ReadText("kid_log.txt");
-  Check(log.find("save (settings): ok") != std::string::npos, "the settings save runs from the main loop and logs ok");
+  Check(eng->GetMetaSaveFailCount() == 0, "the settings save runs from the main loop without a failure");
   Boot();
   const KidSlotMeta a = eng->GetSlotMeta(5);
   printf("  after power cycle: trim %.2f/%.2f speed %.2f\n", a.start_trim, a.end_trim, a.settings.speed_knob);
@@ -95,7 +92,7 @@ int main(){
     for(size_t i=0;i<n*2 && same;i++) same = slots[7*kKidSlotFrames*2+i]==kept[i];
     Check(same, "after a power cycle the key has the sound that was kept, not the next recording");
   }
-  printf("  kid_log.txt at the end:\n%s", ReadText("kid_log.txt").c_str());
+  Check(ReadText("kid_log.txt").empty(), "and still no kid_log.txt at the end");
   printf(fails? "%d FAILED\n" : "all passed\n", fails);
   return fails?1:0;
 }

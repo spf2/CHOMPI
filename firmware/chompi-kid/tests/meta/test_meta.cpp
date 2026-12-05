@@ -74,9 +74,6 @@ int main(){
     Check(memfs()["kid_meta.dat"]==good, "a failed save leaves the old kid_meta.dat as it was");
     Check(eng->MetaSaveFailedRecently(daisy::System::Now()), "a failed save shows (CHOMPI red)");
     fail_writes()=false;
-    const std::string log(memfs()["kid_log.txt"].begin(), memfs()["kid_log.txt"].end());
-    printf("  kid_log.txt while writes are refused: %zu bytes\n", log.size());
-    // the log write itself failed while writes were refused; the next failure logs
     daisy::System::Now()=12100; eng->PollSaveMeta();
     Check(!eng->MetaSaveFailedRecently(daisy::System::Now()), "the retry 2 s later saves it");
     Boot();
@@ -240,15 +237,11 @@ int main(){
     printf("  held CHOMPI 1 s then recorded 0.5 s more: the sound is %.2f s\n", secs);
     Check(secs>1.45f && secs<1.55f, "pre-roll: a hold records from the press, not from 1 s later");
   }
-  // kid_log.txt: every boot and every save attempt is written down
+  // kid_log.txt is off in the shipped firmware (PR 6 merge): nothing is written.
   {
     MainLoopPass(); Run(4); MainLoopPass();
     eng->RequestSaveSlotMeta("test"); MainLoopPass();
-    const std::string log(memfs()["kid_log.txt"].begin(), memfs()["kid_log.txt"].end());
-    printf("---- kid_log.txt ----\n%s---------------------\n", log.c_str());
-    Check(log.find("--- boot, firmware ")!=std::string::npos, "kid_log.txt says the firmware at every boot");
-    Check(log.find("load kid_meta")!=std::string::npos, "kid_log.txt says how kid_meta loaded");
-    Check(log.find("save (test): ok")!=std::string::npos, "kid_log.txt says when a save works");
+    Check(memfs().find("kid_log.txt")==memfs().end() || memfs()["kid_log.txt"].empty(), "no kid_log.txt is written (logging off)");
   }
   printf("  SD transfers through stack memory: %d\n", dma_unsafe());
   Check(dma_unsafe()==0, "no SD file or transfer buffer on the stack (the card's DMA can't reach it on the Daisy)");

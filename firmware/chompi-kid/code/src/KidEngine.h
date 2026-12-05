@@ -84,6 +84,12 @@
  *  at least kKidMinTrimWindow between them (ClampTrimPair).
  */
 #pragma once
+// kid_log.txt (a text log on the card, for debugging on the device) is off
+// in the shipped firmware (Steve Dec 5, at the PR 6 merge). Build with
+// -DKID_LOG=1 (or set it to 1 here) to write it again.
+#ifndef KID_LOG
+#define KID_LOG 0
+#endif
 #include "daisy.h"
 #include "daisysp.h"
 #include "fatfs.h"
@@ -3977,7 +3983,7 @@ public:
         save_reason_ = why;
         save_meta_pending_ = true;
     }
-    // ---- kid_log.txt (debug, Dec 3) ----------------------------------------
+    // ---- kid_log.txt (debug, Dec 3; off unless KID_LOG) -------------------
     // Settings weren't surviving a power cycle on Steve's device and the
     // card gave no clue why, so this build writes a short log: a line at
     // every boot (build tag, what the meta load found), one when the
@@ -3988,6 +3994,10 @@ public:
     static constexpr const char* kKidFwTag = "controls-30";
     void QueueLog(const char* line)
     {
+#if !KID_LOG
+        (void)line;
+        return;
+#endif
         const int i = log_q_head_;
         const int next = (i + 1) % kLogQueue;
         if(next == log_q_tail_)
@@ -4182,6 +4192,10 @@ public:
     // otherwise invisible. Capped at 16 KB. Main loop only.
     void AppendLog(const char* line)
     {
+#if !KID_LOG
+        (void)line;
+        return;
+#endif
         FIL& f = log_file_;
         if(f_open(&f, "kid_log.txt", FA_OPEN_ALWAYS | FA_WRITE) != FR_OK)
             return;

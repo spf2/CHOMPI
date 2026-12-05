@@ -1715,13 +1715,7 @@ static void LoopKeys(){
   // A sound kept over a loop key takes its layers file with it to the undo.
   ClearWaiting(); Record(1300); KeepOver(6); Wait(2500);
   Check(eng->GetSlotSource(6) == KidSlotSource::MIC && !FileExists("kid_07.lay"), "a sound kept over a loop key leaves no layers file");
-  { static FIL f; static char buf[16384]; UINT br = 0; std::string log;
-    if(f_open(&f, "kid_log.txt", FA_READ) == FR_OK){ f_read(&f, buf, sizeof buf - 1, &br); buf[br] = 0; log = buf; f_close(&f); }
-    const size_t a = log.find("loop key 7 saved: mix "), b = log.find("loop key 7 reopened: 3 levels, ");
-    if(a != std::string::npos) printf("  %s", log.substr(a, log.find('\n', a) - a + 1).c_str());
-    if(b != std::string::npos) printf("  %s", log.substr(b, log.find('\n', b) - b + 1).c_str());
-    Check(a != std::string::npos && b != std::string::npos && log.find("reopened: 1 levels (mix only)") != std::string::npos,
-          "kid_log.txt gets the card's save and reopen times"); }
+  Check(!FileExists("kid_log.txt"), "no kid_log.txt is written (logging off since the PR 6 merge)");
 }
 
 static void LastSpare(){

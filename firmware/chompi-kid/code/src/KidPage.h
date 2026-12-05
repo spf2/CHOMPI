@@ -1899,22 +1899,6 @@ namespace chompi
                     settings_dirty_ = true;             // SD, debounced
                     settings_change_time_ = now_;
                 }
-                else if(settings_booted_
-                        && now_ - settings_skip_log_ms_ >= 3000)
-                {
-                    // TEMP (meta-log build): say why a change isn't kept.
-                    settings_skip_log_ms_ = now_;
-                    const int sel = engine_->GetSelectedSlot();
-                    char line[96];
-                    snprintf(line, sizeof(line),
-                             "settings change not kept: perkey %d temp %d"
-                             " rec %d sel %d has %d\r\n",
-                             engine_->GetPerKeyMode() ? 1 : 0,
-                             engine_->TempWaiting() ? 1 : 0,
-                             engine_->IsRecording() ? 1 : 0, sel,
-                             engine_->SlotHasRecording(sel) ? 1 : 0);
-                    engine_->QueueLog(line);
-                }
             }
             if(settings_dirty_ && now_ - settings_change_time_ >= 1000)
             {
@@ -3773,7 +3757,6 @@ namespace chompi
         KidSoundSettings last_settings_;
         bool settings_dirty_ = false;
         uint32_t settings_change_time_ = 0;
-        uint32_t settings_skip_log_ms_ = 0;
         bool settings_booted_ = false;
         uint32_t trim_change_time_ = 0;
         // Per-slot envelope persistence: the meta file is written 1 s
