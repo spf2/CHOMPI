@@ -373,6 +373,7 @@ struct KidVoice
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
     float glide = 1.f;      // theremin: frequency x this, easing to 1
     float hp_x = 0.f, hp_y = 0.f; // theremin: high-pass state
+    float hp2_y = 0.f, hp_xr = 0.f, hp_yr = 0.f, hp2_yr = 0.f; // controls-35: 2nd pole, right
     float vib = 1.f;        // theremin: wobble, as a frequency ratio
     uint32_t vib_tick = 0;  // theremin: samples, for the 16-sample updates
     float vib_phase = 0.f;  // theremin: wobble LFO phase
@@ -589,6 +590,16 @@ public:
     float GetSynthWobble() const { return synth_wobble_; }
     float GetSynthRing() const { return synth_ring_; }
     static constexpr float kSynthWobbleDef = .4f;
+    // The theremin's sound (controls-35, Dec 5, Steve: "more ethereal and
+    // chill"), here to tune on the device.
+    static constexpr float kThereVibHz = 3.f;       // wobble rate (was 5.5)
+    static constexpr float kThereVibSemis = .4f;    // wobble depth at full knob (was .55)
+    static constexpr float kThereVibDelay = .25f;   // s before the wobble starts (was 0)
+    static constexpr float kThereVibFade = .8f;     // s for it to ease in (was .3)
+    static constexpr float kThereDetune = 1.0040f;  // right side +7 cents (was none)
+    static constexpr float kThereHp = .958f;        // 2 poles at ~330 Hz (was 1 at ~250)
+    static constexpr float kThereAtk = .08f, kThereAtkWobble = .12f; // swell (was .02, .06)
+    static constexpr float kThereRel = .06f, kThereRelRing = .6f;    // fade (was .02, .55)
     static constexpr float kSynthRingDef = .3f;
 
     // ---- UI-facing setters (main loop; plain float writes, ISR-safe) --------
@@ -5012,8 +5023,11 @@ public:
                 // doesn't stop"): it was .06 to 3.06 s, so a ringing
                 // theremin took up to 20 s to die away; now it is gone in
                 // about 0.15 s (short) to 4 s (ringing).
-                atk_sec = .02f + .06f * synth_wobble_;
-                dec_sec = .02f + .55f * synth_ring_ * synth_ring_;
+                // controls-35 (Dec 5, Steve: "more ethereal and chill"):
+                // a slower swell (was .02 + .06 x wobble) and a softer
+                // release (was .02 + .55 x ring^2).
+                atk_sec = kThereAtk + kThereAtkWobble * synth_wobble_;
+                dec_sec = kThereRel + kThereRelRing * synth_ring_ * synth_ring_;
             }
             const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
             const float r = voice.fast_release ? kKidFastReleaseSec : dec_sec;
@@ -5516,31 +5530,44 @@ private:
             // The glide and the wobble move slowly, so they're worked out
             // every 16 samples; the tone itself uses a fast sine (all 8
             // voices on the theremin must stay cheap in the audio ISR).
+            // controls-35 (Dec 5, Steve: "more ethereal and chill ... too
+            // boomy and wobbles too fast"): the wobble is slower (3 Hz,
+            // was 5.5) and shallower (.4 semitone at full, was .55), and
+            // waits .25 s before easing in over .8 s (was at once, .3 s).
             if((voice.vib_tick++ & 15u) == 0)
             {
                 const float w = synth_wobble_;
                 voice.glide = 1.f + (voice.glide - 1.f) * synth_glide_coef16_;
                 voice.vib_age += 16.f / sr_;
-                voice.vib_phase += TWOPI_F * 5.5f * 16.f / sr_;
+                voice.vib_phase += TWOPI_F * kThereVibHz * 16.f / sr_;
                 if(voice.vib_phase >= TWOPI_F) voice.vib_phase -= TWOPI_F;
-                const float fade = voice.vib_age < .3f ? voice.vib_age / .3f : 1.f;
-                const float semis = .55f * w * fade * FastSin(voice.vib_phase);
+                const float fade = daisysp::fclamp((voice.vib_age - kThereVibDelay) / kThereVibFade, 0.f, 1.f);
+                const float semis = kThereVibSemis * w * fade * FastSin(voice.vib_phase);
                 voice.vib = 1.f + semis * .0577623f; // 2^(x/12) ~ 1 + x ln2/12
             }
             const float hz = voice.sine_freq * fabsf(voice.speed) * voice.glide * voice.vib;
             voice.sine_phase_l += TWOPI_F * hz / sr_;
             if(voice.sine_phase_l >= TWOPI_F) voice.sine_phase_l -= TWOPI_F;
-            // Thin and sci-fi, not boomy (Dec 4, Steve): an octave up
-            // (see StartVoice), a faint third harmonic for an edge instead
-            // of the octave below's weight, and a gentle high-pass at
-            // about 250 Hz so low pitches on knob 1 don't get boomy.
-            float p3 = 3.f * voice.sine_phase_l;
-            while(p3 >= TWOPI_F) p3 -= TWOPI_F;
-            const float x = (FastSin(voice.sine_phase_l) + .07f * FastSin(p3)) * .3f;
-            voice.hp_y = .968f * (voice.hp_y + x - voice.hp_x);
-            voice.hp_x = x;
-            *l = voice.hp_y;
-            *r = voice.hp_y;
+            // A pure sine (the faint 3rd harmonic is gone), and the right
+            // side a few cents sharp, so the two drift slowly in and out:
+            // a wide, airy shimmer instead of one hard tone.
+            voice.sine_phase_r += TWOPI_F * hz * kThereDetune / sr_;
+            if(voice.sine_phase_r >= TWOPI_F) voice.sine_phase_r -= TWOPI_F;
+            const float xl = FastSin(voice.sine_phase_l) * .3f;
+            const float xr = FastSin(voice.sine_phase_r) * .3f;
+            // No boom: two high-pass poles at about 330 Hz (was one at
+            // about 250), so low notes and knob 1 bent down stay light.
+            const float c = kThereHp;
+            const float yl = c * (voice.hp_y + xl - voice.hp_x);
+            voice.hp2_y = c * (voice.hp2_y + yl - voice.hp_y);
+            voice.hp_y = yl;
+            voice.hp_x = xl;
+            const float yr = c * (voice.hp_yr + xr - voice.hp_xr);
+            voice.hp2_yr = c * (voice.hp2_yr + yr - voice.hp_yr);
+            voice.hp_yr = yr;
+            voice.hp_xr = xr;
+            *l = voice.hp2_y;
+            *r = voice.hp2_yr;
             return;
         }
 
@@ -5979,7 +6006,7 @@ private:
                 voice.vib = 1.f;
                 voice.vib_tick = 0;
                 voice.sine_phase_l = voice.sine_phase_r = 0.f;
-                voice.hp_x = voice.hp_y = 0.f;
+                voice.hp_x = voice.hp_y = voice.hp2_y = voice.hp_xr = voice.hp_yr = voice.hp2_yr = 0.f;
                 synth_last_hz_ = hz;
             }
             else
