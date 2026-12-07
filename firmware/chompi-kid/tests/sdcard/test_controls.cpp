@@ -69,7 +69,7 @@ static void ToggleLayers(std::initializer_list<int> ls){ Press(LOOP); Wait(100);
 static void MuteAll(){ Press(LOOP); Wait(100); for(int i=0;i<eng->GetLoopLayerCount();i++) if(eng->GetLoopLayerOn(i)) Tap(LayerKey(i)); Release(LOOP); Wait(60); }
 static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(30); } }
 // Option B: CHOMPI, then hold a key 1 s keeps the waiting sound there.
-static void Send(){ Tap(CHOMPI); Tap(CHOMPI); } // controls-33: two taps send out
+static void Send(){ Wait(450); Tap(CHOMPI); } // controls-41: one tap, then a dark key saves / a lit key held 2 s takes it
 static void ArmHF(){ Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); } // three taps: hands-free (controls-33)
 static void KeepOn(int slot){ Send(); Tap(Key(slot)); Wait(700); } // a dark key takes it at once
 static void KeepOver(int slot){ Send(); Hold(Key(slot), 2200); } // over a lit key: 2 s
@@ -80,9 +80,8 @@ static void SendLoop(){ Wait(450); Tap(LOOP); Tap(LOOP); }
 static void KeepLoopOn(int slot){ SendLoop(); Tap(Key(slot)); Wait(700); }
 static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
-// controls-24: CHOMPI, then a tap on a dark key, empties CHOMPI (a CHOMPI
-// hold always records now). Key 25 is never recorded on in these tests.
-static void ClearWaiting(){ Tap(CHOMPI); Tap(Key(24)); }
+// controls-41: two CHOMPI taps empty it (after the third tap's window).
+static void ClearWaiting(){ Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(450); }
 static void PowerOn(bool perkey){
   memset(g_card.data(), 0, g_card.size());
   f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
@@ -117,14 +116,14 @@ static void Keeping(){
   const size_t first = eng->temp_.Length();
   Record(2500);
   Check(eng->TempWaiting() && eng->temp_.Length() > first, "recording again replaces the waiting sound");
-  Tap(CHOMPI); Tap(Key(4)); Wait(500);
-  Check(!eng->SlotHasRecording(4) && !eng->TempWaiting() && page->SynthPicked(), "CHOMPI, then a tap on a dark key, empties CHOMPI (keeps nothing)");
+  ClearWaiting();
+  Check(!eng->SlotHasRecording(4) && !eng->TempWaiting() && page->SynthPicked(), "two CHOMPI taps empty CHOMPI (keeps nothing)");
   Record(2500);
   Send(); Wait(3200);
-  Check(!eng->SlotHasRecording(4) && eng->TempWaiting(), "two CHOMPI taps and no key: nothing is kept");
-  Tap(CHOMPI); Tap(Key(4)); Wait(300); Record(2500);
+  Check(!eng->SlotHasRecording(4) && eng->TempWaiting(), "one CHOMPI tap and no key: nothing is kept");
+  ClearWaiting(); Record(2500);
   Send(); Press(Key(4)); Wait(30);
-  Check(eng->store_request_slot_ == 4 || eng->StorePending() || eng->SlotHasRecording(4), "two CHOMPI taps, then a dark key: it goes there at once, on the press");
+  Check(eng->store_request_slot_ == 4 || eng->StorePending() || eng->SlotHasRecording(4), "one CHOMPI tap, then a dark key: it goes there at once, on the press");
   Release(Key(4)); Wait(2500);
   Check(eng->SlotHasRecording(4) && eng->TempWaiting() && eng->GetTempOrigin() == 4, "kept there, and it stays on CHOMPI");
   Check(FileExists("kid_05.wav"), "and it's saved to the card");
@@ -136,32 +135,36 @@ static void Keeping(){
         "one tap, then a lit key, brings its sound to CHOMPI, dropping the new take");
   Record(1300);
   Send(); Tap(Key(4)); Wait(2500);
-  Check(eng->slots_[4].Length() == kept && eng->TempWaiting(), "two taps, then a tap on a lit key, doesn't overwrite it");
+  Check(eng->slots_[4].Length() == kept && eng->TempWaiting(), "one tap, then a quick tap on a lit key, doesn't overwrite it");
+  Record(1300);
   Send(); Hold(Key(4), 1500); Wait(1500);
-  Check(eng->slots_[4].Length() == kept && eng->TempWaiting(), "nor a 1.5 s hold (Steve: \"Overwrite 2 s\")");
+  Check(eng->slots_[4].Length() == kept && eng->TempWaiting() && eng->GetTempOrigin() < 0,
+        "nor a 1.5 s hold (Steve: \"Overwrite 2 s\"), which brings nothing either");
   KeepOver(4); Wait(2500);
   Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() < kept && eng->GetTempOrigin() == 4 && FileExists("kid_05.wav"),
-        "two taps, then hold a lit key 2 s, sends CHOMPI's sound over it");
+        "one tap, then hold a lit key 2 s, sends CHOMPI's sound over it");
   const size_t over = eng->slots_[4].Length();
   ClearWaiting(); Wait(300);
-  Tap(CHOMPI); Hold(Key(4), 2200); Wait(500);
-  Check(eng->SlotHasRecording(4) && eng->TempWaiting() && eng->GetTempOrigin() == 4, "one tap, then a 2 s hold, only brings the sound (no clear)");
+  Send(); Hold(Key(4), 300); Wait(500);
+  Check(eng->SlotHasRecording(4) && eng->TempWaiting() && eng->GetTempOrigin() == 4, "one tap, then a lit key let go within 0.5 s, brings it");
   ClearWaiting(); Wait(300);
   Send(); Hold(Key(4), 1500); Wait(500);
   Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() == over, "CHOMPI empty: letting go before 2 s doesn't clear");
   Send(); Hold(Key(4), 2200); Wait(500);
-  Check(!eng->SlotHasRecording(4) && !FileExists("kid_05.wav"), "CHOMPI empty: two taps, then hold a lit key 2 s, clears it");
+  Check(!eng->SlotHasRecording(4) && !FileExists("kid_05.wav"), "CHOMPI empty: one tap, then hold a lit key 2 s, clears it");
   Send(); Hold(Key(9), 2200); Wait(500);
   Check(!eng->SlotHasRecording(9), "holding an empty key with nothing to send does nothing");
 }
 
 static void Discard(){
-  printf("--- CHOMPI, then a tap on a dark key: CHOMPI empties ---\n");
+  printf("--- two CHOMPI taps: CHOMPI empties ---\n");
   PowerOn(false);
   Record(1300);
   const float* c = led_pth[KidPage::kPthChompi];
-  Tap(CHOMPI); Tap(Key(9)); Wait(300);
-  Check(!eng->TempWaiting(), "CHOMPI, then a tap on a dark key, empties CHOMPI");
+  Tap(CHOMPI); Tap(CHOMPI); Wait(250);
+  Check(eng->TempWaiting(), "the second tap waits for a third (hands-free)");
+  Wait(300);
+  Check(!eng->TempWaiting() && !eng->SlotHasRecording(9), "two CHOMPI taps empty CHOMPI");
   Check(page->SynthPicked(), "with nothing picked before, the keys play the theremin");
   Check(c[0]+c[1]+c[2] == 0.f, "and CHOMPI goes dark");
   Check(page->select_armed_until_ <= daisy::System::GetNow() && !eng->IsRecording(), "it neither records nor leaves the keys armed");
@@ -745,13 +748,13 @@ static void Knobs(){
   }
   Check(wave_on && !page->timing_on_ && lit_empty == 0, "a CHOMPI tap clears the wave: every empty key is dark, white or black");
   Wait(5200);
-  // Back in chromatic, CHOMPI then an empty key is still the theremin.
+  // Back in chromatic, two CHOMPI taps give the theremin.
   hw.toggle = false; Wait(100);
-  Tap(CHOMPI); Tap(Key(12)); Wait(200);
+  Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(550);
   Press(Key(5)); Wait(100);
   bool sine=false; for(auto& v: eng->voices_) if(v.active && v.sine) sine=true;
   Release(Key(5)); Wait(500);
-  Check(sine && page->SynthPicked(), "chromatic: CHOMPI, then an empty key, plays the theremin");
+  Check(sine && page->SynthPicked(), "chromatic: two CHOMPI taps, then the keys play the theremin");
 }
 
 // Steve, Dec 4: "the key should turn blue, like the blue sample moved. both
@@ -817,11 +820,10 @@ static void PickBlink(){
   const float* k = led_smt[KidPage::led_map[Key(3)]];
   const float* c = led_pth[KidPage::kPthChompi];
   const float* right = led_smt[KidPage::led_map[page->white_swid_[14]]];
-  Tap(CHOMPI); Press(Key(3)); Wait(20);
+  Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(20); // controls-41: brought on the release
   const bool start = Blue(k) && Dark(c);
   bool passed = false; int arrived = -1;
   for(int i = 20; i < 900; i++){ Wait(1); if(Blue(right)) passed = true; if(arrived < 0 && Blue(c)) arrived = i; }
-  Release(Key(3));
   printf("  %s: CHOMPI lit at %d ms\n", pk ? "per-key" : "one sound", arrived);
   Check(start && eng->GetTempOrigin() == 3, pk ? "per-key: the pad lights blue, CHOMPI dark, and its sound comes to CHOMPI"
                                                 : "the key lights blue, CHOMPI dark, and its sound comes to CHOMPI");
@@ -860,9 +862,10 @@ static void KeepLights(){
   const size_t len5 = eng->slots_[5].Length();
   Send(); Press(Key(5)); Wait(30);
   const float w0 = k[2]; // controls-35: a key with a sound is dim blue, not white
-  Wait(470); const float w500 = k[2]; const float c500 = c[2];
-  Wait(500); const float d1000 = k[0] + k[1] + k[2];
-  Wait(500); const bool b1500 = k[0] == 0.f && k[2] > .3f && k[2] < .7f; const float c1500 = c[2];
+  // controls-41: the drain starts at 0.5 s (sooner is a tap: bring).
+  Wait(870); const float w500 = k[2]; const float c500 = c[2];
+  Wait(350); const float d1000 = k[0] + k[1] + k[2];
+  Wait(350); const bool b1500 = k[0] == 0.f && k[2] > .3f && k[2] < .7f; const float c1500 = c[2];
   printf("  over a lit key: dim blue %.2f -> %.2f at 0.5 s, %.2f at 1 s; CHOMPI %.2f -> %.2f\n", w0, w500, d1000, c500, c1500);
   printf("  at 1.5 s key %.2f %.2f %.2f\n", k[0], k[1], k[2]);
   Check(w0 > .25f && w500 > .05f && w500 < w0 * .7f && d1000 < .05f, "holding a lit key: its dim blue drains away over a second");
@@ -874,7 +877,7 @@ static void KeepLights(){
   Check(back && on_way && eng->slots_[5].Length() == len5 && eng->TempWaiting(), "let go early: it runs back, blue and then dim blue, nothing written");
   // Clearing (CHOMPI empty): CHOMPI white, the key drains for 2 s.
   ClearWaiting(); Wait(300);
-  Send(); Press(Key(5)); Wait(1000);
+  Send(); Press(Key(5)); Wait(1250);
   const float half = k[2];
   Check(half > .08f && half < .25f && White(c), "CHOMPI empty, holding a lit key: CHOMPI white, the key drains");
   Wait(1050);
@@ -1791,9 +1794,8 @@ static void LoopKeys(){
   Record(1300); // a sound on CHOMPI: the reopened loop drops it
   // Reopen.
   { const uint32_t c0 = eng->LoopReopenCount();
-    Tap(CHOMPI); Press(Key(6)); Wait(2);
+    Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(2);
     Check(eng->IsLoopReopening() && page->reopen_key_ == (int)Key(6), "CHOMPI, then the loop key, starts reading it back (the blink travels to yellow)");
-    Wait(58); Release(Key(6));
     Wait(300);
     Check(eng->LoopReopenCount() == c0 + 1, "and it lands in the looper"); }
   Check(!eng->IsLoopReopening() && eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 3
@@ -2325,6 +2327,53 @@ static bool SameAs(const int16_t* m, const std::vector<int16_t>& v){
   for(size_t f = 0; f < v.size(); f++) if(m[f] != v[f]) return false;
   return true;
 }
+// controls-41 (Dec 7, Steve: "yes"): one CHOMPI tap, then a dark key
+// saves, a lit key brings (on a quick release), a lit key held 2 s is
+// written over; two taps empty CHOMPI; three still arm hands-free.
+static void Controls41(){
+  printf("--- controls-41: one tap saves, brings or writes over; two taps clear ---\n");
+  PowerOn(false);
+  Record(1300);
+  const size_t la = eng->temp_.Length();
+  Send(); Tap(Key(2)); Wait(2500);
+  Check(eng->SlotHasRecording(2) && eng->GetTempOrigin() == 2, "one tap, then a dark key: kept there");
+  Record(1800);
+  const size_t lb = eng->temp_.Length();
+  Send(); Tap(Key(2)); Wait(500);
+  Check(eng->GetTempOrigin() == 2 && eng->temp_.Length() == la && eng->HasTakeUndo(),
+        "one tap, then a quick tap on the lit key: it comes to CHOMPI; the unkept take goes to the backup");
+  Send(); Press(Key(2)); Wait(400);
+  { const float* k = led_smt[KidPage::led_map[Key(2)]];
+    Check(k[2] > .2f, "a lit key held under 0.5 s doesn't drain yet"); }
+  Release(Key(2)); Wait(500);
+  Check(eng->GetTempOrigin() == 2 && eng->slots_[2].Length() == la, "and let go, it's a bring (nothing written)");
+  // Three taps arm hands-free and leave CHOMPI as it was.
+  Wait(450); Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); Wait(600);
+  Check(eng->IsHandsFreeArmed() && eng->TempWaiting() && eng->GetTempOrigin() == 2, "three taps arm hands-free; the second didn't empty CHOMPI");
+  Tap(CHOMPI); Wait(450);
+  Check(!eng->IsHandsFreeArmed(), "a tap disarms it");
+  // Two taps: empty, and the second tap closes the key pick.
+  Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(100);
+  Check(page->select_armed_until_ <= page->now_, "the second tap closes the key pick");
+  Tap(Key(7)); Wait(500);
+  Check(!eng->SlotHasRecording(7) && !eng->TempWaiting(), "then CHOMPI is empty and a dark key kept nothing");
+  // A dark key with CHOMPI empty: nothing.
+  Send(); Tap(Key(8)); Wait(500);
+  Check(!eng->SlotHasRecording(8) && !eng->TempWaiting(), "CHOMPI empty, one tap, then a dark key: nothing");
+  // An overwritten key (orange): a quick tap undoes, a 2 s hold writes over it again.
+  Record(1500);
+  const size_t lc = eng->temp_.Length();
+  KeepOver(2); Wait(2500);
+  Check(eng->slots_[2].Length() == lc && eng->GetUndoSlot() == 2, "held 2 s, CHOMPI's take goes over key 2; the old one is the backup");
+  Record(1100);
+  const size_t ld = eng->temp_.Length();
+  KeepOver(2); Wait(2500);
+  Check(eng->slots_[2].Length() == ld, "the orange key can still be written over with a 2 s hold");
+  Send(); Tap(Key(2)); Wait(2500);
+  Check(eng->slots_[2].Length() == lc, "and a quick tap on it undoes");
+  (void)lb;
+}
+
 static void Controls40(){
   printf("--- controls-40: loop stop, nothing lost, short takes, knobs ---\n");
   const float* c = led_pth[KidPage::kPthChompi];
@@ -2363,9 +2412,9 @@ static void Controls40(){
   Check(eng->temp_.Length() == lb, "a second undo puts the newer take back");
   Tap(CHOMPI); Tap(Key(page->TakeUndoKey())); Wait(300);
   Check(eng->temp_.Length() == la, "and again the first");
-  // A stray CHOMPI tap, then a dark key.
-  Tap(CHOMPI); Tap(Key(10)); Wait(300);
-  Check(!eng->TempWaiting() && eng->HasTakeUndo(), "CHOMPI, then a dark key, empties CHOMPI into the backup");
+  // Two CHOMPI taps empty it.
+  Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(550);
+  Check(!eng->TempWaiting() && eng->HasTakeUndo() && !eng->SlotHasRecording(10), "two CHOMPI taps empty CHOMPI into the backup");
   Tap(CHOMPI); Tap(Key(page->TakeUndoKey())); Wait(300);
   Check(eng->TempWaiting() && eng->temp_.Length() == la, "and the take comes back");
   // A stray CHOMPI tap, then a lit key.
@@ -2523,10 +2572,10 @@ static void Controls32(){
   { const float* ch = led_pth[KidPage::kPthChompi]; float lo=1.f, hi=0.f, step=0.f, prev=ch[2];
     for(int i=0;i<2000;i++){ Wait(1); lo=fminf(lo,ch[2]); hi=fmaxf(hi,ch[2]); step=fmaxf(step,fabsf(ch[2]-prev)); prev=ch[2]; }
     Check(lo < .2f && hi > .9f && step < .05f && ch[0] == 0.f, "one-sound mode: CHOMPI breathes blue while the take is unsaved");
-    // Two taps (send out): CHOMPI's quick, crisp blink (fully on or off).
+    // One tap with a take on it: CHOMPI's quick, crisp blink (fully on or off).
     Send(); bool crisp=true; int flips=0; bool was=ch[2] > .5f;
     for(int i=0;i<1500;i++){ Wait(1); if(ch[2] > .01f && ch[2] < .99f) crisp=false; const bool on = ch[2] > .5f; if(on != was) flips++; was=on; }
-    Check(crisp && flips >= 4, "two CHOMPI taps: CHOMPI blinks quickly, on or off, no fade");
+    Check(crisp && flips >= 4, "one CHOMPI tap: CHOMPI blinks quickly, on or off, no fade");
     Wait(2000); }
   const size_t len = eng->temp_.Length();
   const size_t win = len - (size_t)(eng->temp_meta_.start_trim * len) - (size_t)(eng->temp_meta_.end_trim * len);
@@ -2649,10 +2698,9 @@ static void LoopSend(){
   Tap(PLAY); Wait(500);
   Record(1300);
   Check(!page->loop_picked_, "a new take: the knobs on CHOMPI");
-  Tap(CHOMPI); Press(Key(10)); Wait(20);
+  Tap(CHOMPI); Press(Key(10)); Wait(60); Release(Key(10)); Wait(20);
   Check(y[0] + y[1] + y[2] < .05f, "CHOMPI, then a loop key: yellow waits for the blink");
   { float top = 0.f, cg = 0.f; for(int i = 0; i < 700; i++){ Wait(1); top = fmaxf(top, y[1]); cg = fmaxf(cg, c[1]); }
-    Release(Key(10));
     Check(top > .9f && cg < .1f, "the blink travels to yellow, not CHOMPI"); }
   Wait(1500);
   Check(!eng->IsLoopReopening() && page->loop_picked_ && eng->TempWaiting(), "back in the looper with the knobs on it; the take stays on CHOMPI");
@@ -2766,6 +2814,7 @@ static void Song(){
 }
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
+  if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY4")){ Controls40(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY3")){ Knobs(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -2776,6 +2825,7 @@ int main(){
   ResetLive();
   BootFace();
   Controls16();
+  Controls41();
   Controls40();
   SpeedKnobs();
   Autotune();

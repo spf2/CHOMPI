@@ -344,13 +344,26 @@ namespace chompi
                         else
                             chompi_taps_ = 1;
                         last_chompi_tap_time_ = now;
-                        if(chompi_taps_ <= 2)
+                        // controls-41 (Dec 7, Steve: "yes", to: one tap,
+                        // then a dark key saves, a lit key brings, a 2 s
+                        // hold over a lit key writes over it; two taps
+                        // clear CHOMPI back to the theremin): the second
+                        // tap only closes the pick window, and the clear
+                        // waits out the third tap's window (TickHolds), so
+                        // three taps still arm hands-free with CHOMPI as
+                        // it was.
+                        if(chompi_taps_ == 2)
+                        {
+                            select_armed_until_ = 0;
+                            HideTimingDisplay();
+                        }
+                        else if(chompi_taps_ == 1)
                         {
                             // controls-34 (Steve: "yeah"): touching CHOMPI
                             // brings its sound back under the knobs.
                             FocusSample();
                             send_loop_ = false;
-                            pick_mode_ = chompi_taps_ == 1 ? PickMode::BRING : PickMode::SEND;
+                            pick_mode_ = PickMode::BRING;
                             select_armed_until_ = now + kSelectWindowMs;
                             select_shown_at_ = now; // lit at once (controls-18)
                             // The wave on the white keys goes away, so the
@@ -423,13 +436,50 @@ namespace chompi
                         if(timing_on_)
                             StartTimingFade();
                         const int slot = (int)midi - 48;
-                        if(pick_mode_ == PickMode::BRING)
-                        {
-                            KeyTap(slot, (int)buttonID);
-                            return true;
-                        }
                         if(slot < 0 || slot >= 25)
                             return true;
+                        if(pick_mode_ == PickMode::BRING)
+                        {
+                            // controls-41: one CHOMPI tap, then the key
+                            // says what. A dark orange key undoes at once;
+                            // a lit one on a quick tap (KeyTap), so a 2 s
+                            // hold can still write over it.
+                            if(!engine_->SlotHasRecording(slot)
+                               && (slot == TakeUndoKey() || UndoTapAllowed(slot)))
+                            {
+                                KeyTap(slot, (int)buttonID);
+                                return true;
+                            }
+                            if(engine_->SlotHasRecording(slot))
+                            {
+                                // A lit key: let go quickly and its sound
+                                // comes here (KeyTap on the release); hold
+                                // 2 s and CHOMPI's sound goes over it (or,
+                                // CHOMPI empty, it's cleared). The drain
+                                // starts only once it can't be a tap.
+                                store_pending_ = true;
+                                store_bring_ = true;
+                                store_key_ = (int)buttonID;
+                                store_slot_ = slot;
+                                store_key_time_ = now;
+                                store_keep_ = CanKeep();
+                                store_loop_ = false;
+                                SendHoldColours(slot, send_old_, send_new_);
+                                return true;
+                            }
+                            // A dark key: CHOMPI's sound is kept there at
+                            // once. Nothing on CHOMPI: nothing happens.
+                            if(!CanKeep())
+                                return true;
+                            if(LastDarkKey(slot))
+                            {
+                                refuse_key_ = (int)buttonID;
+                                refuse_until_ = now + kRefuseMs;
+                                return true;
+                            }
+                            SendToDarkKey(slot, (int)buttonID);
+                            return true;
+                        }
                         // controls-34: after two yellow taps it's the loop
                         // going out (over a lit key only, never a clear).
                         const bool can_send = SendCan();
@@ -440,6 +490,7 @@ namespace chompi
                             // Over a sound (or, CHOMPI empty, clearing it):
                             // the key drains, then fills, while held.
                             store_pending_ = true;
+                            store_bring_ = false;
                             store_key_ = (int)buttonID;
                             store_slot_ = slot;
                             store_key_time_ = now;
@@ -523,10 +574,20 @@ namespace chompi
                     if(store_pending_ && store_key_ == (int)buttonID)
                     {
                         // Let go before 2 s: nothing moves, and the key runs
-                        // back to how it was (controls-33).
-                        StartRewind((float)(now - store_key_time_) / (float)kClearHoldMs);
+                        // back to how it was (controls-33). controls-41: let
+                        // go before the drain starts, after one CHOMPI tap,
+                        // and it was a tap: the key's sound comes here.
                         store_pending_ = false;
-                        store_key_ = -1;
+                        if(store_bring_ && now - store_key_time_ < kBringTapMs)
+                        {
+                            store_key_ = -1;
+                            KeyTap(store_slot_, (int)buttonID);
+                        }
+                        else
+                        {
+                            StartRewind(StoreHoldP(now));
+                            store_key_ = -1;
+                        }
                     }
                 }
                 return true;
@@ -1745,7 +1806,12 @@ namespace chompi
 
             // CHOMPI taps in a row end with the tap window.
             if(chompi_taps_ > 0 && now - last_chompi_tap_time_ > kDoubleTapMs)
+            {
+                // controls-41: two taps, and no third: CHOMPI is emptied.
+                if(chompi_taps_ == 2)
+                    ClearChompi();
                 chompi_taps_ = 0;
+            }
 
             // ---- two CHOMPI taps, then hold a lit key 2 s ----
             // (controls-33) With a sound on CHOMPI it goes over the key's
@@ -1968,28 +2034,10 @@ namespace chompi
             // controls-24, CHOMPI is the workbench (Dec 5, Steve: "yeah
             // let's try this"): CHOMPI, then a tap on a key puts that key's
             // sound on CHOMPI, and the knobs edit only what's on CHOMPI.
-            // An empty key empties CHOMPI: unsaved edits are dropped and,
-            // with one sound across the keys, the keys play the theremin.
-            // (This replaces tap-then-hold CHOMPI, which collided with
-            // recording; a CHOMPI hold now always records.)
+            // controls-41: a dark key saves instead (and two CHOMPI taps
+            // empty it), so only a lit key gets here.
             if(!engine_->SlotHasRecording(slot))
-            {
-                loop_picked_ = false;
-                if(engine_->GetPerKeyMode())
-                {
-                    // Pads: an empty one is silent, so there is no synth.
-                    engine_->DiscardTemp();
-                    SetKeysSpeedKnob(.5f);
-                }
-                else
-                {
-                    engine_->SelectSlot(slot); // drops what's on CHOMPI
-                    SetKeysSpeedKnob(.5f); // the synth: normal pitch to start
-                }
-                ResetCommonPageState();
-                HideTimingDisplay();
                 return;
-            }
             // The key already on CHOMPI: keep the edits, just show it.
             if(engine_->GetTempOrigin() == slot)
             {
@@ -2290,10 +2338,37 @@ namespace chompi
             return engine_->TempWaiting() && engine_->GetTempOrigin() < 0
                    && !engine_->IsRecording();
         }
-        // CHOMPI is pressed: would letting go make the second tap (send)?
-        bool PressWouldSend() const
+        // How far a 2 s hold over a lit key is (0 to 1). After one CHOMPI
+        // tap (controls-41) it starts once the press can't be a tap.
+        float StoreHoldP(uint32_t now) const
         {
-            return chompi_taps_ == 1 && chompi_press_time_ - last_chompi_tap_time_ <= kDoubleTapMs;
+            const uint32_t d = now - store_key_time_;
+            if(!store_bring_)
+                return (float)d / (float)kClearHoldMs;
+            if(d < kBringTapMs)
+                return 0.f;
+            return (float)(d - kBringTapMs) / (float)(kClearHoldMs - kBringTapMs);
+        }
+        // controls-41: two CHOMPI taps empty it. A take not kept goes to
+        // the undo backup (the orange key); with one sound across the
+        // keys, they play the theremin again.
+        void ClearChompi()
+        {
+            if(engine_->IsRecording())
+                return;
+            loop_picked_ = false;
+            if(engine_->GetPerKeyMode())
+                engine_->DiscardTemp();
+            else
+            {
+                int e = 24;
+                while(e > 0 && engine_->SlotHasRecording(e))
+                    e--;
+                engine_->SelectSlot(e); // an empty key: the theremin
+            }
+            SetKeysSpeedKnob(.5f);
+            ResetCommonPageState();
+            HideTimingDisplay();
         }
         // The send window's crisp, quick blink (starts lit).
         bool SendBlinkOn() const
@@ -3598,8 +3673,11 @@ namespace chompi
                 || chompi_press_lights;
             // controls-33: one tap brings a sound here, two send it out.
             // CHOMPI held shows what letting go would do.
-            const bool sending = armed && (chompi_press_lights ? PressWouldSend()
-                                                               : pick_mode_ == PickMode::SEND);
+            const bool sending = armed && !chompi_press_lights && pick_mode_ == PickMode::SEND;
+            // controls-41: after one CHOMPI tap with a sound on it, CHOMPI
+            // blinks crisp too (a dark key would take it).
+            const bool picking = armed && !chompi_press_lights && pick_mode_ == PickMode::BRING
+                && CanKeep();
             const bool bring_on = ((now_ - chompi_press_time_) / 250) % 2 == 0;
             // Per-key: every pad with a sound is lit all the time, and a
             // pad without one stays dark (Dec 4, Steve: "in per-key mode,
@@ -3666,7 +3744,7 @@ namespace chompi
                 }
                 // The take's pad: in step with CHOMPI (its blink when
                 // sending, its breath when bringing).
-                if(sending && !send_loop_)
+                if((sending && !send_loop_) || picking)
                     DrawTakePad(SendBlinkOn() ? 1.f : 0.f);
                 else
                     DrawTakePad(UnsavedBreath());
@@ -3709,7 +3787,7 @@ namespace chompi
             // early and it runs back. The spare dark key flashes red: no.
             float hold_chompi = -1.f; // CHOMPI's level from a hold, else -1
             if(store_pending_ && store_key_ >= 0)
-                hold_chompi = DrawSendHold(store_key_, (float)(now_ - store_key_time_) / (float)kClearHoldMs,
+                hold_chompi = DrawSendHold(store_key_, StoreHoldP(now_),
                                            store_keep_, send_old_, send_new_);
             else if(rewind_key_ >= 0)
             {
@@ -3889,9 +3967,9 @@ namespace chompi
                 if(store_blink_on)
                     SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             }
-            else if(sending && !send_loop_)
+            else if((sending && !send_loop_) || picking)
             {
-                // Two taps (send out): CHOMPI blinks, crisp and quick, in
+                // A sound can go out: CHOMPI blinks, crisp and quick, in
                 // the colour of what it holds; white when empty (then a
                 // 2 s hold clears a key).
                 if(SendBlinkOn())
@@ -4542,6 +4620,8 @@ namespace chompi
         };
         PickMode pick_mode_ = PickMode::BRING;
         bool store_keep_ = false;      // this send hold writes over (else it clears)
+        bool store_bring_ = false;     // after one CHOMPI tap: a quick tap brings (controls-41)
+        static const uint32_t kBringTapMs = 500; // a lit key let go sooner is a tap (bring)
         float send_old_[3] = {0.f, 0.f, 0.f}, send_new_[3] = {0.f, 0.f, 0.f};
         int travel_key_ = -1;          // SwId the blink travels from or to
         bool travel_to_chompi_ = true;
