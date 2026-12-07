@@ -225,6 +225,17 @@ Everything below is the record of how the firmware got here, newest first, kept 
   - **Knob resets at 3 s** (were 2 s), every knob.
   - **Reset fill:** held without a turn, a knob's light fills toward white from 0.5 s to 3 s, then the reset flash. A turn or letting go stops it with nothing reset.
 
+- **controls-39 draft** (Steve Dec 5: "draft it as controls-39"; proposed from the CUJ scoring for George, never built under this name, which went to the built fades change above; what was taken up is in controls-40):
+  - **Nothing is lost by accident — discards go through the undo backup.** A new recording, or a bring, that would throw away a take not yet kept first copies it to `kid_undo.wav` (and its settings), so the orange key brings it back. Yellow arming a fresh loop on a stopped loop first copies the old loop to `kid_undo.lay` / `kid_undo.wav` instead of deleting it. The backup is still one level only; a new discard replaces it. (Principle 8, actually enforced. This covers the two worst moments in the scoring — losing a sound, losing a loop.)
+  - **A longer pick window, and a forgiving tap count.** After a CHOMPI tap the keys pick for 6 s (was 3 s, controls-27). A second CHOMPI tap counts as send only if it lands within 0.4 s of the first; a later second tap is a fresh first tap and re-opens the bring window. The crisp blink still marks the window.
+  - **Undo invites itself.** After a clear or an overwrite, the orange key pulses gently until the next action, not only after a CHOMPI tap — so undo is discovered by seeing it.
+  - **Song record without the side effects.** On a playing loop, the first yellow tap waits 0.4 s before starting a layer (the same defer as the stopped loop, controls-34): a second tap within that window drops the pending layer and opens the send; a third within 0.8 s of the second starts song record. The first two taps no longer start a layer and close a send on the way to a song. Holding yellow still works for the layer keys and volume.
+  - **Hands-free: a longer window, a longer fuse.** The triple-tap window is about 0.8 s (was 0.4 s), and ten seconds of quiet becomes thirty before it disarms. Double-tap stays send (controls-33 reverted controls-32's double-tap arming).
+  - **Knob 1 caps at 2x.** The speed-sensitive multiplier caps at 2x on knob 1 (was 4x); the other knobs keep 4x, where an overshoot is harmless. (Knob 1 is where a fast spin jumps several notes per click.)
+  - **Empty pads blink when tapped.** In per-key mode, tapping an empty pad gives a brief white blink and no sound — it reads as "nothing here" without breaking "empty pads are silent and dark."
+  - **Step back through effects.** Turning knob 4 counter-clockwise past zero (amount 0) steps to the previous effect, so he can go back without tapping through all five. (Alternative, not chosen: keep the effect page sticky across keeps.)
+  - **Cost:** constants, a backup write, a blink. No meaningful resource change (code space was 95.5%, about 10 KB left, at controls-38).
+
 - **controls-38** (Steve Dec 5: "I like that"; then only takes past 7 s go to the card; not yet tried on the device):
   - Hands-free CHOMPI takes run past 7 s onto the card, up to 60 s, and stream when played. Takes up to 7 s stay in RAM. Hold-to-record keeps its 7 s cap.
   - Three quick yellow taps record the song (the whole output, no mic) to the card until yellow is tapped, up to 3 minutes; it lands on CHOMPI. Yellow alternates red and white meanwhile.
