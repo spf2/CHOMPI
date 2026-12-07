@@ -16,7 +16,8 @@
  *      follows the level (controls-33).
  *    - CHOMPI taps (controls-33): the verb is on CHOMPI, the noun is a
  *      key, for 3 s.
- *      One tap = bring here: the keys with a sound blink. Then:
+ *      One tap = bring here: the keys with a sound light, steady
+ *      (they blinked until controls-41). Then:
  *        tap a lit key      -> its sound comes to CHOMPI (the blink runs
  *                              along the keys to CHOMPI); a loop key goes
  *                              back in the looper
@@ -3678,7 +3679,6 @@ namespace chompi
             // blinks crisp too (a dark key would take it).
             const bool picking = armed && !chompi_press_lights && pick_mode_ == PickMode::BRING
                 && CanKeep();
-            const bool bring_on = ((now_ - chompi_press_time_) / 250) % 2 == 0;
             // Per-key: every pad with a sound is lit all the time, and a
             // pad without one stays dark (Dec 4, Steve: "in per-key mode,
             // all the keys with samples should be lit").
@@ -3724,15 +3724,15 @@ namespace chompi
                 // active sound's key is blue, so you can find it to come
                 // back to it (controls-20). Per-key: once picked.
                 // controls-24: with a key's sound on CHOMPI, that key.
-                // controls-33: after one tap (bring here) they blink, crisp
-                // and quick, because one of them is coming to CHOMPI; after
-                // two (send out) they stay lit and CHOMPI blinks instead.
+                // controls-41 (Dec 7, Steve: "we don't want keys blinking
+                // for no reason like that"): they stay steady, at rest
+                // brightness; only CHOMPI blinks to show the keys are open.
                 const bool can_keep = CanKeep();
                 int active = -1;
                 if(engine_->GetTempOrigin() >= 0 || (!can_keep && !engine_->GetPerKeyMode()))
                     active = engine_->GetTempOrigin() >= 0 ? engine_->GetTempOrigin()
                                                            : engine_->GetSelectedSlot();
-                const float lv = sending || bring_on ? 1.f : 0.f;
+                const float lv = 1.f;
                 for(int slot = 0; slot < 25; slot++)
                 {
                     if(slot_swid_[slot] == 0 || !engine_->SlotHasRecording(slot))
@@ -3751,9 +3751,11 @@ namespace chompi
                            && !LastDarkKey(slot))
                             SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleR * kSaveGlow,
                                            kSampleG * kSaveGlow, kSampleB * kSaveGlow);
-                // The take's pad: in step with CHOMPI (its blink when
-                // sending, its breath when bringing).
-                if((sending && !send_loop_) || picking)
+                // The take's pad: steady while the keys are open (no key
+                // blinks then), in step with CHOMPI's blink when sending.
+                if(picking)
+                    DrawTakePad(1.f);
+                else if(sending && !send_loop_)
                     DrawTakePad(SendBlinkOn() ? 1.f : 0.f);
                 else
                     DrawTakePad(UnsavedBreath());

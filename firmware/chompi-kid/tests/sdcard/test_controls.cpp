@@ -216,7 +216,9 @@ static void Discard(){
   int flips = 0; bool was = true, chompi_lit = false;
   for(int i = 0; i < 1000; i++){ Wait(1); const bool on = kk3[0]+kk3[1]+kk3[2] > 0.f; if(on != was) flips++; was = on; if(c[0]+c[1]+c[2] > 0.f) chompi_lit = true; }
   Check(dark_before && lit_on_press && lit_after_tap, "keys with sounds light the moment CHOMPI goes down, and stay lit after the tap");
-  Check(early && flips >= 3 && !chompi_lit, "one tap (bring here): the keys with sounds blink; empty CHOMPI stays dark");
+  // controls-41 (Dec 7, Steve: "we don't want keys blinking for no
+  // reason like that"): the keys stay steady.
+  Check(early && flips == 0 && !chompi_lit, "one tap (bring here): the keys with sounds stay steady; empty CHOMPI stays dark");
   Wait(1700);
   Check(page->select_armed_until_ > daisy::System::GetNow(), "the pick still waits after 2.3 s");
   Wait(800);
@@ -1890,7 +1892,7 @@ static void LoopPads(){
   Check(!eng->IsLoopPlaying(), "its own pad still stops it");
   // After a CHOMPI tap: dim blue and dim green, not white.
   Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(DimGreen(p6)) g++; if(DimBlue(p0)) b++; } }
-    Check(g > 0 && b > 0, "after a CHOMPI tap, loop keys blink dim green and sound keys dim blue"); }
+    Check(g > 0 && b > 0, "after a CHOMPI tap, loop keys show dim green and sound keys dim blue"); }
   Wait(3000);
   // Chromatic: a green key plays the loop's mix, as before.
   hw.toggle = false; Wait(200);
@@ -2651,6 +2653,14 @@ static void Controls32(){
   PowerOn(true);
   Record(1300); Wait(2500);
   Check(page->TakePad() == 0, "per-key: the take breathes on the first empty pad");
+  { // controls-41: after one CHOMPI tap, the take's pad holds steady (no key blinks).
+    const float* tp = led_smt[KidPage::led_map[page->slot_swid_[0]]];
+    Tap(CHOMPI); Wait(100);
+    float lo = 9.f, hi = 0.f;
+    for(int i = 0; i < 1500; i++){ Wait(1); const float v = tp[2]; if(v < lo) lo = v; if(v > hi) hi = v; }
+    printf("  take pad after a tap: %.2f to %.2f\n", lo, hi);
+    Check(lo > .95f && hi - lo < .01f, "per-key: after a CHOMPI tap the take's pad holds steady at full");
+    Wait(2000); }
   KeepOn(5); Wait(2500);
   Check(eng->SlotHasRecording(5) && !eng->SlotHasRecording(0) && page->TakePad() < 0, "kept on another pad: it lands there, the first pad stays empty");
 }
