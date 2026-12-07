@@ -2183,7 +2183,7 @@ namespace chompi
                 return;
             }
             const float dim = (float)e / (float)(total + kPourMs);
-            *chompi = e < kTravelFirstMs ? 1.f : 1.f - .8f * dim;
+            *chompi = e < kTravelFirstMs ? 1.f : 1.f - (1.f - kSendChompiEnd) * dim;
             if(e < kTravelFirstMs)
                 return;
             const int idx = 1 + (int)((e - kTravelFirstMs) / kTravelStepMs); // 1..steps from the right, then the key
@@ -2199,7 +2199,7 @@ namespace chompi
             }
             if(e >= total)
             {
-                const float f = .15f + .85f * (float)(e - total) / (float)kPourMs;
+                const float f = kPourStart + (1.f - kPourStart) * (float)(e - total) / (float)kPourMs;
                 SetSmtLedFloat(led_map[travel_key_], travel_r_ * f, travel_g_ * f, travel_b_ * f);
             }
         }
@@ -2407,7 +2407,7 @@ namespace chompi
         float UnsavedBreath() const
         {
             const float ph = (float)(now_ % 2000) / 2000.f;
-            return .1f + .9f * (.5f - .5f * cosf(6.2831853f * ph));
+            return kBreathMin + (kBreathMax - kBreathMin) * (.5f - .5f * cosf(6.2831853f * ph));
         }
         // The preview pad while a fresh take waits in per-key mode, else -1.
         int TakePad() const
@@ -3274,7 +3274,7 @@ namespace chompi
             // The filter's dry is the middle, so its brightness is how
             // far the knob is from there.
             const float wet = page == kFxFilter ? fabsf(amt - .5f) * 2.f : amt;
-            const float bright = .15f + .85f * wet;
+            const float bright = kRingFloor + (1.f - kRingFloor) * wet;
             *r *= bright;
             *g *= bright;
             *b *= bright;
@@ -3306,12 +3306,12 @@ namespace chompi
                 // controls-29: an on layer dims with the gain it plays
                 // at (the loop fade), staying brighter than an off one.
                 float k = engine_->GetLoopLayerOn(i)
-                                    ? .3f + .7f * daisysp::fclamp(engine_->GetLoopLayerGain(i), 0.f, 1.f)
+                                    ? kLayerOnMin + (1.f - kLayerOnMin) * daisysp::fclamp(engine_->GetLoopLayerGain(i), 0.f, 1.f)
                                     : kLayerOffDim;
                 // controls-35: the picked layer is bright, the others
                 // step back.
                 if(sel_layer_ >= 0)
-                    k = i == sel_layer_ ? 1.f : std::min(k, .4f);
+                    k = i == sel_layer_ ? 1.f : std::min(k, kLayerStepBack);
                 SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
             }
         }
@@ -3638,7 +3638,7 @@ namespace chompi
                         const float tri = ph < kChargeBreathMs / 2
                             ? (float)ph / (kChargeBreathMs / 2)
                             : (float)(kChargeBreathMs - ph) / (kChargeBreathMs / 2);
-                        const float k = .25f + .75f * tri;
+                        const float k = kChargeBreathMin + (1.f - kChargeBreathMin) * tri;
                         er *= k; eg *= k; eb *= k;
                     }
                     SetPthLedFloat(kBootEyePthL, er * fade, eg * fade, eb * fade);
@@ -3742,6 +3742,15 @@ namespace chompi
                     else
                         SetKeyRest(slot, lv);
                 }
+                // controls-41 (Dec 7, Steve: "Add both"): with a sound on
+                // CHOMPI, the dark keys glow faintly: put it here. Not the
+                // last dark key, which can't take it.
+                if(picking)
+                    for(int slot = 0; slot < 25; slot++)
+                        if(slot_swid_[slot] != 0 && !engine_->SlotHasRecording(slot)
+                           && !LastDarkKey(slot))
+                            SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleR * kSaveGlow,
+                                           kSampleG * kSaveGlow, kSampleB * kSaveGlow);
                 // The take's pad: in step with CHOMPI (its blink when
                 // sending, its breath when bringing).
                 if((sending && !send_loop_) || picking)
@@ -3758,7 +3767,7 @@ namespace chompi
                 {
                     const uint32_t ph = now_ % 1000;
                     const float tri = ph < 500 ? ph / 500.f : (1000 - ph) / 500.f;
-                    const float ulv = .25f + .75f * tri;
+                    const float ulv = kUndoGlowMin + (1.f - kUndoGlowMin) * tri;
                     SetSmtLedFloat(led_map[slot_swid_[u]], kUndoR * ulv, kUndoG * ulv, kUndoB * ulv);
                 }
             }
@@ -3777,7 +3786,7 @@ namespace chompi
                 if(!key_down_[sw] || sw == gesture_key_)
                     continue;
                 if(armed)
-                    SetSmtLedFloat(led_map[sw], .3f, .5f, 1.f);
+                    SetSmtLedFloat(led_map[sw], kPressR, kPressG, kPressB);
                 else
                     SetSmtLedFloat(led_map[sw], 1.f, 1.f, 1.f);
             }
@@ -3787,8 +3796,20 @@ namespace chompi
             // early and it runs back. The spare dark key flashes red: no.
             float hold_chompi = -1.f; // CHOMPI's level from a hold, else -1
             if(store_pending_ && store_key_ >= 0)
-                hold_chompi = DrawSendHold(store_key_, StoreHoldP(now_),
-                                           store_keep_, send_old_, send_new_);
+            {
+                // controls-41 (Steve: "Add both"): a lit key pressed after
+                // one CHOMPI tap brightens at once, to full, until the
+                // press is too long to be a tap (then it drains).
+                if(store_bring_ && now_ - store_key_time_ < kBringTapMs)
+                {
+                    const float m = fmaxf(send_old_[0], fmaxf(send_old_[1], send_old_[2]));
+                    const float k = m > 0.f ? 1.f / m : 0.f;
+                    SetSmtLedFloat(led_map[store_key_], send_old_[0] * k, send_old_[1] * k, send_old_[2] * k);
+                }
+                else
+                    hold_chompi = DrawSendHold(store_key_, StoreHoldP(now_),
+                                               store_keep_, send_old_, send_new_);
+            }
             else if(rewind_key_ >= 0)
             {
                 const float rp = RewindP();
@@ -3999,7 +4020,7 @@ namespace chompi
             if(LoopHeard())
                 SetPthLedFloat(kPthPlay, kLoopR, kLoopG, kLoopB);
             else if(LoopKept())
-                SetPthLedFloat(kPthPlay, .2f * kLoopR, .2f * kLoopG, .2f * kLoopB);
+                SetPthLedFloat(kPthPlay, kPlayDim * kLoopR, kPlayDim * kLoopG, kPlayDim * kLoopB);
 
             // ---- loop LED (PTH 8) ----
             // controls-31: a quick bright green flash when auto beat has
@@ -4016,7 +4037,7 @@ namespace chompi
                 if(((now_ / 500) % 2) == 0)
                     SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
                 else
-                    SetPthLedFloat(kPthLoop, .6f, .6f, .6f);
+                    SetPthLedFloat(kPthLoop, kSongWhite, kSongWhite, kSongWhite);
             }
             else if((int32_t)(beat_flash_until_ - now_) > 0)
             {
@@ -4044,7 +4065,7 @@ namespace chompi
                 // just playing along). It fades across each loop cycle
                 // like TAPE, so it differs from a fresh loop's solid red.
                 const float pos = engine_->GetLoopPosition(); // 0..1
-                const float br = .25f + .75f * (1.f - pos);
+                const float br = kOverdubMin + (1.f - kOverdubMin) * (1.f - pos);
                 SetPthLedFloat(kPthLoop, br, 0.f, 0.f); // red (was green)
             }
             // controls-34: the loop moving to or from a key shows on yellow,
@@ -4073,7 +4094,7 @@ namespace chompi
             {
                 // Hold yellow + turn knob 6 (controls-32): green as bright
                 // as the loop's volume.
-                const float lv = .05f + .95f * loop_vol_;
+                const float lv = kLoopVolMin + (1.f - kLoopVolMin) * loop_vol_;
                 SetPthLedFloat(kPthLoop, lv * kLoopR, lv * kLoopG, lv * kLoopB);
             }
             else if(LoopKept())
@@ -4086,7 +4107,7 @@ namespace chompi
                 // colour — no change when decay is off.
                 // controls-34: lit full while the knobs edit the loop (as
                 // CHOMPI is while they edit its sound), dim otherwise.
-                const float base = loop_picked_ ? kFocusedLoop : .2f;
+                const float base = loop_picked_ ? kFocusedLoop : kUnfocusedLoop;
                 float dim = engine_->IsLoopPlaying()
                                 ? base * engine_->GetLoopDecayGain()
                                 : base;
@@ -4135,8 +4156,8 @@ namespace chompi
             if(SynthPicked())
             {
                 // The synth: violet, brightness = wobble / ring.
-                const float w = .15f + .85f * engine_->GetSynthWobble();
-                const float rg = .15f + .85f * engine_->GetSynthRing();
+                const float w = kRingFloor + (1.f - kRingFloor) * engine_->GetSynthWobble();
+                const float rg = kRingFloor + (1.f - kRingFloor) * engine_->GetSynthRing();
                 SetPthLedFloat(2, .6f * w, 0.f, w);
                 SetPthLedFloat(3, .6f * rg, 0.f, rg);
             }
@@ -4146,13 +4167,13 @@ namespace chompi
                 const EnvTarget target = GetEnvTarget(&slot);
                 if(target == EnvTarget::NONE)
                 {
-                    SetPthLedFloat(2, .15f, .15f, .15f);
-                    SetPthLedFloat(3, .15f, .15f, .15f);
+                    SetPthLedFloat(2, kRingFloor, kRingFloor, kRingFloor);
+                    SetPthLedFloat(3, kRingFloor, kRingFloor, kRingFloor);
                 }
                 else
                 {
-                    const float a = .15f + .85f * enc_values_[1];
-                    const float d = .15f + .85f * enc_values_[2];
+                    const float a = kRingFloor + (1.f - kRingFloor) * enc_values_[1];
+                    const float d = kRingFloor + (1.f - kRingFloor) * enc_values_[2];
                     SetPthLedFloat(2, 0.f, a, a); // cyan = attack
                     SetPthLedFloat(3, 0.f, d, d); // cyan = decay
                 }
@@ -4192,24 +4213,24 @@ namespace chompi
                                       && (enc_values_[2] < sound_end - 0.001f);
                 if(target == TrimTarget::NONE)
                 {
-                    SetPthLedFloat(2, .15f, .15f, .15f);
-                    SetPthLedFloat(3, .15f, .15f, .15f);
+                    SetPthLedFloat(2, kRingFloor, kRingFloor, kRingFloor);
+                    SetPthLedFloat(3, kRingFloor, kRingFloor, kRingFloor);
                 }
                 else
                 {
                     if(start_past)
                         SetPthLedFloat(2, .96f, .25f, .18f); // red (#f43f2e)
                     else
-                        SetPthLedFloat(2, .15f + .85f * enc_values_[1],
-                                       .15f + .7f * enc_values_[1], 0.f);
+                        SetPthLedFloat(2, kRingFloor + (1.f - kRingFloor) * enc_values_[1],
+                                       kRingFloor + .7f * enc_values_[1], 0.f);
                     if(end_past)
                         SetPthLedFloat(3, .96f, .25f, .18f); // red (#f43f2e)
                     else
                     {
                         // Brightness = how much is cut from the end.
                         const float cut = 1.f - enc_values_[2];
-                        SetPthLedFloat(3, .15f + .85f * cut,
-                                       .15f + .7f * cut, 0.f); // yellow, like knob 2
+                        SetPthLedFloat(3, kRingFloor + (1.f - kRingFloor) * cut,
+                                       kRingFloor + .7f * cut, 0.f); // yellow, like knob 2
                     }
                 }
             }
@@ -4228,8 +4249,8 @@ namespace chompi
             if(now_ < decay_show_until_ && engine_->IsLoopPaused())
             {
                 const float d = engine_->GetLoopDecay();
-                SetPthLedFloat(5, .15f + .85f * d, .15f + .7f * d, 0.f);
-                SetPthLedFloat(6, .15f + .85f * d, .15f + .7f * d, 0.f);
+                SetPthLedFloat(5, kRingFloor + (1.f - kRingFloor) * d, kRingFloor + .7f * d, 0.f);
+                SetPthLedFloat(6, kRingFloor + (1.f - kRingFloor) * d, kRingFloor + .7f * d, 0.f);
             }
             else if(LoopHeard())
             {
@@ -4260,18 +4281,18 @@ namespace chompi
             if(vol_target == VolTarget::LOOP || vol_target == VolTarget::LAYER)
             {
                 const float pos = engine_->GetLoopPosition(); // 0..1
-                const float pulse = .6f + .4f * cosf(6.2831853f * pos);
-                const float br = (.15f + .85f * vol) * pulse;
+                const float pulse = kVolPulseMid + kVolPulseSwing * cosf(6.2831853f * pos);
+                const float br = (kRingFloor + (1.f - kRingFloor) * vol) * pulse;
                 SetPthLedFloat(kPthVol, 0.f, br, 0.f); // green = loop
             }
             else if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP)
             {
-                const float br = .15f + .85f * vol;
+                const float br = kRingFloor + (1.f - kRingFloor) * vol;
                 SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
             }
             else // MASTER (and NONE, which has no second target to show)
             {
-                const float br = .15f + .85f * vol;
+                const float br = kRingFloor + (1.f - kRingFloor) * vol;
                 SetPthLedFloat(kPthVol, br, br, br); // white = master
             }
 
@@ -4328,8 +4349,8 @@ namespace chompi
             if(now_ < beat_show_until_)
             {
                 const float b = engine_->GetBeatStrength();
-                if(b <= 0.f) SetPthLedFloat(1, .15f, 0.f, 0.f);
-                else SetPthLedFloat(1, 0.f, .05f + .95f * b, 0.f);
+                if(b <= 0.f) SetPthLedFloat(1, kRingFloor, 0.f, 0.f);
+                else SetPthLedFloat(1, 0.f, kBeatRingMin + (1.f - kBeatRingMin) * b, 0.f);
             }
 
             // Knob reset ready (controls-16, Dec 4, Steve: "there's no
@@ -4395,8 +4416,6 @@ namespace chompi
         static const uint32_t kTravelStepMs = 30;     // ...then moves a white key each
         static const uint32_t kTravelArriveMs = 200;  // CHOMPI lit when it arrives
         static const uint32_t kPourMs = 300;          // a dark key fills as a sound is sent to it
-        static constexpr float kTravelTail = .3f;     // the key behind the blink
-        static constexpr float kRecordGlowMin = .15f; // recording, quiet: red this dim
         static constexpr float kBeatPulse = .25f;     // yellow's beat pulse: this much of each beat
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kRefuseFlashMs = 100;   // the spare key won't take a save: fast red (controls-25)
@@ -4405,7 +4424,6 @@ namespace chompi
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
         static constexpr float kUndoR = 1.f, kUndoG = .3f, kUndoB = 0.f; // undo key: orange
-        static constexpr float kLayerOffDim = .12f;   // a layer turned off: dim green (controls-23)
         static const uint32_t kKnobResetMs = 3000;    // hold a knob 3 s -> reset it (controls-39, Steve: "ok resets are 3s"; was 2 s)
         static const uint32_t kShortTakeMs = 400; // a CHOMPI press this long that caught a loud sound is a take (controls-40)
         static const uint32_t kKnobPressLeadMs = 300; // press-and-turn: the press must come this long before the first click (controls-40)
@@ -4414,17 +4432,39 @@ namespace chompi
         // consistently").
         static constexpr float kLoopR = 0.f, kLoopG = 1.f, kLoopB = .3f;       // green
         static constexpr float kSampleR = 0.f, kSampleG = .1f, kSampleB = 1.f; // blue (controls-21: was .4 green, read teal on the device)
-        // controls-34: the light that owns the knobs is lit full, the other
-        // dims: CHOMPI's blue to this, yellow's green from kFocusedLoop to .2.
-        static constexpr float kUnfocusedDim = .25f;
-        static constexpr float kFocusedLoop = .7f;
-        // A full key that isn't the active sound: dim white, so the active
-        // one (blue) stands out by colour (controls-20, Steve Dec 4: dim
-        // and bright blue "look the same. yeah white for inactive
-        // samples, blue for active").
-        // controls-35 (Dec 5, Steve: "ok"): a key with a sound is dim blue,
-        // one with a loop dim green (was dim white, kFull .35).
-        static constexpr float kKeyDim = .3f;
+        // ---- Brightness levels: every dim or partial light, in one place
+        // (controls-41, Dec 7, Steve: "Yes, tidy it"), to tune on the
+        // device. 1.0 is full; each is a fraction of its colour. ----
+        // Keys
+        static constexpr float kKeyDim = .3f;        // a key with a sound at rest: dim blue (sound) or dim green (loop) (controls-35)
+        static constexpr float kSaveGlow = .12f;     // a dark key a sound could go to, after one CHOMPI tap with a sound on it (controls-41)
+        static constexpr float kUndoGlowMin = .25f;  // the orange undo key's breath, at its dimmest (it rises to full)
+        static constexpr float kTravelTail = .3f;    // the key just behind the travelling blink
+        static constexpr float kPourStart = .15f;    // a key a sound is pouring into, at the start of the pour (fills to full)
+        static constexpr float kPressR = .3f, kPressG = .5f, kPressB = 1.f; // a key held down while the keys are picking (light blue)
+        static constexpr float kLayerOnMin = .3f;    // hold yellow: an on layer's key, at the quietest fade (rises to full with its gain)
+        static constexpr float kLayerOffDim = .12f;  // hold yellow: a layer turned off (dim green, controls-23)
+        static constexpr float kLayerStepBack = .4f; // hold yellow: the other layers while one is picked (controls-35)
+        static constexpr float kWaveFloor = .06f;    // the waveform on the white keys: quietest part inside the trim window
+        // CHOMPI, yellow, blue
+        static constexpr float kBreathMin = .1f;     // an unsaved take breathing (CHOMPI and its pad): dimmest point
+        static constexpr float kBreathMax = 1.f;     // ...and brightest point (2 s a breath)
+        static constexpr float kUnfocusedDim = .25f; // CHOMPI's blue while the loop has the knobs (controls-34)
+        static constexpr float kSendChompiEnd = .2f; // CHOMPI dims to this as its sound pours into a key
+        static constexpr float kFocusedLoop = .7f;   // yellow's green while the loop has the knobs, before the beat pulse
+        static constexpr float kUnfocusedLoop = .2f; // yellow's green while the loop plays but CHOMPI has the knobs
+        static constexpr float kRecordGlowMin = .15f; // CHOMPI recording a quiet sound: red this dim (rises with the level)
+        static constexpr float kOverdubMin = .25f;   // yellow recording a layer: red fades to this across each pass
+        static constexpr float kSongWhite = .6f;     // yellow recording the song: the white half of its red/white turns
+        static constexpr float kPlayDim = .2f;       // blue: a loop is there but stopped (green, this dim)
+        static constexpr float kLoopVolMin = .05f;   // yellow while setting loop volume (hold yellow + knob 6): green at volume 0
+        // Knob rings
+        static constexpr float kRingFloor = .15f;    // a knob ring with nothing to show, or at the bottom of its range (trim, synth, decay, effect amount, volume, beat off)
+        static constexpr float kBeatRingMin = .05f;  // knob 1 showing auto beat strength: green at 1%
+        static constexpr float kVolPulseMid = .6f;   // knob 6 ring on a playing loop: centre of its once-a-loop pulse
+        static constexpr float kVolPulseSwing = .4f; // ...and how far it swings each way (.6 +- .4 = .2 to 1)
+        // Boot
+        static constexpr float kChargeBreathMin = .25f; // boot face eyes breathing while charging: dimmest point
         bool pad_paused_ = false; // controls-35: the loop was stopped from its pad
         static constexpr uint32_t kCrispBlinkMs = 250;
         void KeyRestColour(int slot, float* c) const
@@ -4454,8 +4494,6 @@ namespace chompi
         // ~85 ms a click). Was .01 (3% a click, ~210 ms): too coarse to
         // place a start point. TAPE uses .003 (.9% a click).
         static constexpr float kTrimStep = .004f;
-        // Faint floor for the waveform inside the trim window (keys).
-        static constexpr float kWaveFloor = .06f;
         static const uint32_t kStoreBlinkMs = 2000;   // clear blink, min 2 s
         static const uint32_t kKeepBlinkMinMs = 1000; // keep: blink until written, at least 2 blinks
         static const uint32_t kKeepSolidMs = 1500;    // keep: then solid blue this long
