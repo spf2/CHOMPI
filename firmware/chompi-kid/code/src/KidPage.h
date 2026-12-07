@@ -299,8 +299,10 @@ namespace chompi
                     // collides with record"; tap-then-hold used to clear).
                     // Start capturing now: if this becomes a hold, the
                     // recording begins at the press, not 1 s later.
+                    // controls-40: not over a playing loop (the hold
+                    // stops it first and records the mic).
                     if(!engine_->IsRecording() && !engine_->IsLoopRecording()
-                       && !engine_->IsLoopArmed())
+                       && !engine_->IsLoopArmed() && !LoopHeard())
                         engine_->BeginPreroll(PickRecordSource());
                 }
                 else if(released)
@@ -312,6 +314,17 @@ namespace chompi
                         // hold (walkie-talkie), or the tap that stops a
                         // hands-free take.
                         engine_->StopTempRecord();
+                    }
+                    else if(now - chompi_press_time_ >= kShortTakeMs
+                            && now - chompi_press_time_ < kChompiHoldMs
+                            && engine_->KeepLoudPreroll())
+                    {
+                        // controls-40: a short press that caught a loud
+                        // sound is a take, not a tap.
+                        chompi_taps_ = 0;
+                        select_armed_until_ = 0;
+                        FocusSample();
+                        return true;
                     }
                     else if(now - chompi_press_time_ < kChompiHoldMs)
                     {
@@ -733,7 +746,20 @@ namespace chompi
             // (and, for knob 4, the page cycle and the bypass — the
             // hold-and-rotate gesture).
             if(knob_hold_[encoderID].held)
-                knob_hold_[encoderID].turned = true;
+            {
+                KnobHold& h = knob_hold_[encoderID];
+                // controls-40 (Dec 7, study): a press that lands while the
+                // knob is already turning (under ~0.3 s before the first
+                // click) is a stray push, not press-and-turn: the turn
+                // stays a plain turn for this hold.
+                if(!h.turned
+                   && daisy::System::GetNow() - h.time < kKnobPressLeadMs)
+                {
+                    h.plain = true;
+                    if(encoderID == 5) SyncVolumeKnob();
+                }
+                h.turned = true;
+            }
             // Speed sensitive (controls-15, Dec 4, Steve: "can the
             // knob(s) be speed sensitive?"): a fast spin moves up to 4x as
             // far per click. Not for the gestures that count clicks as
@@ -742,7 +768,7 @@ namespace chompi
             // hold yellow + knob 4 (one flip a hold).
             {
                 const bool steps = (encoderID == 4 && (loop_held_
-                                    || (knob_hold_[4].held && LoopHeard())))
+                                    || (KnobShift(4) && LoopHeard())))
 ;
                 const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
                 if(!steps)
@@ -751,6 +777,17 @@ namespace chompi
             }
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
+            if(encoderID == 0 && loop_held_)
+            {
+                // Hold yellow + turn knob 1 (controls-40, Dec 7, study):
+                // the loop's auto beat strength, 0 (off) to 100%. Heard at
+                // once until the first layer starts; saved with the loop.
+                // Knob 1's light shows it (green, dark red at off).
+                engine_->SetBeatStrength(engine_->GetBeatStrength() + (float)turns * .01f);
+                beat_show_until_ = daisy::System::GetNow() + kBeatShowMs;
+                loop_peeled_ = true; // the turn was the gesture: no tap
+                return true;
+            }
             if(encoderID == 0)
             {
                 // Knob 1 is contextual: tempo while recording a loop,
@@ -771,6 +808,7 @@ namespace chompi
                     // Per-key, nothing picked: each key plays at its own
                     // sound's speed, so there is nothing to turn. Pick a
                     // sound with CHOMPI + key first.
+                    RestingTurn();
                 }
                 else
                 {
@@ -816,7 +854,7 @@ namespace chompi
                 // Pressed, the turn sets this knob's fade (controls-39);
                 // not pressed, it trims. Switch the view to match first.
                 {
-                    const bool fade = knob_hold_[encoderID].held;
+                    const bool fade = KnobShift(encoderID);
                     if(fade != trim_is_envelope_)
                     {
                         trim_is_envelope_ = fade;
@@ -830,7 +868,10 @@ namespace chompi
                 int slot = -1;
                 const TrimTarget target = GetTrimTarget(&slot);
                 if(target == TrimTarget::NONE)
+                {
+                    RestingTurn();
                     return true;
+                }
                 if(trim_is_envelope_)
                 {
                     // Envelope page: attack / decay, clockwise = longer.
@@ -873,7 +914,7 @@ namespace chompi
                 loop_turned_ = true;
                 return true;
             }
-            if(encoderID == 3 && knob_hold_[3].held)
+            if(encoderID == 3 && KnobShift(3))
             {
                 // Hold-and-rotate on knob 4: on the echo page it adjusts
                 // the delay time (0.1..1 s); on the filter page it
@@ -908,7 +949,7 @@ namespace chompi
                 loop_peeled_ = true;
                 return true;
             }
-            if(encoderID == 4 && knob_hold_[4].held && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
+            if(encoderID == 4 && KnobShift(4) && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
             {
                 // Hold-and-rotate while the loop is paused: loop decay,
                 // continuous 0..100% (~1% per detent). Each cycle the
@@ -931,7 +972,7 @@ namespace chompi
                 engine_->ScrubLoop((float)turns);
                 return true;
             }
-            if(encoderID == 4 && knob_hold_[4].held && LoopHeard())
+            if(encoderID == 4 && KnobShift(4) && LoopHeard())
             {
                 // Hold-and-rotate while the loop is playing: quantized
                 // loop speed steps (5ths / octaves), like TAPE
@@ -1684,7 +1725,19 @@ namespace chompi
                && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
             {
-                engine_->StartTempRecord(PickRecordSource());
+                // controls-40: a hold over a playing loop stops it and
+                // records the mic (or line-in); blue brings the loop back.
+                // Song record on yellow still captures the output.
+                if(LoopHeard())
+                {
+                    engine_->QuickPauseLoop();
+                    engine_->CancelPreroll();
+                    engine_->StartTempRecord(hw_->jack_detect.Read()
+                                                 ? KidRecordSource::LINE_IN
+                                                 : KidRecordSource::MIC);
+                }
+                else
+                    engine_->StartTempRecord(PickRecordSource());
                 chompi_hold_recorded_ = true;
                 select_armed_until_ = 0; // not a tap anymore
                 chompi_taps_ = 0;
@@ -1877,6 +1930,29 @@ namespace chompi
         {
             if(slot < 0 || slot >= 25)
                 return;
+            // controls-40: a take thrown off CHOMPI comes back from the
+            // orange dark key; a loop a bring threw out, from the orange
+            // loop key that brought the new one.
+            if(slot == TakeUndoKey())
+            {
+                if(engine_->TakeUndo())
+                {
+                    FocusSample();
+                    StartTravel(key, true, kUndoR, kUndoG, kUndoB);
+                }
+                return;
+            }
+            if(slot == LoopUndoKey())
+            {
+                if(engine_->LoopUndo())
+                {
+                    reopen_key_ = key;
+                    reopen_blink_start_ = now_ + TravelMs(key) + kTravelArriveMs;
+                    reopen_blink_until_ = reopen_blink_start_ + kReopenBlinkMinMs;
+                    StartTravel(key, true, kUndoR, kUndoG, kUndoB, true);
+                }
+                return;
+            }
             // Undo (controls-22): CHOMPI, then a tap on the key the backup
             // came from (it glows orange) swaps the sound back.
             if(UndoTapAllowed(slot))
@@ -2284,6 +2360,25 @@ namespace chompi
                     n++;
             return n;
         }
+        // controls-40: where a take thrown off CHOMPI comes back: the
+        // leftmost dark key (not the pad a waiting take plays on), or -1.
+        int TakeUndoKey() const
+        {
+            if(!engine_->HasTakeUndo()) return -1;
+            const int skip = (engine_->GetPerKeyMode() && engine_->TempWaiting()) ? PreviewPad() : -1;
+            for(int s = 0; s < 25; s++)
+                if(slot_swid_[s] != 0 && !engine_->SlotHasRecording(s) && s != skip)
+                    return s;
+            return -1;
+        }
+        // The loop key whose bring threw out a loop (backed up), while the
+        // looper still has that key's loop as kept, or -1.
+        int LoopUndoKey() const
+        {
+            const int k = engine_->GetLoopUndoKey();
+            return (k >= 0 && engine_->GetLoopPad() == k && !engine_->LoopChanged()
+                    && !engine_->IsLoopReopening()) ? k : -1;
+        }
         bool LastDarkKey(int slot) const
         {
             return !engine_->SlotHasRecording(slot) && DarkKeyCount() <= 1;
@@ -2665,7 +2760,7 @@ namespace chompi
         VolTarget GetVolTarget(int* slot_out) const
         {
             *slot_out = -1;
-            if(!knob_hold_[5].held) return VolTarget::MASTER;
+            if(!KnobShift(5)) return VolTarget::MASTER;
             if(loop_picked_ && sel_layer_ >= 0)
             {
                 *slot_out = sel_layer_; // controls-35: one layer's volume
@@ -3578,8 +3673,10 @@ namespace chompi
                 // Undo (controls-22): the key a tap would bring a sound
                 // back to glows orange, breathing once a second. One tap
                 // only: undo brings a sound back.
-                const int u = engine_->GetUndoSlot();
-                if(!sending && UndoTapAllowed(u) && slot_swid_[u] != 0)
+                int u = engine_->GetUndoSlot();
+                if(!UndoTapAllowed(u)) u = TakeUndoKey();   // controls-40
+                if(u < 0) u = LoopUndoKey();
+                if(!sending && u >= 0 && slot_swid_[u] != 0)
                 {
                     const uint32_t ph = now_ % 1000;
                     const float tri = ph < 500 ? ph / 500.f : (1000 - ph) / 500.f;
@@ -4133,6 +4230,30 @@ namespace chompi
                 }
             }
 
+            // controls-40: a resting knob was turned: the light that owns
+            // the knobs (yellow for the loop, else CHOMPI) pulses white, so
+            // the turn shows where the knobs are.
+            if(now_ < rest_pulse_until_)
+            {
+                const int i = loop_picked_ ? kPthLoop : kPthChompi;
+                const float t = (float)(rest_pulse_until_ - now_) / (float)kRestPulseMs;
+                float c[3];
+                for(int ch = 0; ch < 3; ch++)
+                {
+                    const float v = GetPthLedFloat(i, ch);
+                    c[ch] = v + (1.f - v) * t;
+                }
+                SetPthLedFloat(i, c[0], c[1], c[2]);
+            }
+
+            // controls-40: hold yellow + knob 1, the auto beat strength.
+            if(now_ < beat_show_until_)
+            {
+                const float b = engine_->GetBeatStrength();
+                if(b <= 0.f) SetPthLedFloat(1, .15f, 0.f, 0.f);
+                else SetPthLedFloat(1, 0.f, .05f + .95f * b, 0.f);
+            }
+
             // Knob reset ready (controls-16, Dec 4, Steve: "there's no
             // visual feedback for holding down speed knob for 1s"): once a
             // knob has been held 1 s without a turn, its light blinks
@@ -4208,6 +4329,8 @@ namespace chompi
         static constexpr float kUndoR = 1.f, kUndoG = .3f, kUndoB = 0.f; // undo key: orange
         static constexpr float kLayerOffDim = .12f;   // a layer turned off: dim green (controls-23)
         static const uint32_t kKnobResetMs = 3000;    // hold a knob 3 s -> reset it (controls-39, Steve: "ok resets are 3s"; was 2 s)
+        static const uint32_t kShortTakeMs = 400; // a CHOMPI press this long that caught a loud sound is a take (controls-40)
+        static const uint32_t kKnobPressLeadMs = 300; // press-and-turn: the press must come this long before the first click (controls-40)
         // One colour for loops and one for sounds, everywhere (controls-19,
         // Dec 4, Steve: "we should use green for loops and blue for samples
         // consistently").
@@ -4243,6 +4366,11 @@ namespace chompi
         static const uint32_t kResetFillDelayMs = 500; // reset fill starts after 0.5 s (controls-39)
         static const uint32_t kResetFlashMs = 1000;   // ...for 1 s, every knob alike
         uint32_t reset_flash_until_[6] = {0, 0, 0, 0, 0, 0};
+        uint32_t beat_show_until_ = 0; // controls-40: knob 1 shows the beat strength
+        uint32_t rest_pulse_until_ = 0; // controls-40: a resting knob was turned
+        static const uint32_t kRestPulseMs = 300;
+        void RestingTurn() { rest_pulse_until_ = daisy::System::GetNow() + kRestPulseMs; }
+        static const uint32_t kBeatShowMs = 1500;
         // Sample trim step per turn unit (ui.h sends 3 units per detent,
         // so ~1.2% of the recording per click — a 7 s recording moves
         // ~85 ms a click). Was .01 (3% a click, ~210 ms): too coarse to
@@ -4479,7 +4607,14 @@ namespace chompi
             uint32_t time = 0;
             bool turned = false;
             bool fired = false; // reset already done while still held
+            bool plain = false; // pressed mid-turn: not press-and-turn
         };
+        // Held for press-and-turn: down, and not a stray push that landed
+        // while the knob was already turning (controls-40).
+        bool KnobShift(int k) const
+        {
+            return knob_hold_[k].held && !knob_hold_[k].plain;
+        }
         // A knob push: start timing the hold.
         void KnobPress(int k, uint32_t now)
         {
@@ -4487,6 +4622,7 @@ namespace chompi
             knob_hold_[k].time = now;
             knob_hold_[k].turned = false;
             knob_hold_[k].fired = false;
+            knob_hold_[k].plain = false;
         }
         // A knob push let go. The 1 s reset already fired while held
         // (TickHolds, controls-18). True for a tap: shorter, no turn.

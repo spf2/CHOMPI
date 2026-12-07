@@ -92,7 +92,7 @@ void ZeroSDRAM()
     std::fill(beg, end, 0);
 }
 
-void MainLoop(void* data)
+__attribute__((optimize("Os"))) void MainLoop(void* data)
 {
     (void)data;
     if(booting)
@@ -118,6 +118,7 @@ void MainLoop(void* data)
     engine.PollBeginStore();
     engine.PollStore();
     engine.PollAutoTrim();
+    engine.PollBeatStrength(); // controls-40: hold yellow + knob 1
     engine.PollPitchBackfill(); // pitch for loaded slots that have none
     engine.PollSustain();       // held keys: the tail loop for each sound
     engine.PollStreams();
@@ -145,7 +146,7 @@ void MainLoop(void* data)
 // link. Bring the real one back (delete this) if a UART is ever used.
 extern "C" void dsy_uart_global_init() {}
 
-int main(void)
+__attribute__((optimize("Os"))) int main(void)
 {
     hw.Init();
 

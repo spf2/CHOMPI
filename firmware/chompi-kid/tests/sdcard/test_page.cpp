@@ -38,7 +38,7 @@ static void Ms(){
   Audio();
   const uint32_t now = daisy::System::GetNow();
   if(now - last_draw > 16){ static daisy::UiCanvasDescriptor c; page->Draw(c); last_draw = now; }
-  eng->PollSlotLoad(); eng->PollBeginStore(); eng->PollStore(); eng->PollAutoTrim();
+  eng->PollSlotLoad(); eng->PollBeginStore(); eng->PollStore(); eng->PollAutoTrim(); eng->PollBeatStrength();
   eng->PollPitchBackfill(); eng->PollSustain(); eng->PollStreams(); eng->PollSaveMeta();
 }
 static void Wait(int ms){ for(int i=0;i<ms;i++) Ms(); }

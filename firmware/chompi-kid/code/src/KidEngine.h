@@ -327,7 +327,9 @@ struct KidLayerFileHeader
     uint8_t  flags;         // bit 0 = auto beat's beat (controls-31)
     uint8_t  layer_vol[9];  // controls-35: each level's volume x100 + 1
                             // (0 in older files = 1.0)
-    uint8_t  reserved10[2];
+    uint8_t  beat_str;      // controls-40: auto beat strength x100 + 1
+                            // (0 in older files = 75%)
+    uint8_t  reserved10;
     // version 2 (controls-36): each level's own effects, played live
     uint8_t  fx_page[9];    // the page knob 4 last showed for it
     uint8_t  fx_amt[9][5];  // each page's amount x254 + 1 (0 = none),
@@ -1315,11 +1317,102 @@ public:
         }
     }
 
+    // ---- take undo (controls-40, Dec 7, study, Steve: "All of them") ----
+    // A take on CHOMPI that isn't on a key yet is never just thrown away:
+    // a new take (hold, short press, hands-free), a bring from a key,
+    // emptying CHOMPI with a dark key, or the song landing first moves it
+    // to the undo backup (one level, shared with the keys' undo). CHOMPI,
+    // then the orange key, brings it back (and puts what's on CHOMPI in
+    // the backup, so a second tap takes the undo back).
+    inline bool TakeUnkept() const
+    {
+        return temp_waiting_ && temp_origin_ < 0 && !temp_.Empty();
+    }
+    // May run in the ISR (a hands-free take starting): no card work here.
+    // The buffers trade places (no copy); a long take's file is renamed by
+    // the main loop (PollTakeBackup).
+    __attribute__((noinline)) void BackupTake()
+    {
+        if(!TakeUnkept() || undo_.mem == nullptr || store_active_ || take_rename_pending_)
+            return;
+        // (kid_tk.wav: checked by hand, no strcmp in the ISR)
+        const bool lng = TempLong() && temp_file_[4] == 't' && temp_file_[5] == 'k';
+        const size_t a = temp_.Length();
+        temp_.Clear(); // its notes stop reading it
+        undo_.Clear();
+        std::swap(temp_.mem, undo_.mem);
+        undo_.length_frames = a;
+        undo_meta_ = temp_meta_;
+        undo_vol_set_ = temp_vol_set_;
+        undo_long_peak_ = temp_long_peak_;
+        undo_take_long_ = lng;
+        take_rename_pending_ = lng;
+        undo_take_ = true;
+        undo_slot_ = -1;
+        undo_edit_ = false;
+        edit_arm_slot_ = -1;
+        undo_file_ = false; // an older key backup's files are stale now
+        undo_lay_ = false;
+        undo_loop_key_ = -1;
+        temp_long_ = false;
+        temp_waiting_ = false;
+    }
+    // Main loop: a long take's file follows it into the backup.
+    void PollTakeBackup()
+    {
+        if(!take_rename_pending_) return;
+        CloseSlotStreams(kKidTempTag);
+        f_unlink(kUndoFile);
+        undo_take_long_ = f_rename(kLtWav, kUndoFile) == FR_OK;
+        take_rename_pending_ = false;
+    }
+    inline bool HasTakeUndo() const { return undo_take_ && !take_rename_pending_; }
+    // CHOMPI, then the orange key: the take comes back to CHOMPI. Main loop.
+    KID_SMALL bool TakeUndo()
+    {
+        if(!HasTakeUndo() || recording_ || prerolling_ || lt_mode_ != 0 || store_active_
+           || bake_kind_ == BakeKind::TEMP)
+            return false;
+        StopAllVoices();
+        CloseSlotStreams(kKidTempTag);
+        const bool back = TakeUnkept();
+        const bool cur_long = back && TempLong() && strcmp(temp_file_, kLtWav) == 0;
+        if(undo_take_long_ || cur_long)
+        {
+            f_unlink(kUndoSwap);
+            const bool had = cur_long && f_rename(kLtWav, kUndoSwap) == FR_OK;
+            f_unlink(kLtWav);
+            if(undo_take_long_) f_rename(kUndoFile, kLtWav);
+            if(had) f_rename(kUndoSwap, kUndoFile);
+        }
+        const size_t a = back ? temp_.Length() : 0, b = undo_.Length();
+        temp_.Clear();
+        undo_.Clear();
+        std::swap(temp_.mem, undo_.mem);
+        std::swap(temp_meta_, undo_meta_);
+        std::swap(temp_vol_set_, undo_vol_set_);
+        std::swap(temp_long_peak_, undo_long_peak_);
+        undo_.length_frames = a;
+        temp_long_ = undo_take_long_;
+        temp_long_gen_ = temp_.gen;
+        if(temp_long_) strcpy(temp_file_, kLtWav);
+        undo_take_long_ = cur_long;
+        undo_take_ = back;
+        temp_origin_ = -1;
+        auto_trim_pending_ = false;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        temp_.length_frames = b;
+        temp_waiting_ = b > 0;
+        undo_count_++;
+        return true;
+    }
+
     // Tap, then hold CHOMPI 2 s: throw the waiting sound away. Its notes
     // stop; the keys go back to the picked sound (or the synth).
     void DiscardTemp()
     {
         if(!temp_waiting_ || bake_kind_ == BakeKind::TEMP) return;
+        BackupTake(); // controls-40
         temp_waiting_ = false;
         temp_origin_ = -1;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
@@ -1328,6 +1421,7 @@ public:
     void SelectSlot(int slot)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
+        BackupTake(); // controls-40
         selected_slot_ = slot;
         picked_ = true;
         temp_waiting_ = false;
@@ -1367,6 +1461,7 @@ public:
     {
         if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty())
             return false;
+        BackupTake(); // controls-40
         StopAllVoices();
         prerolling_ = false;
         temp_waiting_ = false; // no voice reads it while it's copied
@@ -1534,6 +1629,31 @@ public:
             cut_voices_ = true;
     }
     void CancelPreroll() { prerolling_ = false; hf_armed_ = false; rec_long_ok_ = false; }
+    // controls-40 (Dec 7, study, Steve: "All of them"): a CHOMPI press of
+    // ~0.4 to 1 s (a tap is shorter, a hold longer) that caught a loud
+    // sound keeps it as a take: a kid's quick "press and shout". The tap's
+    // own click (the first 0.3 s) and the release click (the last 0.1 s)
+    // don't count, and the release click is cut off. Main loop.
+    KID_SMALL bool KeepLoudPreroll()
+    {
+        if(!prerolling_ || hf_armed_ || recording_ || preroll_.mem == nullptr) return false;
+        const size_t tail = (size_t)(sr_ * .1f);
+        size_t len = preroll_.Length();
+        if(len <= kHfIgnoreFrames + tail) return false;
+        len -= tail;
+        const int thr = (int)(kHfThreshold * 32767.f);
+        bool loud = false;
+        for(size_t j = kHfIgnoreFrames * 2; j < len * 2 && !loud; j++)
+        {
+            const int v = preroll_.mem[j];
+            loud = v > thr || v < -thr;
+        }
+        if(!loud) return false;
+        preroll_.length_frames = len;
+        StartTempRecord(preroll_source_);
+        StopTempRecord();
+        return true;
+    }
 
     // Hands-free recording (three CHOMPI taps): armed, it keeps a short
     // pre-roll running and starts the recording at the first loud sound,
@@ -1563,6 +1683,7 @@ public:
     void StartTempRecord(KidRecordSource source)
     {
         if(bake_kind_ == BakeKind::TEMP || lt_mode_ != 0) return; // controls-32: being baked
+        BackupTake(); // controls-40: the take on CHOMPI isn't lost
         // controls-38: a hands-free take may run past 7 s onto the card.
         if(rec_long_ok_ && lt_ring_ != nullptr)
         {
@@ -2698,7 +2819,7 @@ public:
     // Returns true if anything moves.
     __attribute__((noinline))
     static bool AutoBeatShifts(const int16_t* m, size_t cs_, size_t ce_, const size_t* on,
-                               int n, float g, float sr, int32_t* sh)
+                               int n, float g, float sr, float str, int32_t* sh)
     {
         const int32_t cs = (int32_t)cs_, ce = (int32_t)ce_;
         if(n < 1 || g < sr * .05f || ce <= cs) return false;
@@ -2708,7 +2829,7 @@ public:
         {
             const float o = (float)on[i];
             const float t = (float)(int32_t)(o / g + .5f) * g; // nearest half beat
-            int32_t s = (int32_t)((t - o) * kAutoBeatStrength);
+            int32_t s = (int32_t)((t - o) * str);
             if(s > -min_move && s < min_move) s = 0;
             if(s != 0)
             {
@@ -2791,49 +2912,83 @@ public:
             }
         }
     }
-    // Straightens level idx in place (via a spare buffer, swapped in so the
-    // ISR never reads a half-written take). Main loop.
-    __attribute__((noinline))
-    bool AutoBeatLevel(int idx, size_t* on, int n, size_t cs, size_t ce)
-    {
-        if(idx < 0 || idx >= lvl_count_ || loop_bf_ == 0) return false;
-        const size_t len = loop_.Length();
-        if(ce > len) ce = len;
-        if(ce <= cs) return false;
-        n = AutoBeatPrepare(on, n, cs, ce, sr_);
-        int16_t* src = lvl_mem_[idx];
-        if(!AutoBeatShifts(src, cs, ce, on, n, (float)loop_bf_ * .5f, sr_, beat_shift_))
-            return false;
-        int16_t* dst = nullptr;
-        int spare = -1;
-        if(lvl_count_ < kKidLoopLevels) { spare = lvl_count_; dst = lvl_mem_[spare]; }
-        else if(!LoopLocked()) dst = loop_mix_mem_;
-        if(dst == nullptr || dst == src) return false;
-        AutoBeatApply(src, dst, len, cs, ce, on, n, beat_shift_, sr_);
-        BufVol(dst) = BufVol(src);
-        lfx_[BufIdx(dst)] = lfx_[BufIdx(src)];
-        fx_gen_++;
-        lvl_mem_[idx] = dst;
-        if(spare >= 0) lvl_mem_[spare] = src;
-        else loop_mix_mem_ = src;
-        if(lay_overdub_ == src) lay_overdub_ = dst;
-        if(idx == 0) loop_.mem = dst;
-        PostLayerPlan();
-        loop_peaks_dirty_ = true;
-        auto_beat_count_++;
-        return true;
-    }
+    // controls-40 (Dec 7, study, Steve: "All of them"): the strength is a
+    // setting, hold yellow + turn knob 1, 0 (off) to 100%, saved with the
+    // loop. The first take as played is kept in a free level buffer
+    // (beat_orig_) until a layer needs it, so the strength can be turned
+    // and heard, off included, until the first layer starts. A new loop
+    // starts at the last strength set (75% after power on).
     // The first take, right after it closes (PollAutoTrim). Its grid is the
     // one auto loop fit to these same presses.
     __attribute__((noinline))
     void RunFirstTakeAutoBeat()
     {
-        if(!loop_beat_found_ || lvl_count_ != 1) return;
+        beat_orig_ = nullptr;
+        if(!loop_beat_found_ || lvl_count_ != 1 || loop_bf_ == 0) return;
         int n = onset_count_;
         if(n < 2) return;
         if(n > kOnsetMax) n = kOnsetMax;
         for(int i = 0; i < n; i++) beat_on_[i] = onset_frames_[i];
-        AutoBeatLevel(0, beat_on_, n, 0, loop_.Length());
+        beat_n_ = AutoBeatPrepare(beat_on_, n, 0, loop_.Length(), sr_);
+        beat_orig_ = lvl_mem_[0];
+        if(ApplyBeatStrength()) auto_beat_count_++;
+    }
+    // Writes the take at the strength into a free level buffer and swaps it
+    // in (the ISR never reads a half-written take); at 0 (or when nothing
+    // would move) the take as played goes back. Main loop. True if the
+    // take now differs from as played.
+    KID_SMALL bool ApplyBeatStrength()
+    {
+        if(beat_orig_ == nullptr || lvl_count_ != 1 || lay_overdub_ != nullptr
+           || LoopLocked() || mix_done_)
+            return false;
+        const size_t len = loop_.Length();
+        int16_t* cur = lvl_mem_[0];
+        int16_t* dst = beat_orig_;
+        const bool moved = beat_str_ > 0.f
+            && AutoBeatShifts(beat_orig_, 0, len, beat_on_, beat_n_, (float)loop_bf_ * .5f,
+                              sr_, beat_str_, beat_shift_);
+        int j = 1;
+        if(moved)
+        {
+            if(lvl_mem_[j] == beat_orig_) j = 2;
+            dst = lvl_mem_[j];
+            AutoBeatApply(beat_orig_, dst, len, 0, len, beat_on_, beat_n_, beat_shift_, sr_);
+        }
+        else
+        {
+            if(cur == beat_orig_) return false;
+            while(lvl_mem_[j] != beat_orig_) j++;
+        }
+        BufVol(dst) = BufVol(cur);
+        lfx_[BufIdx(dst)] = lfx_[BufIdx(cur)];
+        fx_gen_++;
+        lvl_mem_[j] = cur;
+        lvl_mem_[0] = dst;
+        loop_.mem = dst;
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+        beat_block_ = isr_blocks_;
+        return moved;
+    }
+    inline float GetBeatStrength() const { return beat_str_; }
+    // Page: hold yellow + knob 1. Heard at once while the take as played is
+    // still kept; otherwise it is the setting for this loop and the next.
+    void SetBeatStrength(float v)
+    {
+        v = daisysp::fclamp(v, 0.f, 1.f);
+        if(v == beat_str_) return;
+        beat_str_ = v;
+        beat_apply_ = true;
+        if(!loop_.Empty()) loop_changed_ = true;
+    }
+    // Main loop: one rebuild at a time, two audio blocks apart, so the ISR
+    // has let go of the buffer the last one swapped out.
+    void PollBeatStrength()
+    {
+        if(!beat_apply_ || (int32_t)(isr_blocks_ - beat_block_) < 2) return;
+        beat_apply_ = false;
+        ApplyBeatStrength();
     }
     inline uint32_t GetAutoBeatCount() const { return auto_beat_count_; }
 
@@ -2879,6 +3034,7 @@ public:
         close_pending_ = false;
         lvl_count_ = 1; // the first loop, on
         lvl_on_ = 1;
+        beat_orig_ = nullptr; // controls-40: set again once auto beat runs
         lay_mask_ = 1;
         loop_.mem = lvl_mem_[0];
         lay_overdub_ = nullptr;
@@ -2928,6 +3084,7 @@ public:
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
         loop_changed_ = true; // a layer: no longer the loop on its key
+        beat_orig_ = nullptr; // controls-40: a layer may need its buffer
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
@@ -3301,6 +3458,17 @@ public:
             loop_state_ = KidLoopState::PLAYING;
         }
     }
+    // controls-40 (Dec 7, Steve: "if a loop is playing, we shouldn't
+    // record"): a CHOMPI hold stops a playing loop first, quickly (a
+    // 30 ms wind-down, not the 0.5 s tape one), so the take is clean;
+    // blue brings it back.
+    KID_SMALL void QuickPauseLoop()
+    {
+        if(loop_state_ != KidLoopState::PLAYING || loop_.Empty()) return;
+        loop_speed_target_ = 0.f;
+        loop_pause_pending_ = true;
+        loop_quick_stop_ = true;
+    }
     void ToggleLoopPlay()
     {
         if(loop_.Empty()) return;
@@ -3539,6 +3707,8 @@ public:
         WriteWavHeader(&lt_file_, lt_out_);
         const bool ok = f_close(&lt_file_) == FR_OK;
         lt_open_ = false;
+        if(lt_mode_ == 2) BackupTake(); // controls-40: the song lands over CHOMPI's take
+        PollTakeBackup(); // (a long take's file is out of the way first)
         CloseSlotStreams(kKidTempTag);
         f_unlink(kLtWav);
         if(!ok || f_rename(kLtTmp, kLtWav) != FR_OK)
@@ -3932,7 +4102,7 @@ public:
         }
     }
     // Returns true when all slots are loaded (or found missing).
-    bool PollSlotLoad()
+    KID_SMALL bool PollSlotLoad()
     {
         if(load_slot_ >= (int)kKidNumSlots)
             return true;
@@ -4061,7 +4231,7 @@ public:
     // empties a key and leaves any waiting sound waiting. Returns false
     // if there is nothing to do.
     enum class StoreRequest : uint8_t { KEEP, CLEAR, UNDO };
-    bool BeginStore(int slot, StoreRequest req)
+    KID_SMALL bool BeginStore(int slot, StoreRequest req)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
             return false;
@@ -4200,33 +4370,7 @@ public:
             // whole loop each, so the key can go back in the looper.
             lay_store_ = true;
             lay_phase_ = false;
-            lay_count_ = lvl_count_;
-            for(int i = 0; i < kKidLoopLevels; i++)
-                lay_src_[i] = i < lvl_count_ ? lvl_mem_[i] : nullptr;
-            KidLayerFileHeader& h = lay_hdr_;
-            memset(&h, 0, sizeof(h));
-            memcpy(h.magic, "KLAY", 4);
-            h.version = 2;
-            h.count = (uint32_t)lvl_count_;
-            h.mask = lay_mask_;
-            h.length_frames = (uint32_t)loop_.Length();
-            h.start_frame = (uint32_t)loop_start_frame_;
-            h.end_frame = (uint32_t)loop_end_frame_;
-            h.auto_end = (uint32_t)loop_auto_end_;
-            h.beat_frames = (uint32_t)loop_bf_;
-            h.tempo_bpm = loop_tempo_bpm_;
-            h.loop_vol = loop_vol_target_;
-            h.fx_pre = 0; // controls-32: effects are baked in, never live on a kept loop
-            h.layer_fade = layer_fade_;
-            h.flags = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
-            for(int i = 0; i < lvl_count_ && i < 9; i++)
-            {
-                h.layer_vol[i] = (uint8_t)(1.5f + 100.f * LvlVol(i));
-                const LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
-                h.fx_page[i] = x.page;
-                for(int p = 0; p < kFxPages; p++)
-                    h.fx_amt[i][p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
-            }
+            FillLayerHeader();
         }
 
         // Write the WAV in the background (tmp file, then rename, so a power
@@ -4309,6 +4453,9 @@ public:
         undo_.Clear();
         undo_file_ = false; // an older backup's file is stale now
         undo_lay_ = false;
+        undo_take_ = false;
+        take_rename_pending_ = false;
+        undo_loop_key_ = -1;
         undo_edit_ = true;
         undo_slot_ = slot;
     }
@@ -4316,6 +4463,9 @@ public:
     void BackupSlot(int slot)
     {
         undo_edit_ = false;
+        undo_take_ = false;
+        take_rename_pending_ = false;
+        undo_loop_key_ = -1;
         edit_arm_slot_ = -1;
         char name[16];
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
@@ -4520,10 +4670,11 @@ public:
     }
     // Writes the next chunk of the pending store. Returns true when done
     // (or when no store is pending).
-    bool PollStore()
+    KID_SMALL bool PollStore()
     {
         PollLoopReopen(); // controls-26: a loop key read back runs here too
         PollLong();       // controls-38: a long take or the song, to the card
+        PollTakeBackup(); // controls-40: a long take thrown off CHOMPI
         if(!store_active_)
             return true;
         if(lay_phase_)
@@ -4798,6 +4949,39 @@ public:
         std::atomic_signal_fence(std::memory_order_seq_cst);
         fx_hold_ = false;
     }
+    // controls-26: the levels and header a loop key's layers file gets
+    // (controls-40: also the backup of a loop thrown out by a bring).
+    KID_SMALL void FillLayerHeader()
+    {
+        lay_count_ = lvl_count_;
+        for(int i = 0; i < kKidLoopLevels; i++)
+            lay_src_[i] = i < lvl_count_ ? lvl_mem_[i] : nullptr;
+        KidLayerFileHeader& h = lay_hdr_;
+        memset(&h, 0, sizeof(h));
+        memcpy(h.magic, "KLAY", 4);
+        h.version = 2;
+        h.count = (uint32_t)lvl_count_;
+        h.mask = lay_mask_;
+        h.length_frames = (uint32_t)loop_.Length();
+        h.start_frame = (uint32_t)loop_start_frame_;
+        h.end_frame = (uint32_t)loop_end_frame_;
+        h.auto_end = (uint32_t)loop_auto_end_;
+        h.beat_frames = (uint32_t)loop_bf_;
+        h.tempo_bpm = loop_tempo_bpm_;
+        h.loop_vol = loop_vol_target_;
+        h.fx_pre = 0; // controls-32: effects are baked in, never live on a kept loop
+        h.layer_fade = layer_fade_;
+        h.flags = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
+        h.beat_str = (uint8_t)(beat_str_ * 100.f + 1.5f); // controls-40
+        for(int i = 0; i < lvl_count_ && i < 9; i++)
+        {
+            h.layer_vol[i] = (uint8_t)(1.5f + 100.f * LvlVol(i));
+            const LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
+            h.fx_page[i] = x.page;
+            for(int p = 0; p < kFxPages; p++)
+                h.fx_amt[i][p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
+        }
+    }
     static void LayName(char* out, int slot)
     {
         snprintf(out, 16, "kid_%02d.lay", (int)(uint8_t)(slot + 1));
@@ -4807,6 +4991,18 @@ public:
     // concerned: show it.
     void FinishStore()
     {
+        if(lay_undo_)
+        {
+            // controls-40: the loop's backup is on the card; the bring
+            // that asked for it goes on now (PollLoopReopen).
+            undo_loop_key_ = lay_store_ ? reopen_request_slot_ : -1;
+            if(!lay_store_) QueueLog("loop backup: write failed\r\n");
+            lay_undo_ = false;
+            lay_store_ = false;
+            lay_phase_ = false;
+            store_active_ = false;
+            return;
+        }
         const bool was_loop = store_kind_ == StoreKind::LOOP;
         store_active_ = false;
         store_kind_ = StoreKind::NONE;
@@ -4839,11 +5035,22 @@ public:
     // controls-26: open kid_NN.lyt and write the header. False if the
     // card won't take it (the key still plays the mix; it just reopens
     // as one level).
+    // The layer store's files: the key's, or (controls-40) the backup's.
+    void LayStoreNames(char* tmp, char* lay) const
+    {
+        if(lay_undo_)
+        {
+            strcpy(tmp, "kid_undo.lyt");
+            strcpy(lay, kUndoLay);
+            return;
+        }
+        snprintf(tmp, 16, "kid_%02d.lyt", (int)(uint8_t)(store_slot_ + 1));
+        LayName(lay, store_slot_);
+    }
     bool BeginLayerStore()
     {
         char tmp[16], lay[16];
-        snprintf(tmp, sizeof(tmp), "kid_%02d.lyt", (int)(uint8_t)(store_slot_ + 1));
-        LayName(lay, store_slot_);
+        LayStoreNames(tmp, lay);
         f_unlink(lay); // the old layers belong to the old sound
         UINT bw = 0;
         if(f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
@@ -4869,8 +5076,7 @@ public:
     bool PollLayerStore()
     {
         char tmp[16], lay[16];
-        snprintf(tmp, sizeof(tmp), "kid_%02d.lyt", (int)(uint8_t)(store_slot_ + 1));
-        LayName(lay, store_slot_);
+        LayStoreNames(tmp, lay);
         const size_t len = lay_hdr_.length_frames;
         if(lay_idx_ < lay_count_ && len > 0)
         {
@@ -4927,8 +5133,60 @@ public:
            || store_active_ || store_request_slot_ >= 0 || IsLoadingSlots()
            || IsLoopReopening())
             return false;
+        beat_orig_ = nullptr; // controls-40: the load may write its buffer
+        reopen_undo_ = false;
+        // controls-40 (Dec 7, study, Steve: "All of them"): a loop that
+        // isn't on a key as it is goes to the undo backup first (its
+        // levels to kid_undo.lay), so CHOMPI, then this key (orange),
+        // brings it back. If the card won't take it, the bring is refused.
+        if(LoopUnkept() && !BeginLoopBackup())
+            return false;
         reopen_request_slot_ = slot;
         reopen_switch_ = false;
+        return true;
+    }
+    inline bool LoopUnkept() const
+    {
+        return !loop_.Empty() && lvl_count_ > 0 && !IsLoopSilent()
+            && (loop_pad_ < 0 || loop_changed_);
+    }
+    KID_SMALL bool BeginLoopBackup()
+    {
+        if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
+        undo_slot_ = -1; // the old backup goes
+        undo_take_ = false;
+        take_rename_pending_ = false;
+        undo_edit_ = false;
+        undo_file_ = false;
+        undo_lay_ = false;
+        undo_loop_key_ = -1;
+        FillLayerHeader();
+        lay_undo_ = true;
+        store_kind_ = StoreKind::NONE;
+        store_from_file_ = false;
+        store_t0_ = daisy::System::GetNow();
+        if(!BeginLayerStore())
+        {
+            lay_undo_ = false;
+            return false;
+        }
+        lay_store_ = true;
+        store_active_ = true;
+        return true;
+    }
+    inline int GetLoopUndoKey() const { return undo_loop_key_; }
+    inline bool LoopChanged() const { return loop_changed_; }
+    // CHOMPI, then the orange loop key: the loop thrown out comes back
+    // (the loop now in the looper is the key's, as kept: nothing is lost).
+    bool LoopUndo()
+    {
+        if(undo_loop_key_ < 0 || store_active_ || IsLoopReopening() || IsLoadingSlots())
+            return false;
+        reopen_request_slot_ = undo_loop_key_;
+        reopen_undo_ = true;
+        reopen_switch_ = false;
+        undo_loop_key_ = -1;
+        beat_orig_ = nullptr;
         return true;
     }
     inline bool ReopenWasPadSwitch() const { return reopen_switch_; }
@@ -4996,7 +5254,7 @@ public:
     void PollLoopReopen()
     {
         PollLoopSwitch();
-        if(reopen_request_slot_ >= 0 && !reopen_active_)
+        if(reopen_request_slot_ >= 0 && !reopen_active_ && !(store_active_ && lay_undo_))
             BeginLoopReopen();
         else if(reopen_active_)
             ReadLoopReopen();
@@ -5018,6 +5276,7 @@ public:
         reopen_flat_ = false;
         char name[16];
         LayName(name, slot);
+        if(reopen_undo_) strcpy(name, kUndoLay); // controls-40: the backup
         if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
         {
             UINT br = 0, br2 = 0;
@@ -5035,7 +5294,7 @@ public:
             else
                 f_close(&reopen_file_);
         }
-        if(!ok)
+        if(!ok && !reopen_undo_)
         {
             // No layers kept (a loop key from before controls-26): the mix
             // comes back as the first loop, one level.
@@ -5123,6 +5382,9 @@ public:
         // (reserved[0] bit 0, controls-31: auto loop found a beat. Layers
         // no longer go onto it, controls-32, so it isn't read back.)
         loop_beat_found_ = false;
+        // controls-40: the loop's auto beat strength (older files: 75%).
+        beat_str_ = h.beat_str ? (float)(h.beat_str - 1) * .01f : kAutoBeatStrength;
+        beat_orig_ = nullptr;
         // controls-29: the loop's own fade (files kept before it: 0.9).
         layer_fade_ = (h.layer_fade >= kLayerFadeMin && h.layer_fade <= 1.f)
                           ? h.layer_fade : kLayerFadeDefault;
@@ -5151,8 +5413,9 @@ public:
         loop_.mem = lvl_mem_[0];
         loop_.length_frames = h.length_frames;
         lay_mask_ = mask;
-        loop_pad_ = reopen_slot_; // controls-35: its key's loop, as kept
-        loop_changed_ = false;
+        loop_pad_ = reopen_undo_ ? -1 : reopen_slot_; // controls-35: its key's loop, as kept
+        loop_changed_ = reopen_undo_; // controls-40: the backup is on no key
+        reopen_undo_ = false;
         int on = 0;
         for(int i = 0; i < lvl_count_; i++) if(mask & (1u << i)) on++;
         lvl_on_ = on;
@@ -5223,7 +5486,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-39";
+    static constexpr const char* kKidFwTag = "controls-40";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -5960,7 +6223,7 @@ public:
             // its target (~0.5 s, linear). The pitch follows the speed,
             // like tape slowing down / speeding up. The step is computed
             // from the block size so the time is 0.5 s at any block size.
-            const float ramp_step = (float)size / (sr_ * 0.5f);
+            const float ramp_step = (float)size / (sr_ * (loop_quick_stop_ ? .03f : 0.5f));
             if(loop_speed_eff_ < loop_speed_target_)
             {
                 loop_speed_eff_ += ramp_step;
@@ -5976,6 +6239,7 @@ public:
             if(loop_pause_pending_ && loop_speed_eff_ <= 0.f)
             {
                 loop_pause_pending_ = false;
+                loop_quick_stop_ = false;
                 loop_state_ = KidLoopState::PAUSED;
             }
             const float spd = loop_speed_glide_ * loop_speed_eff_;
@@ -7823,6 +8087,7 @@ private:
     float loop_speed_eff_ = 1.f;
     float loop_speed_target_ = 1.f;
     bool  loop_pause_pending_ = false;
+    bool  loop_quick_stop_ = false; // controls-40: a CHOMPI hold's fast stop
     // Loop scrub while paused (like TAPE): knob-5 turns accumulate in
     // loop_scrub_turns_; the audio path converts them to a target scrub
     // speed each block and slews loop_scrub_ toward it, so the playhead
@@ -7863,6 +8128,16 @@ private:
     int edit_arm_slot_ = -1;   // the pad whose next edit makes that backup
     bool undo_file_ = false;
     uint32_t undo_count_ = 0;
+    // controls-40: the backup can be a take thrown off CHOMPI (undo_take_),
+    // or a loop thrown out of the looper by a loop key's bring
+    // (undo_loop_key_ = that key; its levels in kid_undo.lay).
+    bool undo_take_ = false;
+    bool undo_take_long_ = false;  // its file is kid_undo.wav
+    bool undo_vol_set_ = false;
+    float undo_long_peak_ = 0.f;
+    bool take_rename_pending_ = false; // kid_tk.wav -> kid_undo.wav (main loop)
+    int undo_loop_key_ = -1;
+    bool lay_undo_ = false;        // the layer store is writing that backup
 
     // FX slew state (ISR only)
     float fx_cur_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f}; // as played (glides)
@@ -7898,8 +8173,13 @@ private:
     volatile uint32_t isr_blocks_ = 0;       // audio blocks run (ISR counts)
     volatile uint32_t loop_close_block_ = 0; // the block the first take closed in
     uint32_t auto_beat_count_ = 0;           // takes straightened (for the flash)
-    size_t beat_on_[kOnsetMax];              // main-loop scratch
+    size_t beat_on_[kOnsetMax];              // the first take's presses, prepared
     int32_t beat_shift_[kOnsetMax];
+    int beat_n_ = 0;                         // how many of beat_on_
+    float beat_str_ = kAutoBeatStrength;     // controls-40: 0 = off
+    int16_t* beat_orig_ = nullptr;           // the first take as played, while kept
+    bool beat_apply_ = false;                // a strength change waits
+    uint32_t beat_block_ = 0;
     volatile size_t close_len_ = 0; // >0: the ISR cuts the take to this
     size_t close_bf_ = 0;           // the beat the close chose
     size_t loop_bf_ = 0;            // the loop's beat, in frames
@@ -8043,6 +8323,7 @@ private:
     volatile int reopen_request_slot_ = -1;
     bool      reopen_active_ = false;
     int       reopen_slot_ = -1;
+    bool      reopen_undo_ = false; // controls-40: reading the loop backup
     bool      reopen_flat_ = false; // no kid_NN.lay: the mix as one level
     int       reopen_idx_ = 0;
     size_t    reopen_frames_ = 0;
