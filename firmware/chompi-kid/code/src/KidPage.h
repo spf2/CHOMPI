@@ -4211,13 +4211,18 @@ namespace chompi
             FxColor(fx_page_, enc_values_[3], &r, &g, &b);
             SetPthLedFloat(4, r, g, b);
 
-            // Knob 5 (loop speed): same colour as knob 1; the two LEDs
-            // alternate while the loop plays (it going round). While
-            // adjusting the loop decay (hold-and-rotate while paused),
-            // the ring shows the decay amount instead: amber, brightness
-            // = decay (dim = off, full = 100%), for 1 s after the last
-            // turn.
-            SpeedColor(enc_values_[4], &r, &g, &b);
+            // Knob 5 (loop speed): the two LEDs are a playhead (controls-42,
+            // Steve Dec 8: "Put it in PR 10"). Both plain loop green, no
+            // speed colour. While the loop plays, the light crossfades from
+            // the left LED to the right one as the loop runs from its start
+            // to its end, then snaps back: it follows the loop's own
+            // position, so it glides faster at a faster speed, and in
+            // reverse it runs right to left. Stopped or silent: both steady
+            // green. While adjusting the loop decay (hold-and-rotate while
+            // paused), the ring shows the decay amount instead: amber,
+            // brightness = decay (dim = off, full = 100%), for 1 s after
+            // the last turn.
+            r = kLoopR; g = kLoopG; b = kLoopB;
             if(now_ < decay_show_until_ && engine_->IsLoopPaused())
             {
                 const float d = engine_->GetLoopDecay();
@@ -4226,9 +4231,10 @@ namespace chompi
             }
             else if(LoopHeard())
             {
-                const bool left = ((now_ / 250) % 2) == 0;
-                SetPthLedFloat(5, left ? r : 0.f, left ? g : 0.f, left ? b : 0.f);
-                SetPthLedFloat(6, left ? 0.f : r, left ? 0.f : g, left ? 0.f : b);
+                const float rt = engine_->GetLoopPosition(); // 0..1
+                const float lt = 1.f - rt;
+                SetPthLedFloat(5, r * lt, g * lt, b * lt);
+                SetPthLedFloat(6, r * rt, g * rt, b * rt);
             }
             else
             {

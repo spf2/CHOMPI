@@ -1507,6 +1507,46 @@ static void Controls16(){
 }
 
 
+// controls-42 (Steve Dec 8, "Put it in PR 10"): the two lights over the big
+// knob are a playhead: plain green, crossfading left to right as the loop
+// runs, snapping back at the loop's end; right to left in reverse; steady
+// green when stopped.
+static int PlayheadSnaps(int ms, bool rev){ int snaps=0; float prev=led_pth[6][1];
+  for(int i=0;i<ms;i++){ Wait(1); const float v=led_pth[6][1]; if(rev ? v-prev > .5f : prev-v > .5f) snaps++; prev=v; } return snaps; }
+static void LoopPlayhead(){
+  printf("--- the big knob's lights: a loop playhead ---\n");
+  PowerOn(false);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(1000); Tap(LOOP); Wait(500);
+  Check(eng->IsLoopPlaying(), "a loop is playing");
+  int ok=0, n=0;
+  for(int i=0;i<20;i++){ Wait(37); const float pos=eng->GetLoopPosition(); const float* l=led_pth[5]; const float* r=led_pth[6]; n++;
+    if(l[0]==0.f && r[0]==0.f && fabsf(l[1]-(1.f-pos))<.06f && fabsf(r[1]-pos)<.06f && fabsf(l[1]+r[1]-1.f)<.06f) ok++; }
+  printf("  playing: %d of %d looks match the loop's position\n", ok, n);
+  Check(ok==n, "plain green, the light sits where the loop is: left at its start, right at its end");
+  int up=0, down=0; float prev=led_pth[6][1];
+  for(int i=0;i<30;i++){ Wait(20); const float v=led_pth[6][1]; if(v>prev+1e-3f) up++; else if(v<prev-.5f) {} else if(v<prev-1e-3f) down++; prev=v; }
+  Check(up>20 && down==0, "forwards it glides left to right");
+  const int s1 = PlayheadSnaps(4000, false);
+  Turn(4, 8); Wait(400); // faster
+  const float fast = eng->GetLoopSpeedMagnitude();
+  const int s2 = PlayheadSnaps(4000, false);
+  printf("  snaps back in 4 s: %d at 1x, %d at %.2fx\n", s1, s2, fast);
+  Check(s1>=2 && s2>s1, "it goes round faster when the loop is faster");
+  int c=0; while(!eng->GetLoopReverse() && c<300){ Turn(4,-1); c++; }
+  c=0; while(eng->GetLoopSpeedMagnitude()<.9f && c<300){ Turn(4,-1); c++; } Wait(400);
+  up=0; down=0; prev=led_pth[6][1];
+  for(int i=0;i<30;i++){ Wait(20); const float v=led_pth[6][1]; if(v<prev-1e-3f && v>prev-.5f) down++; else if(v>prev+1e-3f && v<prev+.5f) up++; prev=v; }
+  const int s3 = PlayheadSnaps(4000, true);
+  printf("  reversed: %d steps left, %d right, %d snaps back to the right\n", down, up, s3);
+  Check(eng->GetLoopReverse() && down>20 && up==0 && s3>=1, "in reverse it glides right to left and snaps back to the right");
+  Tap(PLAY); for(int i=0;i<3000 && !eng->IsLoopPaused();i++) Wait(1); Wait(100);
+  const float* l=led_pth[5]; const float* r=led_pth[6];
+  Check(!eng->IsLoopPlaying() && l[0]==0.f && l[1]>.9f && fabsf(l[1]-r[1])<1e-3f && fabsf(l[2]-r[2])<1e-3f, "stopped: both lights steady green");
+  const float a=l[1]; Wait(300);
+  Check(fabsf(led_pth[5][1]-a)<1e-3f && fabsf(led_pth[6][1]-a)<1e-3f, "and they stay put");
+}
+
+
 static void SilentLoop(){
   printf("--- a loop peeled to silence: the knobs leave it ---\n");
   PowerOn(false);
@@ -2998,6 +3038,7 @@ static void LoopBreath(){
 }
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
+  if(getenv("ONLY6")){ LoopPlayhead(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY4")){ Controls40(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY3")){ Knobs(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3035,6 +3076,7 @@ int main(){
   WaitingSound();
   Discard();
   SilentLoop();
+  LoopPlayhead();
   HoldFull();
   ActiveKeyBlue();
   LoopOrSound();
