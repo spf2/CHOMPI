@@ -349,8 +349,8 @@ static void Loops(){
     Check(eng->GetSlotSource(6) == KidSlotSource::MIC && res != KidEngine::StoreResult::FAIL && FileExists("kid_07.wav"),
           "a new sound kept over the loop's key replaces it on the card"); }
   Wait(700);
-  Hold(LOOP, 1500);
-  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING || !eng->IsLoopEmpty(), "letting go of yellow before 3 s doesn't clear");
+  Hold(LOOP, 900); // under 1 s (controls-41: 1 s records the song)
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING || !eng->IsLoopEmpty(), "letting go of yellow before 1 s doesn't clear");
   if(eng->GetLoopState() == KidLoopState::OVERDUBBING) Tap(LOOP);
 }
 
@@ -545,12 +545,12 @@ static void Layers(){
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayersOn() == 3, "a layer key while layering ends the layer, then mutes it");
   // Holding yellow alone does nothing.
   { const int n = eng->GetLoopLayerCount(), on = eng->GetLoopLayersOn();
-    Hold(LOOP, 4000);
+    Hold(LOOP, 900); // controls-41: 1 s records the song
     Check(!eng->IsLoopEmpty() && eng->GetLoopLayerCount() == n && eng->GetLoopLayersOn() == on
-          && eng->GetLoopState() == KidLoopState::PLAYING, "holding yellow without a key does nothing (no clear)"); }
+          && eng->GetLoopState() == KidLoopState::PLAYING && !eng->IsSongRecording(), "holding yellow under 1 s does nothing (no clear, no song)"); }
   { const int n = eng->GetLoopLayerCount();
-    Hold(LOOP, 1500);
-    Check(eng->GetLoopLayerCount() == n && eng->GetLoopState() == KidLoopState::PLAYING, "a 1.5 s hold on yellow, looking at the layers, doesn't start a layer");
+    Hold(LOOP, 700);
+    Check(eng->GetLoopLayerCount() == n && eng->GetLoopState() == KidLoopState::PLAYING, "a 0.7 s hold on yellow doesn't start a layer");
     Hold(PLAY, 1500);
     Check(eng->GetLoopState() == KidLoopState::PLAYING, "and a 1.5 s hold on blue doesn't pause"); }
   { // controls-41 (Dec 8, Steve: "Move all to blue"): the hold gestures are on blue.
@@ -2826,10 +2826,20 @@ static void LongTake(){
   Check(eng->SlotLong(3), "undo brings the long key back");
 }
 static void Song(){
-  printf("--- the song (controls-38) ---\n");
+  printf("--- the song: hold yellow 1 s (controls-41; three taps in controls-38) ---\n");
   PowerOn(false);
-  Tap(LOOP); Tap(LOOP); Tap(LOOP);
-  Check(eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::EMPTY, "three quick yellow taps record the song, no loop left armed");
+  { const float* y = led_pth[KidPage::kPthLoop];
+    Press(LOOP); Wait(300); const float early = y[0];
+    Wait(450); const float fill = y[0]; const bool not_yet = !eng->IsSongRecording();
+    Release(LOOP); Wait(60);
+    printf("  yellow red at 0.3 s %.2f, at 0.75 s %.2f\n", early, fill);
+    Check(early == 0.f && fill > .3f && fill < .8f && not_yet, "a yellow hold: no red before 0.5 s, then red fills in");
+    Check(!eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::EMPTY, "let go before 1 s: nothing (no song, no loop armed)"); }
+  Wait(500);
+  Press(LOOP); Wait(1050);
+  Check(eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::EMPTY, "held 1 s: the song records, no loop armed");
+  Release(LOOP); Wait(60);
+  Check(eng->IsSongRecording(), "letting go keeps it recording");
   { const float* y = led_pth[KidPage::kPthLoop]; bool red=false, white=false;
     for(int i=0;i<60;i++){ Wait(20); if(y[0]>.9f && y[1]==0.f) red=true; if(y[0]>.5f && y[1]>.5f && y[2]>.5f) white=true; }
     Check(red && white, "yellow goes red and white by turns while the song records"); }
@@ -2839,15 +2849,22 @@ static void Song(){
   Check(!eng->IsSongBusy() && eng->SongLandedCount()==1 && eng->TempWaiting() && eng->TempLong(), "a yellow tap stops it: it lands on CHOMPI");
   Check(!eng->temp_meta_.has_pitch, "a song gets no pitch (no autotune)");
   out_peak=0; Press(Key(2)); Wait(300); printf("  song: %d streams, peak %.3f, trims %.2f..%.2f\n", StreamVoices(), out_peak, eng->temp_meta_.start_trim, eng->temp_meta_.end_trim); Check(StreamVoices()==1 && out_peak>.005f, "the song plays from the card"); Release(Key(2)); Wait(300);
-  // With a loop playing: the first tap still starts a layer at once.
+  // With a loop playing: a tap starts a layer at once; three taps no longer record the song.
   ClearWaiting();
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Check(eng->IsLoopPlaying(), "a loop plays");
   Wait(450); Press(LOOP); Wait(60); Release(LOOP);
-  Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "one yellow tap starts a layer at once (the song waits for nothing)");
+  Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "one yellow tap starts a layer on the release, at once");
   Wait(60); Tap(LOOP); Tap(LOOP);
-  Check(eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::PLAYING && page->select_armed_until_==0,
-        "three taps: the layer is taken back, the send closed, the song records");
+  Check(!eng->IsSongRecording(), "three quick yellow taps don't record the song any more");
+  Wait(3500);
+  // A hold during a layer: the layer ends and is kept, then the song records.
+  Wait(450); Press(LOOP); Wait(60); Release(LOOP); Wait(800);
+  Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "(a layer recording)");
+  { const int n = eng->GetLoopLayerCount();
+    Wait(450); Press(LOOP); Wait(1050); Release(LOOP); Wait(60);
+    Check(eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::PLAYING && eng->GetLoopLayerCount()==n,
+          "holding yellow over a layer: the layer is kept, the song records"); }
   Hold(LOOP, 300);
   Check(!eng->IsSongRecording(), "a yellow tap ends the song");
   Wait(1500);

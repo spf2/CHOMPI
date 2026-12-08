@@ -168,7 +168,7 @@ static constexpr size_t kKidMaxStreams    = kKidMaxPoly;
 static constexpr size_t kKidWaveSlices    = 15; // timing-display slices (white keys)
 // controls-38 (Dec 5, Steve: "I like that"): long takes and the song.
 // A hands-free CHOMPI take (three taps) that runs past the 7 s in RAM
-// goes on writing to the card, up to 60 s; the song (three yellow taps)
+// goes on writing to the card, up to 60 s; the song (yellow held 1 s, controls-41)
 // writes the CHOMPI's whole output to the card, up to 3 minutes. Both
 // pass through a 4 s ring in SDRAM, so a slow card write never stops
 // the audio. They land on CHOMPI and play streamed from the card; RAM
@@ -3628,7 +3628,7 @@ public:
     {
         return (TempLong() ? (float)temp_meta_.file_frames : (float)temp_.Length()) / sr_;
     }
-    // The song (three yellow taps): the CHOMPI's whole output, no mic.
+    // The song (yellow held 1 s): the CHOMPI's whole output, no mic.
     KID_SMALL bool StartSong()
     {
         if(lt_ring_ == nullptr || preroll_.mem == nullptr || lt_mode_ != 0

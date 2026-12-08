@@ -642,50 +642,49 @@ namespace chompi
                 {
                     // Two yellow taps, then yellow again: the send ends
                     // and this press does nothing else.
+                    // controls-41 (Dec 8, Steve: "hold yellow for song
+                    // record sgtm"): a yellow hold of 1 s records the song,
+                    // so every press is timed.
+                    yellow_press_time_ = now;
+                    yellow_holding_ = true;
+                    yellow_song_hold_ = false;
                     if(now < select_armed_until_ && send_loop_)
                     {
                         select_armed_until_ = 0;
                         loop_swallow_ = true;
-                        // controls-38: that was the third quick tap: the song.
-                        if(yellow_chain_ == 2 && now - yellow_chain_t_ <= kDoubleTapMs)
-                            SongTap();
                         return true;
                     }
                     // A CHOMPI window just closes: yellow is the loop's
                     // own key (controls-34, CHOMPI tap + yellow is gone).
                     select_armed_until_ = 0;
                     chompi_taps_ = 0;
-                    yellow_press_time_ = now;
                 }
                 else if(released)
                 {
+                    yellow_holding_ = false;
+                    if(yellow_song_hold_)
+                    {
+                        // The hold started the song; letting go keeps it
+                        // recording (a tap ends it).
+                        yellow_song_hold_ = false;
+                        loop_swallow_ = false;
+                        return true;
+                    }
                     if(loop_swallow_)
                     {
                         loop_swallow_ = false;
                         return true;
                     }
-                    // controls-41 (Dec 8): the hold gestures moved to blue;
-                    // a yellow hold (0.5 s or more) does nothing.
+                    // controls-41 (Dec 8): the mixer moved to blue; yellow
+                    // let go between 0.5 and 1 s does nothing (the red fill
+                    // runs back), and 1 s records the song (TickHolds).
                     if(now - yellow_press_time_ < kLayerShowMs)
                     {
-                        // A tap: arm / close / layer; two quick taps send
-                        // the loop out. Held until the layer keys light (to
-                        // look at them) and let go, it does nothing (Dec 4:
-                        // a look under 1 s used to count as a tap and start
-                        // a layer).
-                        // controls-38: three quick taps record the song
-                        // (the first two act at once, as ever: no wait);
-                        // a tap while it records ends it.
-                        yellow_chain_ = (yellow_chain_ > 0 && now - yellow_chain_t_ <= kDoubleTapMs)
-                                            ? yellow_chain_ + 1 : 1;
-                        yellow_chain_t_ = now;
+                        // A tap, on the release as ever: arm / close /
+                        // layer; two quick taps send the loop out. A tap
+                        // while the song records ends it.
                         if(engine_->IsSongRecording())
-                        {
                             engine_->StopSong();
-                            yellow_chain_ = 0;
-                        }
-                        else if(yellow_chain_ == 3)
-                            SongTap();
                         else
                             LoopTap(now);
                     }
@@ -1597,14 +1596,14 @@ namespace chompi
                 yellow_layer_started_ = ls == KidLoopState::PLAYING;
             }
         }
-        // controls-38: three quick yellow taps. The first two acted as
-        // always (a layer, the send): a layer they started is taken back,
-        // and the song starts recording everything the CHOMPI plays.
-        void SongTap()
+        // controls-41 (Dec 8): yellow held 1 s records the song,
+        // everything the CHOMPI plays (it was three taps, controls-38).
+        void SongHold()
         {
-            yellow_chain_ = 0;
-            if(yellow_taps_ == 1 && yellow_layer_started_)
-                engine_->CancelOverdub();
+            // A layer recording is ended and kept, as a tap would, so the
+            // next tap ends the song and nothing else.
+            if(engine_->GetLoopState() == KidLoopState::OVERDUBBING)
+                ToggleLoopRecord();
             yellow_taps_ = 0;
             yellow_deferred_ = false;
             yellow_layer_started_ = false;
@@ -1704,6 +1703,13 @@ namespace chompi
         {
             const uint32_t now = now_;
 
+            // ---- controls-41: yellow held 1 s records the song ----
+            if(yellow_holding_ && !yellow_song_hold_ && now - yellow_press_time_ >= kSongHoldMs)
+            {
+                yellow_song_hold_ = true;
+                if(!engine_->IsSongBusy())
+                    SongHold();
+            }
             // ---- controls-35: a long press on a layer key picks it ----
             if(layer_key_ >= 0 && !layer_key_long_ && now - layer_key_time_ >= kLayerPickMs
                && layer_key_idx_ < engine_->GetLoopLayerCount())
@@ -4045,7 +4051,16 @@ namespace chompi
                 auto_beat_seen_ = engine_->GetAutoBeatCount();
                 beat_flash_until_ = now_ + 150;
             }
-            if(engine_->IsSongRecording())
+            if(yellow_holding_ && !yellow_song_hold_ && !engine_->IsSongBusy()
+               && now_ - yellow_press_time_ >= kLayerShowMs)
+            {
+                // controls-41: yellow held past a tap: red fills in toward
+                // the song starting at 1 s (as CHOMPI's red before a take).
+                const float f = (float)(now_ - yellow_press_time_ - kLayerShowMs)
+                                / (float)(kSongHoldMs - kLayerShowMs);
+                SetPthLedFloat(kPthLoop, f > 1.f ? 1.f : f, 0.f, 0.f);
+            }
+            else if(engine_->IsSongRecording())
             {
                 // controls-38: the song is recording: red and white, by
                 // turns, each half a second (red alone is a loop take).
@@ -4427,7 +4442,7 @@ namespace chompi
         static constexpr float kBeatPulse = .25f;     // yellow's beat pulse: this much of each beat
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kRefuseFlashMs = 100;   // the spare key won't take a save: fast red (controls-25)
-        static const uint32_t kLayerShowMs = 500;     // yellow: shorter is a tap; from here the layer keys light and the release does nothing
+        static const uint32_t kLayerShowMs = 500;     // yellow and blue: shorter is a tap; from here blue's layer keys light, yellow's red fill starts, and the release does nothing
         static const uint32_t kSelectWindowMs = 3000; // CHOMPI tap -> key window (Steve Dec 5: 3 s, was 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
@@ -4630,8 +4645,9 @@ namespace chompi
         uint32_t auto_beat_seen_ = 0;   // controls-31: auto beat flash
         uint32_t beat_flash_until_ = 0;
         bool prev_temp_recording_ = false; // for the new-sample reset
-        int  yellow_chain_ = 0;           // quick yellow taps in a row (controls-38)
-        uint32_t yellow_chain_t_ = 0;
+        bool yellow_holding_ = false;     // yellow is down (controls-41: a 1 s hold records the song)
+        bool yellow_song_hold_ = false;   // ...and the hold has started the song
+        static const uint32_t kSongHoldMs = 1000;
         uint32_t song_seen_ = 0;          // songs landed on CHOMPI, seen
 
         uint32_t now_ = 0;
