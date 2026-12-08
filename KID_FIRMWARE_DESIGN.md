@@ -136,7 +136,7 @@ The knobs act on whatever owns them: CHOMPI's sound (CHOMPI lit full blue) or th
 
 The looper holds one loop of up to 12 s, as up to 9 levels (the first take plus 8 layers), each in its own buffer.
 
-**Yellow's light:** red filling in = holding toward song record; blinking red = armed; solid red = a fresh loop recording; red fading across each pass = a layer recording; dim green = playing, nothing being kept, pulsing on each beat; green full = the loop has the knobs.
+**Yellow's light:** red filling in = holding toward song record; blinking red = armed; solid red = a fresh loop recording; red fading across each pass = a layer recording; dim green = playing, nothing being kept, pulsing on each beat; green full = the loop has the knobs. A loop not kept on a key as it is now (new, or changed since) breathes green slowly, like an unkept take on CHOMPI, with the beat pulse on top; once kept on a key it is steady.
 
 - **Make a loop:** tap yellow to arm; the loop starts at the first key played (that note is beat 1). Tap yellow (or blue) to close it.
 - **Auto loop:** the beat is found from the key presses, and the loop is rounded to whole bars (1, 2 or 4 beats, then whole 4-beat bars). An early tap records on to the bar; a late tap cuts back and fades the first 40 ms past the end onto the start. With fewer than two notes or no steady beat, it ends where yellow was let go. The tempo (knob 1 while recording, 60–140 BPM, default 100) only sets the click then.
@@ -175,7 +175,7 @@ Five effects, in this order (a tap steps to the next): **echo** (ping-pong delay
 | Yellow | Trim brackets and knobs 2/3. |
 | Amber | Pitch between notes. |
 
-- **Movement:** slow breathing = waiting for you (unkept take); crisp quick blink = do something now (CHOMPI while the keys are open after a tap, or a write in progress); keys never blink just because the keys are open; travelling blink = a sound moving; fill / drain = a key taking or losing a sound.
+- **Movement:** slow breathing = waiting for you (an unkept take on CHOMPI in blue, an unkept loop on yellow in green); crisp quick blink = do something now (CHOMPI while the keys are open after a tap, or a write in progress); keys never blink just because the keys are open; travelling blink = a sound moving; fill / drain = a key taking or losing a sound.
 - **Boot face:** after a chaotic rainbow on the white keys, a face shows the battery: smile with green eyes (fine), straight mouth with amber eyes (low), frown with blinking red eyes (empty, shutting down). Eyes breathe while charging. Any key ends it.
 - **Dim levels:** every dim or partial brightness (resting keys, the save glow, breathing's lowest and highest points, unfocused CHOMPI and yellow, ring floors and so on) is a named constant in one block in `KidPage.h` ("Brightness levels"), each with a comment saying which state it is for, so they can be tuned on the device.
 - **Never exact silence:** a dither at about −94 dBFS keeps amps from muting, so the first note after a pause isn't clipped.
@@ -205,7 +205,7 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 - **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys and long takes stream from the card (12 stream channels, 8192-frame chunks). Long takes and the song pass through a 4 s ring in SDRAM on the way to the card: a card that falls more than 4 s behind ends the take there.
 - **Loop:** 12 s, 9 levels plus a mix buffer.
 - **Voices:** 12.
-- **Code space (controls-41):** SRAM_EXEC 225,756 B of 232 KB (95.0%, about 11.6 KB left). The card, save, load and main-loop code is built for size; the audio path stays at -O3.
+- **Code space (controls-41):** SRAM_EXEC 225,812 B of 232 KB (95.0%, about 11.5 KB left). The card, save, load and main-loop code is built for size; the audio path stays at -O3.
 - **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); the oldest layer's effects are lost when two oldest layers merge; warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
 - **Not in the firmware, on purpose:** MIDI, menus, presets, a sequencer, a scale lock, a factory sound kit.
 - **Parked ideas:** live note display while recording.
@@ -233,6 +233,7 @@ Everything below is the record of how the firmware got here, newest first, kept 
   - **Two taps empty CHOMPI** (an unkept take to the undo) once the third tap's 0.4 s window passes; three still arm hands-free, with CHOMPI untouched. Two-taps-to-send is gone; a dark key after one tap no longer empties CHOMPI.
   - **Undo:** a lit orange key undoes on a quick tap and can still be written over with a hold; a dark orange key undoes on the press.
   - After one tap with a sound on it, CHOMPI blinks crisp (it used to keep breathing until the second tap).
+  - **An unsaved loop breathes** (Steve Dec 8: "add it. i feel like this is the right kind of solution, not undo. something that gives immediate awareness vs time travel."): yellow's green breathes slowly (2 s) while the loop isn't kept on a key as it is, the beat pulse on top; kept, it's steady.
   - **Song record on a yellow hold** (Steve Dec 8: "hold yellow for song record sgtm"): holding yellow 1 s records the song (red fills in from 0.5 s); a yellow tap ends it. Three quick yellow taps no longer record it, so the study's problem (the first two taps starting a layer and opening a send on the way) is gone. Yellow taps still act on the release, under 0.5 s, so a layer starts no later than before.
   - **The loop's mixer moves to blue** (Steve Dec 8: "Move all to blue"): holding blue now does what holding yellow did: the layer keys show, tap one to mute, hold one 0.6 s to pick it, and knobs turned while blue is held set auto beat (knob 1), loop volume (knob 6, now shown on blue) and loop fade (big knob). Blue's tap still acts on the release, and now doesn't fire after a hold that showed the layers or did something. A blue press closes a CHOMPI window, as yellow's did. Yellow's taps are unchanged (layer, double tap to send, triple tap to record the song); holding yellow does nothing.
   - **Keys stay steady after a tap** (Steve Dec 7: "we don't want keys blinking for no reason like that"): lit keys show their dim rest colour for the 3 s instead of blinking, and the per-key take pad holds at full; only CHOMPI blinks.

@@ -4130,7 +4130,12 @@ namespace chompi
                 // colour — no change when decay is off.
                 // controls-34: lit full while the knobs edit the loop (as
                 // CHOMPI is while they edit its sound), dim otherwise.
-                const float base = loop_picked_ ? kFocusedLoop : kUnfocusedLoop;
+                // controls-41 (Dec 8, Steve: "add it ... something that
+                // gives immediate awareness"): a loop not kept on a key as
+                // it is breathes, like an unkept take on CHOMPI; the beat
+                // pulse rides on top. Kept: steady.
+                const float base = (loop_picked_ ? kFocusedLoop : kUnfocusedLoop)
+                                   * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
                 float dim = engine_->IsLoopPlaying()
                                 ? base * engine_->GetLoopDecayGain()
                                 : base;

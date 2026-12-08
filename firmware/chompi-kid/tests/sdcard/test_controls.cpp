@@ -1510,7 +1510,8 @@ static void LoopOrSound(){
   int slot=-1;
   Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::LOOP,
         "a loop just recorded: the knobs edit it, the sound stays on CHOMPI");
-  Check(c[2] > 0.f && c[2] < .3f && c[1] < .1f && YellowLow() > .6f, "yellow is lit, CHOMPI's blue dims (never green)");
+  float yhi = 0.f; for(int i = 0; i < 2000; i++){ Wait(1); yhi = fmaxf(yhi, y[1]); } // controls-41: an unsaved loop breathes
+  Check(c[2] > 0.f && c[2] < .3f && c[1] < .1f && yhi > .6f, "yellow is lit, CHOMPI's blue dims (never green)");
   Record(1300);
   Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound recorded: CHOMPI blue, the knobs edit it");
   Check(YellowLow() < .25f, "and yellow dims");
@@ -2755,8 +2756,9 @@ static void BeatPulse(){
   float lo = 1.f, hi = 0.f; int rises = 0; float prev = y[1];
   for(int i = 0; i < 2000; i++){ Wait(1); lo = fminf(lo, y[1]); hi = fmaxf(hi, y[1]); if(y[1] > prev + .2f) rises++; prev = y[1]; }
   printf("  just recorded: yellow green %.2f..%.2f, %d pulses in 2 s\n", lo, hi, rises);
-  Check(eng->IsLoopPlaying() && page->loop_picked_ && lo > .6f && hi > .95f && rises >= 3 && rises <= 5,
-        "just recorded, the knobs on it: yellow lit, a pulse on each beat (controls-34)");
+  // controls-41: not on a key yet, so yellow breathes under the pulses.
+  Check(eng->IsLoopPlaying() && page->loop_picked_ && lo < .12f && hi > .95f && rises >= 3 && rises <= 5,
+        "just recorded, the knobs on it: yellow lit, breathing (unsaved), a pulse on each beat (controls-34)");
   Tap(CHOMPI); Wait(3500); // the knobs back on CHOMPI's side; the window closes
   lo = 1.f; hi = 0.f; rises = 0; prev = y[1];
   for(int i = 0; i < 2000; i++){ Wait(1); lo = fminf(lo, y[1]); hi = fmaxf(hi, y[1]); if(y[1] > prev + .3f) rises++; prev = y[1]; }
@@ -2764,8 +2766,8 @@ static void BeatPulse(){
   Check(eng->IsLoopPlaying() && !page->loop_picked_ && lo < .25f && hi > .8f && rises >= 3 && rises <= 5,
         "a CHOMPI tap: yellow dim, still a pulse on each beat (0.5 s)");
   Tap(PLAY); Wait(1500);
-  lo = 1.f; hi = 0.f; for(int i = 0; i < 1000; i++){ Wait(1); lo = fminf(lo, y[1]); hi = fmaxf(hi, y[1]); }
-  Check(hi - lo < .01f, "paused: no pulse");
+  rises = 0; prev = y[1]; for(int i = 0; i < 2000; i++){ Wait(1); if(y[1] > prev + .2f) rises++; prev = y[1]; }
+  Check(rises == 0, "paused: no pulse (only the slow unsaved breath)");
 }
 // controls-38: a hands-free take past 7 s goes on to the card (up to 60 s)
 // and plays streamed; the song (three yellow taps) records everything.
@@ -2870,6 +2872,20 @@ static void Song(){
   Wait(1500);
   Check(eng->SongLandedCount()==2 && eng->TempWaiting(), "and it lands on CHOMPI");
 }
+static void LoopBreath(){
+  printf("--- an unsaved loop breathes green on yellow (controls-41) ---\n");
+  PowerOn(false);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(1500);
+  const float* y = led_pth[KidPage::kPthLoop];
+  auto span = [&](float* lo, float* hi){ *lo = 9.f; *hi = 0.f; for(int i=0;i<2500;i++){ Wait(1); if(y[1]<*lo) *lo=y[1]; if(y[1]>*hi) *hi=y[1]; } };
+  float lo, hi; span(&lo, &hi);
+  printf("  unsaved: green %.2f to %.2f\n", lo, hi);
+  Check(eng->IsLoopPlaying() && eng->LoopUnkept() && lo < .12f && hi > .6f, "a new loop not on a key: yellow breathes green, dim to bright");
+  KeepLoopOn(4); Wait(3000);
+  float lo2, hi2; span(&lo2, &hi2);
+  printf("  kept: green %.2f to %.2f\n", lo2, hi2);
+  Check(!eng->LoopUnkept() && lo2 > .15f, "kept on a key: steady again (only the beat pulse)");
+}
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -2927,6 +2943,7 @@ int main(){
   Layers();
   LayerMix();
   Knobs();
+  LoopBreath();
   printf(fails? "%d FAILED\n" : "all passed\n", fails);
   return fails?1:0;
 }
