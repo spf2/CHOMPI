@@ -1066,10 +1066,11 @@ static float MiddleCPitch(){
   float base=0; if(!eng->GetGuideBaseMidi(&base)) return -1;
   return base + 12.f*log2f(eng->GetSpeedMagnitude());
 }
-// The note a per-key pad plays: its pitch less the autotune, plus knob 1.
+// The note a per-key pad plays: its pitch less the autotune's whole
+// notes, plus knob 1.
 static float PadPitch(){
   float base=0; if(!eng->GetGuideBaseMidi(&base)) return -1;
-  return base - KidEngine::TunedShiftForBase(base) + 12.f*log2f(eng->GetSpeedMagnitude());
+  return base - KidEngine::PadShiftForBase(base) + 12.f*log2f(eng->GetSpeedMagnitude());
 }
 static float PcErr(float m){ float e=fmodf(m-60.f,12.f); if(e<0) e+=12.f; return e>6.f? 12.f-e : e; } // semitones from a C
 static float hz=0; static float ToneAt(uint64_t n){ return .3f*sinf(2*(float)M_PI*hz*(float)n/48000.f); }
@@ -1156,8 +1157,8 @@ static void Autotune(){
   Check(!eng->IsRecording() && eng->TempWaiting(), "a recording that fills the buffer stops by itself");
   Release(CHOMPI); in_amp=0; Wait(300);
   Check(PcErr(MiddleCPitch()) < .05f && eng->GetSpeedMagnitude() > 1.1f, "and it is tuned too");
-  // per-key (controls-41, Steve Dec 8): the autotune is for the chromatic
-  // keys only; a pad plays the pitch he recorded, in whichever mode he
+  // per-key (controls-41, Steve Dec 8): every pitched sound is in tune; a
+  // pad plays the note nearest what he recorded, in whichever mode he
   // recorded and saved it
   PowerOn(true);
   Record(1300); // 220 Hz, an A
@@ -1165,7 +1166,7 @@ static void Autotune(){
         "per-key: a new pitched sound gets the autotune too");
   Press(Key(0)); Wait(60);
   printf("  per-key take: pad speed %.4f, pad plays %.3f\n", eng->VoiceSpeedForKey(Key(0)), PadPitch());
-  Check(fabsf(eng->VoiceSpeedForKey(Key(0)) - 1.f) < 1e-3f, "per-key: its pad plays the A it heard");
+  Check(fabsf(eng->VoiceSpeedForKey(Key(0)) - 1.f) < 1e-3f && fabsf(PadPitch() - 57.f) < .01f, "per-key: its pad plays the A it heard");
   Release(Key(0)); Wait(300);
   KeepOn(0); Wait(2500); // kept on the first pad (controls-28)
   hw.toggle = false; Wait(200); // flip to the chromatic keys
@@ -1176,7 +1177,10 @@ static void Autotune(){
   hw.toggle = true; Wait(200); // and back to per-key
   Press(Key(4)); Wait(60);
   printf("  saved in chromatic, per-key pad: speed %.4f\n", eng->VoiceSpeedForKey(Key(4)));
-  Check(fabsf(eng->VoiceSpeedForKey(Key(4)) - 1.f) < 1e-3f, "saved in chromatic, its pad plays the pitch it heard");
+  { float b4 = 0; KidEngine::MetaBaseMidi(eng->GetSlotMeta(4), &b4);
+    printf("  the sharp D: heard %.3f, pad speed should be %.4f\n", b4, powf(2.f, (roundf(b4) - b4) / 12.f));
+    Check(fabsf(b4 - 62.37f) < .1f && fabsf(eng->VoiceSpeedForKey(Key(4)) - powf(2.f, (roundf(b4) - b4) / 12.f)) < 1e-3f,
+          "saved in chromatic, its pad plays the D it heard, pulled onto the note"); }
   Release(Key(4)); Wait(300);
   Tap(CHOMPI); Tap(Key(0)); Wait(200);
   Turn(0, 4); Wait(800);
@@ -1189,7 +1193,7 @@ static void Autotune(){
         && eng->VoiceSpeedForKey(Key(0)) > 1.01f, "per-key: a bend he saves stays on the pad");
   Release(Key(0)); Wait(300);
   Hold(KNOB1_SW, 3100);
-  Check(page->enc_values_[0] == page->TunedKeysKnob(), "per-key: a 1 s hold goes back to the recorded pitch");
+  Check(page->enc_values_[0] == page->TunedKeysKnob(), "per-key: a 1 s hold goes back to the in-tune note");
   // per-key tuner: only the picked pad lights, on a turn
   { const float* pad = led_smt[KidPage::led_map[Key(0)]];
     auto PadGreen=[&](){ return pad[1] > .2f && pad[0] < .05f && pad[2] < pad[1]*.5f; };
@@ -1212,21 +1216,19 @@ static void Autotune(){
     Check(green && amber, "per-key: a knob 1 turn lights the picked pad green on a note, amber between");
     Check(others == 0, "per-key: no empty pad lights");
     Check(!PadGreen() && !PadAmber(), "per-key: it fades after the turn");
-    // controls-41 (Steve Dec 8): green only exactly on a note. An
-    // untouched take 8 cents sharp is amber; one click down lands on it.
+    // controls-41 (Steve Dec 8): every pitched take is in tune. A take 8
+    // cents sharp plays exactly its note on its pad, green, untouched.
     hz = 221.f; RecordWith(ToneAt, 1300); hz = 220.f;
-    const float before = PadPitch();
     const int tp = page->TakePad();
     const float* tpad = led_smt[KidPage::led_map[page->slot_swid_[tp]]];
     Press(KNOB1_SW); Wait(100);
-    const bool off_amber = tpad[0] > .2f && tpad[1] < tpad[0]*.9f && tpad[2] < .05f;
+    const bool green8 = tpad[1] > .2f && tpad[0] < .05f;
     Release(KNOB1_SW); Wait(60);
-    Turn(0, -1); Wait(100);
-    const bool on_green = tpad[1] > .2f && tpad[0] < .05f;
-    printf("  8 cents sharp: pad plays %.3f, amber %d, after a click %.3f green %d\n",
-           before, (int)off_amber, PadPitch(), (int)on_green);
-    Check(off_amber, "per-key: a take a few cents off shows amber, not green");
-    Check(on_green && fabsf(PadPitch() - 57.f) < .01f, "one click toward the note lands on it, green");
+    float b8 = 0; eng->GetGuideBaseMidi(&b8);
+    printf("  8 cents sharp: heard %.3f, pad plays %.3f, green %d\n", b8, PadPitch(), (int)green8);
+    Check(b8 > 57.05f && fabsf(PadPitch() - 57.f) < .01f && green8, "per-key: a take a few cents off plays exactly its note, green");
+    Turn(0, 1); Wait(100); Hold(KNOB1_SW, 3100);
+    Check(fabsf(PadPitch() - 57.f) < .01f, "a knob 1 hold goes back to that note");
     ClearWaiting(); Wait(1600); }
 }
 

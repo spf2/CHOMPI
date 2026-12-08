@@ -110,7 +110,7 @@ int main(){
     Check(eng->GetSlotMeta(5).settings.speed_knob==.5f, "a version 6 file loads as written");
     memfs()["kid_meta.dat"][4]=5;
     Boot();
-    const float tuned=KidEngine::SignedSpeedToKnob(KidEngine::MetaTune(eng->GetSlotMeta(5)));
+    const float tuned=KidEngine::SignedSpeedToKnob(KidEngine::MetaTunedSpeed(eng->GetSlotMeta(5)));
     printf("  v5 slot at 1x: now %.4f (tuned %.4f)\n", eng->GetSlotMeta(5).settings.speed_knob, tuned);
     Check(eng->GetSlotMeta(5).has_pitch && tuned!=.5f && Near(eng->GetSlotMeta(5).settings.speed_knob,tuned),
           "an older file's pitched sound at 1x gets the autotune");

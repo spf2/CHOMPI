@@ -1180,10 +1180,10 @@ namespace chompi
                 if(pitched && q < 1.f)
                     q = 1.f;
                 // No pitch: the grid is laid on 1x instead. A per-key
-                // pad divides the autotune out (controls-41), so its grid
-                // is laid on the note the pad plays.
+                // pad divides the autotune's whole notes out (controls-41),
+                // so its grid is laid on the note the pad plays.
                 const float origin = !pitched ? 60.f
-                    : (engine_->GetPerKeyMode() ? base - KidEngine::TunedShiftForBase(base) : base);
+                    : (engine_->GetPerKeyMode() ? base - KidEngine::PadShiftForBase(base) : base);
                 const float f = origin + 12.f * log2f(KidEngine::SpeedFromTunePath(p));
                 float g = f / q;
                 g = dir > 0 ? floorf(g + 1e-3f) + (float)detents
@@ -2484,9 +2484,9 @@ namespace chompi
         // its labeled note. Runs once the pitch is known (at once when
         // recording stops; a filled buffer waits for the main loop's
         // detection). Skipped if knob 1 was moved meanwhile. In per-key
-        // mode too (controls-41): the pads divide it back out, so a pad
-        // plays the pitch he recorded, and the sound is in tune if he
-        // flips to the chromatic keys.
+        // mode too (controls-41): a pad divides the whole notes back out,
+        // so it plays the nearest note to what he recorded, exactly, and
+        // the sound is in tune if he flips to the chromatic keys.
         // No pitch (a drum, a loop, noise): knob 1 stays at 1x.
         void MaybeAutotune()
         {
@@ -2505,7 +2505,7 @@ namespace chompi
             SetKeysSpeedKnob(TunedKeysKnob());
         }
         // Knob 1's home for the current sound: the autotuned speed for a
-        // pitched sound (a per-key pad then plays the recorded pitch),
+        // pitched sound (a per-key pad then plays its nearest note),
         // else the centre (1x).
         float TunedKeysKnob() const
         {
@@ -3142,8 +3142,9 @@ namespace chompi
             if(!engine_->GetGuideBaseMidi(&base_midi))
                 return;
             // A pad plays at its own pitch (no key ratio), shifted by knob 1
-            // less the autotune (controls-41: pads play the recorded pitch).
-            const float f = base_midi - KidEngine::TunedShiftForBase(base_midi)
+            // less the autotune's whole notes (controls-41: pads play the
+            // nearest note).
+            const float f = base_midi - KidEngine::PadShiftForBase(base_midi)
                           + 12.f * log2f(engine_->GetSpeedMagnitude());
             const int led = led_map[slot_swid_[slot]];
             if(fabsf(f - roundf(f)) < kOnNote)

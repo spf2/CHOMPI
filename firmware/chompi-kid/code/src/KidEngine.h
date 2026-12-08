@@ -783,17 +783,42 @@ public:
     {
         return powf(2.f, TunedShiftForBase(base_midi) / 12.f);
     }
-    // Autotune is for the chromatic keys only (controls-41, Steve Dec 8,
-    // "Put that in PR 10": modes differ only in how the keys play back).
-    // Knob 1 holds the chromatic speed: the autotune times his own bend.
-    // A per-key pad divides the autotune back out, so it plays the pitch
-    // he recorded plus only a bend he made, whichever mode he recorded
-    // and saved in. 1 for a sound with no pitch.
-    static float MetaTune(const KidSlotMeta& m)
+    // Every pitched sound is in tune (controls-41, Steve Dec 8: "auto
+    // tune at sample time and all tunable samples are always in tune,
+    // period"; modes differ only in how the keys play back). Knob 1 holds
+    // the chromatic speed: the autotune times his own bend. The autotune
+    // is a whole number of notes (folded into half an octave) plus the
+    // cents that put the sound on its nearest note. A per-key pad takes
+    // the whole notes back out (PadShiftForBase, always a whole number)
+    // and keeps the cents, so it plays the note nearest the one he
+    // recorded, exactly, plus only a bend he made, whichever mode he
+    // recorded and saved in. The audio itself is never changed.
+    static float PadShiftForBase(float base_midi)
+    {
+        return roundf(TunedShiftForBase(base_midi) + base_midi - roundf(base_midi));
+    }
+    static bool MetaBaseMidi(const KidSlotMeta& m, float* base)
     {
         if(!m.has_pitch || m.pitch_freq <= 0.f)
+            return false;
+        *base = 69.f + 12.f * log2f(m.pitch_freq / 440.f);
+        return true;
+    }
+    // What a per-key pad divides knob 1's speed by. 1 with no pitch.
+    static float MetaTune(const KidSlotMeta& m)
+    {
+        float base = 0.f;
+        if(!MetaBaseMidi(m, &base))
             return 1.f;
-        return TunedSpeedForBase(69.f + 12.f * log2f(m.pitch_freq / 440.f));
+        return powf(2.f, PadShiftForBase(base) / 12.f);
+    }
+    // The autotuned speed (knob 1's home). 1 with no pitch.
+    static float MetaTunedSpeed(const KidSlotMeta& m)
+    {
+        float base = 0.f;
+        if(!MetaBaseMidi(m, &base))
+            return 1.f;
+        return TunedSpeedForBase(base);
     }
 
     void SetSpeedKnob(float v)
@@ -5628,18 +5653,18 @@ public:
         }
         f_close(&f);
         // Version 6 (controls-41): knob 1 always holds the autotune on a
-        // pitched sound, since a per-key pad now divides it back out. A
-        // pitched sound saved before at plain 1x (recorded in per-key
-        // mode, or before autotune) was never bent: it gets the autotune,
-        // so its pad keeps playing the pitch he recorded and the
-        // chromatic keys play their notes. A sound he bent keeps exactly
-        // how it sounds on the chromatic keys.
+        // pitched sound, since a per-key pad now divides its whole notes
+        // back out. A pitched sound saved before at plain 1x (recorded in
+        // per-key mode, or before autotune) was never bent: it gets the
+        // autotune, so its pad plays its nearest note and the chromatic
+        // keys play their notes. A sound he bent keeps exactly how it
+        // sounds on the chromatic keys.
         if(version < 6)
             for(size_t s = 0; s < kKidNumSlots; s++)
             {
                 KidSlotMeta& m = slot_meta_[s];
                 if(m.has_pitch && m.settings.speed_knob == .5f)
-                    m.settings.speed_knob = SignedSpeedToKnob(MetaTune(m));
+                    m.settings.speed_knob = SignedSpeedToKnob(MetaTunedSpeed(m));
             }
         return MetaLoadResult(name, "ok; size, version", fsize, (long)version, true);
     }
@@ -6863,9 +6888,10 @@ private:
             // Chromatic transposes by the key. Tuning lives in knob 1's
             // speed: the autotune (controls-12) picks knob 1's starting
             // speed for a new pitched sound (KidPage), so a chromatic
-            // voice plays speed x key ratio. A per-key pad plays at its
-            // recorded pitch: its ratio divides the autotune back out
-            // (MetaTune, controls-41), leaving only his bend. The sign
+            // voice plays speed x key ratio. A per-key pad plays its
+            // nearest note: its ratio divides the autotune's whole notes
+            // back out (MetaTune, controls-41), leaving the cents and his
+            // bend. The sign
             // (reverse) survives: the speed is signed, the ratio positive.
             // The theremin always pitches to the pressed key: an empty
             // key has no "natural pitch", so he hears the note he pressed.
