@@ -99,6 +99,27 @@ int main(){
     bool any_bin=false; for(auto& kv: memfs()) if(kv.first.size()>4 && kv.first.substr(kv.first.size()-4)==".bin") any_bin=true;
     Check(!any_bin, "the firmware leaves no .bin file on the card");
   }
+  // controls-41 (version 6): an older card's pitched sound left at plain
+  // 1x gets the autotune, so its per-key pad keeps the recorded pitch;
+  // a bent one keeps its setting.
+  {
+    KidSoundSettings st = eng->GetSlotSettings(5); st.speed_knob=.5f; eng->SetSlotSettings(5, st);
+    eng->RequestSaveSlotMeta("test"); eng->PollSaveMeta();
+    Check(memfs()["kid_meta.dat"][4]==6, "kid_meta.dat is written as version 6");
+    Boot();
+    Check(eng->GetSlotMeta(5).settings.speed_knob==.5f, "a version 6 file loads as written");
+    memfs()["kid_meta.dat"][4]=5;
+    Boot();
+    const float tuned=KidEngine::SignedSpeedToKnob(KidEngine::MetaTune(eng->GetSlotMeta(5)));
+    printf("  v5 slot at 1x: now %.4f (tuned %.4f)\n", eng->GetSlotMeta(5).settings.speed_knob, tuned);
+    Check(eng->GetSlotMeta(5).has_pitch && tuned!=.5f && Near(eng->GetSlotMeta(5).settings.speed_knob,tuned),
+          "an older file's pitched sound at 1x gets the autotune");
+    st = eng->GetSlotSettings(5); st.speed_knob=.3f; eng->SetSlotSettings(5, st);
+    eng->RequestSaveSlotMeta("test"); eng->PollSaveMeta();
+    memfs()["kid_meta.dat"][4]=5;
+    Boot();
+    Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "an older file's bent sound keeps its setting");
+  }
   // Per-key mode: CHOMPI + key picks a sound to edit (Steve, option 1)
   {
     Boot(); Run(20);
@@ -113,14 +134,16 @@ int main(){
     eng->QueueNoteOn(10,48+5); eng->QueueNoteOn(11,48+6); Run(4);
     const float own5=eng->SlotOwnSpeed(5);
     printf("  per-key, nothing picked: key 5 %.3f (own %.3f), key 6 %.3f\n", eng->VoiceSpeedForKey(10), own5, eng->VoiceSpeedForKey(11));
-    Check(Near(eng->VoiceSpeedForKey(10),own5) && Near(eng->VoiceSpeedForKey(11),1.f), "per-key: each key plays at its own sound's speed, not knob 1");
+    // controls-41: a pad divides its autotune back out (its recorded pitch)
+    const float t5=KidEngine::MetaTune(eng->GetSlotMeta(5)), t6=KidEngine::MetaTune(eng->GetSlotMeta(6));
+    Check(Near(eng->VoiceSpeedForKey(10),own5/t5) && Near(eng->VoiceSpeedForKey(11),1.f/t6), "per-key: each key plays at its own sound's speed, not knob 1");
     eng->QueueNoteOff(10); eng->QueueNoteOff(11); Run(400);
     eng->LoadSlotToTemp(5); Run(40); // controls-24: CHOMPI + key copies it onto CHOMPI
     Check(eng->GetTempOrigin()==5 && eng->GetEditSlot()<0, "per-key: CHOMPI + key puts that sound on CHOMPI for the knobs");
     eng->QueueNoteOn(10,48+5); eng->QueueNoteOn(11,48+6); Run(40);
     bool rev=false; const float live=KidEngine::KnobToSpeed(.3f,&rev)*(rev?-1.f:1.f);
     printf("  per-key, 5 picked: key 5 %.5f (knob %.5f, engine %.5f), key 6 %.3f\n", eng->VoiceSpeedForKey(10), live, eng->GetSpeedMagnitude(), eng->VoiceSpeedForKey(11));
-    Check(fabsf(eng->VoiceSpeedForKey(10)-live)<1e-3f && Near(eng->VoiceSpeedForKey(11),1.f), "per-key: knob 1 changes only the picked sound");
+    Check(fabsf(eng->VoiceSpeedForKey(10)-live/t5)<1e-3f && Near(eng->VoiceSpeedForKey(11),1.f/t6), "per-key: knob 1 changes only the picked sound");
     eng->QueueNoteOff(10); eng->QueueNoteOff(11); Run(400);
     eng->SetPerKeyMode(false);
   }

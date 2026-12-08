@@ -1066,6 +1066,11 @@ static float MiddleCPitch(){
   float base=0; if(!eng->GetGuideBaseMidi(&base)) return -1;
   return base + 12.f*log2f(eng->GetSpeedMagnitude());
 }
+// The note a per-key pad plays: its pitch less the autotune, plus knob 1.
+static float PadPitch(){
+  float base=0; if(!eng->GetGuideBaseMidi(&base)) return -1;
+  return base - KidEngine::TunedShiftForBase(base) + 12.f*log2f(eng->GetSpeedMagnitude());
+}
 static float PcErr(float m){ float e=fmodf(m-60.f,12.f); if(e<0) e+=12.f; return e>6.f? 12.f-e : e; } // semitones from a C
 static float hz=0; static float ToneAt(uint64_t n){ return .3f*sinf(2*(float)M_PI*hz*(float)n/48000.f); }
 static uint32_t rng=1; static float Noise(uint64_t){ rng=rng*1664525u+1013904223u; return .3f*((float)(rng>>8)/8388608.f-1.f); }
@@ -1087,15 +1092,15 @@ static void Autotune(){
   Check(PcErr(MiddleCPitch()) < .05f && eng->GetSpeedMagnitude() < 1.f && eng->GetSpeedMagnitude() > .7f,
         "a sharp D is pulled down, never more than half an octave");
   KeepOn(5); Wait(2500);
-  // a turn bends freely (controls-14): four clicks are one note, and the
-  // key's own speed is remembered
-  Turn(0, 4); Wait(800);
+  // a turn bends it (controls-41: a note a click on a pitched sound), and
+  // the key's own speed is remembered
+  Turn(0, 1); Wait(800);
   const float turned = page->enc_values_[0];
   { const float m = MiddleCPitch();
-    printf("  turned 4 clicks: middle C sounds %.3f\n", m);
-    Check(fabsf(m - 61.f) < .05f, "four knob 1 clicks bend it exactly one note up"); }
+    printf("  turned 1 click: middle C sounds %.3f\n", m);
+    Check(fabsf(m - 61.f) < .01f, "a knob 1 click bends it exactly one note up"); }
   Turn(0, 2); Wait(800);
-  Check(fabsf(MiddleCPitch() - 61.5f) < .05f, "and it stays between notes where he leaves it");
+  Check(fabsf(MiddleCPitch() - 63.f) < .01f, "two more clicks are two more notes, still on notes");
   Turn(0, -2); Wait(300);
   KeepOver(5); Wait(2500); // controls-24: saved, or the next pick drops it
   Tap(CHOMPI); Tap(Key(3)); Wait(200);
@@ -1110,30 +1115,35 @@ static void Autotune(){
     auto CountGuide=[&](){ int n=0; for(int m=48; m<=72; m++){ const float* c=Col(m); if(IsGreen(c)||IsAmber(c)) n++; } return n; };
     Wait(1600);
     Check(CountGuide() == 0, "the guide fades after the hold");
-    Turn(0, 4); Wait(100);
+    Turn(0, 1); Wait(100);
     printf("  guide after one note up: C#4 green %d, keys lit %d\n", (int)IsGreen(Col(61)), CountGuide());
     Check(IsGreen(Col(61)) && CountGuide() == 1, "a turn lights the one key it plays at middle C, green on a note");
-    Turn(0, 2); Wait(100);
+    // a knob left between notes (an older card's bend): two keys amber
+    const float k_on = page->enc_values_[0];
+    page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(eng->GetSpeedMagnitude() * powf(2.f, .5f/12.f)));
+    Press(KNOB1_SW); Wait(100);
     Check(IsAmber(Col(61)) && IsAmber(Col(62)) && CountGuide() == 2, "between notes, the two nearest keys glow amber");
-    Turn(0, -6); Wait(100);
+    Release(KNOB1_SW); Wait(60);
+    page->SetKeysSpeedKnob(k_on);
+    Turn(0, -1); Wait(100);
     Check(IsGreen(Col(60)) && CountGuide() == 1, "back in tune: the C key");
-    // below the keyboard: 13 notes down (B2) shows on B3, flashing slow
-    Turn(0, -43); Wait(20); // 9.5 notes to 0.5x a quarter at a time, then a note a click
+    // below the keyboard: 13 notes down (B2) shows a page up, on B4, flashing slow (controls-41)
+    Turn(0, -13); Wait(20); // a note a click
     int on=0, off=0, flips=0; bool last=false;
-    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsGreen(Col(59)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
+    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsGreen(Col(71)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
     printf("  B2 (below the keys): on %d, off %d, flips %d in 0.8 s\n", on, off, flips);
-    Check(on > 5 && off > 5 && flips >= 1 && flips <= 3, "a note below the keyboard flashes slow on its key in the bottom octave");
+    Check(on > 5 && off > 5 && flips >= 1 && flips <= 3, "a note below the keyboard flashes slow on its key two octaves up");
     // above: a high whistle (1200 Hz, about D6) tunes so middle C plays
-    // C6, above the keyboard: it shows on C5, flashing fast
+    // C6, above the keyboard: it shows a page down, on C4, flashing fast
     Hold(KNOB1_SW, 3100); Wait(1600);
     hz = 1200.f; RecordWith(ToneAt, 1300);
     printf("  1200 Hz: middle C sounds %.2f\n", MiddleCPitch());
     Turn(0, 1); Turn(0, -1); Wait(20);
     on=0; off=0; flips=0; last=false;
-    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsGreen(Col(72)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
+    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsGreen(Col(60)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
     printf("  above the keys: on %d, off %d, flips %d in 0.8 s\n", on, off, flips);
     Check(fabsf(MiddleCPitch() - 84.f) < .05f, "a high whistle is tuned an octave above the keyboard's C");
-    Check(on > 5 && off > 5 && flips >= 5, "a note above the keyboard flashes fast on its key in the top octave");
+    Check(on > 5 && off > 5 && flips >= 5, "a note above the keyboard flashes fast on its key two octaves down");
     ClearWaiting(); Wait(300); // throw the whistle away
     Hold(KNOB1_SW, 3100); Wait(1600); }
   // no pitch: 1x as before
@@ -1146,14 +1156,40 @@ static void Autotune(){
   Check(!eng->IsRecording() && eng->TempWaiting(), "a recording that fills the buffer stops by itself");
   Release(CHOMPI); in_amp=0; Wait(300);
   Check(PcErr(MiddleCPitch()) < .05f && eng->GetSpeedMagnitude() > 1.1f, "and it is tuned too");
-  // per-key: unchanged
+  // per-key (controls-41, Steve Dec 8): the autotune is for the chromatic
+  // keys only; a pad plays the pitch he recorded, in whichever mode he
+  // recorded and saved it
   PowerOn(true);
-  Record(1300);
-  Check(page->enc_values_[0] == .5f, "per-key: a new sound starts at 1x");
+  Record(1300); // 220 Hz, an A
+  Check(page->enc_values_[0] == page->TunedKeysKnob() && page->enc_values_[0] != .5f,
+        "per-key: a new pitched sound gets the autotune too");
+  Press(Key(0)); Wait(60);
+  printf("  per-key take: pad speed %.4f, pad plays %.3f\n", eng->VoiceSpeedForKey(Key(0)), PadPitch());
+  Check(fabsf(eng->VoiceSpeedForKey(Key(0)) - 1.f) < 1e-3f, "per-key: its pad plays the A it heard");
+  Release(Key(0)); Wait(300);
   KeepOn(0); Wait(2500); // kept on the first pad (controls-28)
+  hw.toggle = false; Wait(200); // flip to the chromatic keys
   Tap(CHOMPI); Tap(Key(0)); Wait(200);
-  Turn(0, 4); Wait(800); Hold(KNOB1_SW, 3100);
-  Check(page->enc_values_[0] == .5f, "per-key: a 1 s hold goes back to 1x");
+  Check(PcErr(MiddleCPitch()) < .05f, "kept in per-key, it is in tune on the chromatic keys");
+  hz = 300.f; RecordWith(ToneAt, 1300); hz = 220.f; // a sharp D, autotuned on the chromatic keys
+  KeepOn(4); Wait(2500);
+  hw.toggle = true; Wait(200); // and back to per-key
+  Press(Key(4)); Wait(60);
+  printf("  saved in chromatic, per-key pad: speed %.4f\n", eng->VoiceSpeedForKey(Key(4)));
+  Check(fabsf(eng->VoiceSpeedForKey(Key(4)) - 1.f) < 1e-3f, "saved in chromatic, its pad plays the pitch it heard");
+  Release(Key(4)); Wait(300);
+  Tap(CHOMPI); Tap(Key(0)); Wait(200);
+  Turn(0, 4); Wait(800);
+  { const float p = PadPitch();
+    printf("  per-key, 4 clicks: pad plays %.3f\n", p);
+    Check(fabsf(p - roundf(p)) < .01f, "per-key: knob 1 clicks land the pad on notes"); }
+  KeepOver(0); Wait(2500);
+  Press(Key(0)); Wait(60);
+  Check(fabsf(eng->VoiceSpeedForKey(Key(0)) - powf(2.f, (PadPitch() - 57.f) / 12.f)) < .01f
+        && eng->VoiceSpeedForKey(Key(0)) > 1.01f, "per-key: a bend he saves stays on the pad");
+  Release(Key(0)); Wait(300);
+  Hold(KNOB1_SW, 3100);
+  Check(page->enc_values_[0] == page->TunedKeysKnob(), "per-key: a 1 s hold goes back to the recorded pitch");
   // per-key tuner: only the picked pad lights, on a turn
   { const float* pad = led_smt[KidPage::led_map[Key(0)]];
     auto PadGreen=[&](){ return pad[1] > .2f && pad[0] < .05f && pad[2] < pad[1]*.5f; };
@@ -1161,8 +1197,13 @@ static void Autotune(){
     Wait(1600);
     Turn(0, 4); Wait(100);
     const bool green = PadGreen();
-    Turn(0, 2); Wait(100);
+    // a pad left between notes (an older card's bend): amber
+    const float k_on = page->enc_values_[0];
+    page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(eng->GetSpeedMagnitude() * powf(2.f, .5f/12.f)));
+    Press(KNOB1_SW); Wait(100);
     const bool amber = PadAmber();
+    Release(KNOB1_SW); Wait(60);
+    page->SetKeysSpeedKnob(k_on);
     int others = 0;
     for(int sl = 0; sl < 25; sl++){ if(sl == 0 || page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
       const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]]; if(c[0] + c[1] + c[2] > 0.f) others++; }
@@ -1170,7 +1211,23 @@ static void Autotune(){
     printf("  per-key tuner: green %d, amber %d, empty pads lit %d\n", (int)green, (int)amber, others);
     Check(green && amber, "per-key: a knob 1 turn lights the picked pad green on a note, amber between");
     Check(others == 0, "per-key: no empty pad lights");
-    Check(!PadGreen() && !PadAmber(), "per-key: it fades after the turn"); }
+    Check(!PadGreen() && !PadAmber(), "per-key: it fades after the turn");
+    // controls-41 (Steve Dec 8): green only exactly on a note. An
+    // untouched take 8 cents sharp is amber; one click down lands on it.
+    hz = 221.f; RecordWith(ToneAt, 1300); hz = 220.f;
+    const float before = PadPitch();
+    const int tp = page->TakePad();
+    const float* tpad = led_smt[KidPage::led_map[page->slot_swid_[tp]]];
+    Press(KNOB1_SW); Wait(100);
+    const bool off_amber = tpad[0] > .2f && tpad[1] < tpad[0]*.9f && tpad[2] < .05f;
+    Release(KNOB1_SW); Wait(60);
+    Turn(0, -1); Wait(100);
+    const bool on_green = tpad[1] > .2f && tpad[0] < .05f;
+    printf("  8 cents sharp: pad plays %.3f, amber %d, after a click %.3f green %d\n",
+           before, (int)off_amber, PadPitch(), (int)on_green);
+    Check(off_amber, "per-key: a take a few cents off shows amber, not green");
+    Check(on_green && fabsf(PadPitch() - 57.f) < .01f, "one click toward the note lands on it, green");
+    ClearWaiting(); Wait(1600); }
 }
 
 static void SpeedKnobs(){
@@ -1184,9 +1241,9 @@ static void SpeedKnobs(){
   Spin(0, 12, 8);
   const float fast = MiddleCPitch() - c0;
   printf("  knob 1: 4 slow clicks %.2f semitones, 12 fast clicks %.2f semitones\n", slow, fast);
-  Check(fabsf(slow - 1.f) < .05f, "slow clicks: four to a note, as before");
-  Check(fast > 6.f && fast <= 12.05f, "a fast spin goes much further per click");
-  Check(fabsf(fast - roundf(fast*4)/4) < .02f, "and stays on the quarter-note grid");
+  Check(fabsf(slow - 4.f) < .05f, "slow clicks: a note each on a pitched sound");
+  Check(fast > 6.f && fast <= 24.05f, "a fast spin moves up to two notes a click");
+  Check(fabsf(fast - roundf(fast)) < .02f, "and stays on notes");
   Hold(KNOB1_SW, 3100); Wait(300);
   Spin(0, 6, 8); Spin(0, -2, 40);
   Check(fabsf((MiddleCPitch() - c0) - roundf(MiddleCPitch() - c0)) < .55f, "turning back after a spin starts over slow");
@@ -1250,7 +1307,7 @@ static void ResetLive(){
     if(pass==1){ KeepOn(3); Wait(2500); Tap(CHOMPI); Tap(Key(3)); Wait(800); }
     const float tuned = eng->GetSpeedMagnitude();
     Press(Key(7)); Wait(200);
-    Turn(0, 6); Wait(300);
+    Turn(0, 2); Wait(300);
     int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].key==Key(7)) vi=(int)i;
     const float bent = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
     page->OnButton(KNOB1_SW, 1, false); Wait(2900);
@@ -1356,23 +1413,24 @@ static void Controls16(){
   for(int i=0;i<300;i++){ const uint16_t k=Key(7+(i*7)%18); Press(k); if(i%3) Wait(1); Release(k); }
   Wait(3000);
   { int on=0; for(auto& v: eng->voices_) if(v.active) on++; Check(on==0, "mashing keys leaves nothing sounding"); }
-  // The note grid: from a knob that is off the grid, every 4th slow click
-  // is exactly on a note, and a fast spin lands on notes.
+  // The note grid: from a knob that is off the grid, every slow click on a
+  // pitched sound lands exactly on a note (controls-41: semitone clicks),
+  // and a fast spin lands on notes.
   hz=300.f; RecordWith(ToneAt, 1300);
   page->SetKeysSpeedKnob(.537f); Wait(300);
   auto OnNote=[](){ const float m=MiddleCPitch(); return fabsf(m-roundf(m))<.01f; };
   int on=0; for(int i=0;i<8;i++){ Turn(0,1); Wait(300); if(OnNote()) on++; }
   printf("  off the grid, 8 slow clicks: %d on a note (middle C %.3f)\n", on, MiddleCPitch());
-  Check(on==2, "slow clicks: every 4th one is exactly on a note");
+  Check(on==8, "slow clicks: every one is exactly on a note");
   { auto Col=[](int midi){ for(int sw=7; sw<=31; sw++) if(KidPage::key_map[sw]==midi) return (const float*)led_smt[KidPage::led_map[sw]]; return (const float*)nullptr; };
     Turn(0,-1); Wait(20); // back onto the note it just passed
     const int m=(int)roundf(MiddleCPitch()); const float* c=Col(m);
     Check(OnNote() && c && c[1]>.2f && c[0]<.05f, "and that key shows green"); }
   Spin(0, 1, 300); Wait(300); // a quarter off a note
-  Spin(0, -10, 8); Wait(300);
+  Spin(0, -6, 8); Wait(300);
   printf("  after a fast spin down: middle C %.3f\n", MiddleCPitch());
   Check(OnNote(), "a fast spin lands on a note");
-  Spin(0, 10, 8); Wait(300);
+  Spin(0, 6, 8); Wait(300);
   printf("  and back up: middle C %.3f\n", MiddleCPitch());
   Check(OnNote(), "up too");
   // Forward to reverse: far fewer clicks than before.

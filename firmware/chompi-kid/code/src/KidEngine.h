@@ -773,11 +773,27 @@ public:
     // semitones) so it changes the sound's character as little as
     // possible. The key named after the sound's own note plays it at
     // (almost) natural speed, with its cents corrected.
-    static float TunedSpeedForBase(float base_midi)
+    static float TunedShiftForBase(float base_midi)
     {
         float d = 60.f - base_midi;
         d -= 12.f * floorf((d + 6.f) / 12.f); // into [-6, 6)
-        return powf(2.f, d / 12.f);
+        return d;
+    }
+    static float TunedSpeedForBase(float base_midi)
+    {
+        return powf(2.f, TunedShiftForBase(base_midi) / 12.f);
+    }
+    // Autotune is for the chromatic keys only (controls-41, Steve Dec 8,
+    // "Put that in PR 10": modes differ only in how the keys play back).
+    // Knob 1 holds the chromatic speed: the autotune times his own bend.
+    // A per-key pad divides the autotune back out, so it plays the pitch
+    // he recorded plus only a bend he made, whichever mode he recorded
+    // and saved in. 1 for a sound with no pitch.
+    static float MetaTune(const KidSlotMeta& m)
+    {
+        if(!m.has_pitch || m.pitch_freq <= 0.f)
+            return 1.f;
+        return TunedSpeedForBase(69.f + 12.f * log2f(m.pitch_freq / 440.f));
     }
 
     void SetSpeedKnob(float v)
@@ -1456,9 +1472,14 @@ public:
             const float loop_target = loop_reverse_ ? -loop_speed_ : loop_speed_;
             loop_speed_glide_ += coef * (loop_target - loop_speed_glide_);
             const float knob_speed = speed_glide_;
+            // A per-key take's pitch can be found after its pad starts:
+            // its autotune is divided out live (MetaTune).
+            const float temp_pad_ratio = per_key_mode_ ? 1.f / MetaTune(temp_meta_) : 1.f;
             for(size_t i = 0; i < kKidMaxPoly; i++)
             {
                 KidVoice& v = voices_[i];
+                if(v.active && per_key_mode_ && v.is_temp && !v.sine)
+                    v.ratio = temp_pad_ratio;
                 if(v.active)
                     v.speed = (VoiceFollowsKnob(v) ? knob_speed : v.own_speed)
                             * v.ratio;
@@ -5289,7 +5310,7 @@ public:
     {
         KidMetaFile& mf = meta_buf_;
         memcpy(mf.magic, "KIDM", 4);
-        mf.version = 5;
+        mf.version = 6;
         mf.reserved[0] = mf.reserved[1] = mf.reserved[2] = 0;
         for(size_t s = 0; s < kKidNumSlots; s++)
         {
@@ -5458,7 +5479,7 @@ public:
             return MetaLoadResult(name, "no valid header; size, bytes read", fsize, (long)br, false);
         }
         const uint8_t version = hdr[4];
-        if(version < 1 || version > 5)
+        if(version < 1 || version > 6)
         {
             f_close(&f);
             return MetaLoadResult(name, "unknown version; size, version", fsize, (long)version, false);
@@ -5572,7 +5593,7 @@ public:
                                           kKidDecayMaxSec);
                 // v4 had no per-slot speed/FX: defaults.
             }
-            else // version 5: per-slot speed and FX appended
+            else // version 5 and 6: per-slot speed and FX appended
             {
                 KidSlotMetaFile d;
                 if(f_read(&f, &d, sizeof(d), &br) != FR_OK || br != sizeof(d))
@@ -5606,6 +5627,20 @@ public:
             }
         }
         f_close(&f);
+        // Version 6 (controls-41): knob 1 always holds the autotune on a
+        // pitched sound, since a per-key pad now divides it back out. A
+        // pitched sound saved before at plain 1x (recorded in per-key
+        // mode, or before autotune) was never bent: it gets the autotune,
+        // so its pad keeps playing the pitch he recorded and the
+        // chromatic keys play their notes. A sound he bent keeps exactly
+        // how it sounds on the chromatic keys.
+        if(version < 6)
+            for(size_t s = 0; s < kKidNumSlots; s++)
+            {
+                KidSlotMeta& m = slot_meta_[s];
+                if(m.has_pitch && m.settings.speed_knob == .5f)
+                    m.settings.speed_knob = SignedSpeedToKnob(MetaTune(m));
+            }
         return MetaLoadResult(name, "ok; size, version", fsize, (long)version, true);
     }
 
@@ -6825,17 +6860,18 @@ private:
             voice.src_gen = src->gen;
         {
             // Sample pitch = knob speed x semitone ratio (varispeed).
-            // Per-key mode plays at natural pitch (ratio 1); chromatic
-            // transposes by the key. Tuning lives in knob 1's speed:
-            // the autotune (controls-12) only picks knob 1's starting
-            // speed for a new pitched sound (KidPage), so the voice just
-            // plays speed x key ratio. The sign (reverse) survives:
-            // the speed is signed, the ratio positive.
+            // Chromatic transposes by the key. Tuning lives in knob 1's
+            // speed: the autotune (controls-12) picks knob 1's starting
+            // speed for a new pitched sound (KidPage), so a chromatic
+            // voice plays speed x key ratio. A per-key pad plays at its
+            // recorded pitch: its ratio divides the autotune back out
+            // (MetaTune, controls-41), leaving only his bend. The sign
+            // (reverse) survives: the speed is signed, the ratio positive.
             // The theremin always pitches to the pressed key: an empty
             // key has no "natural pitch", so he hears the note he pressed.
             const float play_ratio = voice.sine
                 ? ratio
-                : (per_key_mode_ ? 1.f : ratio);
+                : (per_key_mode_ ? (meta != nullptr ? 1.f / MetaTune(*meta) : 1.f) : ratio);
             voice.ratio = play_ratio;
             voice.own_speed = SlotOwnSpeed(voice.slot);
             voice.speed = (VoiceFollowsKnob(voice) ? knob_speed : voice.own_speed)
