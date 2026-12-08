@@ -100,8 +100,8 @@ int main(){
     Check(!any_bin, "the firmware leaves no .bin file on the card");
   }
   // controls-41 (version 6): an older card's pitched sound left at plain
-  // 1x gets the autotune, so its per-key pad keeps the recorded pitch;
-  // a bent one keeps its setting.
+  // 1x gets the autotune, so its per-key pad plays its nearest note;
+  // a bent one is pulled onto its nearest note.
   {
     KidSoundSettings st = eng->GetSlotSettings(5); st.speed_knob=.5f; eng->SetSlotSettings(5, st);
     eng->RequestSaveSlotMeta("test"); eng->PollSaveMeta();
@@ -118,7 +118,11 @@ int main(){
     eng->RequestSaveSlotMeta("test"); eng->PollSaveMeta();
     memfs()["kid_meta.dat"][4]=5;
     Boot();
-    Check(Near(eng->GetSlotMeta(5).settings.speed_knob,.3f), "an older file's bent sound keeps its setting");
+    { bool rev=false; const float mag=KidEngine::KnobToSpeed(eng->GetSlotMeta(5).settings.speed_knob,&rev);
+      const float semis=12.f*log2f(mag/KidEngine::MetaTunedSpeed(eng->GetSlotMeta(5)));
+      printf("  v5 slot bent to .3: now %.4f, %.3f notes from in tune\n", eng->GetSlotMeta(5).settings.speed_knob, semis);
+      Check(fabsf(semis-roundf(semis))<.01f && fabsf(eng->GetSlotMeta(5).settings.speed_knob-.3f)<.05f,
+            "an older file's bent sound is pulled onto its nearest note"); }
   }
   // Per-key mode: CHOMPI + key picks a sound to edit (Steve, option 1)
   {

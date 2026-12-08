@@ -5657,14 +5657,26 @@ public:
         // back out. A pitched sound saved before at plain 1x (recorded in
         // per-key mode, or before autotune) was never bent: it gets the
         // autotune, so its pad plays its nearest note and the chromatic
-        // keys play their notes. A sound he bent keeps exactly how it
-        // sounds on the chromatic keys.
+        // keys play their notes.
+        // A bent one is pulled onto its nearest note (Steve Dec 8: "all
+        // tunable samples are always in tune, period").
         if(version < 6)
             for(size_t s = 0; s < kKidNumSlots; s++)
             {
                 KidSlotMeta& m = slot_meta_[s];
-                if(m.has_pitch && m.settings.speed_knob == .5f)
-                    m.settings.speed_knob = SignedSpeedToKnob(MetaTunedSpeed(m));
+                if(!m.has_pitch)
+                    continue;
+                const float tuned = MetaTunedSpeed(m);
+                if(m.settings.speed_knob == .5f)
+                {
+                    m.settings.speed_knob = SignedSpeedToKnob(tuned);
+                    continue;
+                }
+                bool rev = false;
+                const float mag = KnobToSpeed(m.settings.speed_knob, &rev);
+                const float bend = roundf(12.f * log2f(mag / tuned));
+                const float snapped = tuned * powf(2.f, bend / 12.f);
+                m.settings.speed_knob = SignedSpeedToKnob(rev ? -snapped : snapped);
             }
         return MetaLoadResult(name, "ok; size, version", fsize, (long)version, true);
     }
