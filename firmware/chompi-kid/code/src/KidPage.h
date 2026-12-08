@@ -1165,10 +1165,21 @@ namespace chompi
             // zones), still on the grid down to 0.25x.
             const float lo_p = KidEngine::TunePathFromSpeed(.25f);
             const float fine_p = KidEngine::TunePathFromSpeed(KidEngine::kBendFineFrom);
-            const bool below_fine = dir > 0 ? p < fine_p - 1e-3f : p <= fine_p + 1e-3f;
+            // Reverse is a mirror (controls-41, Steve Dec 8: "how should
+            // reverse work with pitch?" then "Put it in PR 10"): backwards
+            // keeps the forward note grid by speed, so a D♭ reversed at 1x
+            // is still a D♭ and the guide shows the same note. The grid
+            // works on the speed's size (a); turning toward the middle
+            // slows a reversed sound, so its direction (adir) flips.
+            const bool rev_side = p < 0.f;
+            float a = rev_side ? -p - KidEngine::kTuneRevGap : p;
+            const int adir = rev_side ? -dir : dir;
+            const bool below_fine = adir > 0 ? a < fine_p - 1e-3f : a <= fine_p + 1e-3f;
             if(below_fine && q < 1.f)
                 q = 1.f;
-            if(p >= lo_p - 1e-3f && !(dir < 0 && p <= lo_p + 1e-3f))
+            // Below 0.25x either way (the growl around the middle) stays
+            // off the grid (BendStep).
+            if(a >= lo_p - 1e-3f && !(adir < 0 && a <= lo_p + 1e-3f))
             {
                 float base = 60.f;
                 const bool pitched = engine_->GetGuideBaseMidi(&base);
@@ -1184,11 +1195,12 @@ namespace chompi
                 // so its grid is laid on the note the pad plays.
                 const float origin = !pitched ? 60.f
                     : (engine_->GetPerKeyMode() ? base - KidEngine::PadShiftForBase(base) : base);
-                const float f = origin + 12.f * log2f(KidEngine::SpeedFromTunePath(p));
+                const float f = origin + 12.f * log2f(KidEngine::SpeedFromTunePath(a));
                 float g = f / q;
-                g = dir > 0 ? floorf(g + 1e-3f) + (float)detents
-                            : ceilf(g - 1e-3f) - (float)detents;
-                p = daisysp::fclamp(p + (g * q - f), lo_p, KidEngine::kTuneTop);
+                g = adir > 0 ? floorf(g + 1e-3f) + (float)detents
+                             : ceilf(g - 1e-3f) - (float)detents;
+                a = daisysp::fclamp(a + (g * q - f), lo_p, KidEngine::kTuneTop);
+                p = rev_side ? -a - KidEngine::kTuneRevGap : a;
             }
             else
             {

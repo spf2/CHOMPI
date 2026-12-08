@@ -1444,6 +1444,22 @@ static void Controls16(){
   clicks=0; while(!eng->GetReverse() && clicks<400){ Spin(0,-1,6); clicks++; }
   printf("  1x to reverse, spun: %d clicks\n", clicks);
   Check(clicks<=30, "a fast spin gets there in about 25");
+  // controls-41 (Steve Dec 8): reverse is a mirror. Past the growl around
+  // the middle, a reversed pitched sound steps the same notes by speed.
+  { int guard=0; while(eng->GetSpeedMagnitude() < .26f && guard<200){ Turn(0,-1); guard++; }
+    Turn(0,-1); Wait(300);
+    int on=0; float first=MiddleCPitch();
+    for(int i=0;i<6;i++){ Turn(0,-1); Wait(100); if(OnNote()) on++; }
+    printf("  reversed, past 0.25x: started at %.3f, 6 clicks on a note %d, now %.3f (speed %.3f)\n", first, on, MiddleCPitch(), eng->GetSpeedMagnitude());
+    Check(eng->GetReverse() && OnNote() && on==6, "reversed, every click lands on a note");
+    const float m=MiddleCPitch(); Turn(0,1); Wait(100);
+    Check(fabsf(MiddleCPitch() - (m - 1.f)) < .01f, "turning back toward the middle slows it a note a click");
+    // at -1x it plays the note it plays at 1x
+    Hold(KNOB1_SW, 3100); Wait(300);
+    const float fwd=MiddleCPitch(), tuned_knob=page->enc_values_[0];
+    page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(-eng->GetSpeedMagnitude())); Wait(100);
+    Check(eng->GetReverse() && fabsf(MiddleCPitch()-fwd)<.01f, "backwards at the same speed: the same note");
+    page->SetKeysSpeedKnob(tuned_knob); Wait(100); }
   // controls-39: the reset fills in white from 0.5 s; a turn or a release
   // stops it, with nothing reset.
   { auto lo=[](){ const float* c=led_pth[1]; return fminf(c[0], fminf(c[1], c[2])); };
