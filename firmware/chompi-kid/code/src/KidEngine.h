@@ -112,7 +112,7 @@ static constexpr size_t kKidSlotSec       = 7;  // seconds per RAM slot / temp
 static constexpr size_t kKidSlotFrames    = 48000 * kKidSlotSec;
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
 static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
-// Loop layers (Dec 4, Steve: hold yellow + turn the big knob peels them).
+// Loop layers (Dec 4, Steve: hold blue + turn the big knob peels them).
 // Each overdub pass keeps the loop as it sounded after that pass, so a
 // level can be turned back on exactly. Level 0 is the first loop; 8
 // layers on top. A 9th layer merges the oldest one into the first loop.
@@ -2913,7 +2913,7 @@ public:
         }
     }
     // controls-40 (Dec 7, study, Steve: "All of them"): the strength is a
-    // setting, hold yellow + turn knob 1, 0 (off) to 100%, saved with the
+    // setting, hold blue + turn knob 1, 0 (off) to 100%, saved with the
     // loop. The first take as played is kept in a free level buffer
     // (beat_orig_) until a layer needs it, so the strength can be turned
     // and heard, off included, until the first layer starts. A new loop
@@ -2972,7 +2972,7 @@ public:
         return moved;
     }
     inline float GetBeatStrength() const { return beat_str_; }
-    // Page: hold yellow + knob 1. Heard at once while the take as played is
+    // Page: hold blue + knob 1. Heard at once while the take as played is
     // still kept; otherwise it is the setting for this loop and the next.
     void SetBeatStrength(float v)
     {
@@ -3507,7 +3507,7 @@ public:
             loop_speed_target_ = 1.f;
         }
     }
-    // ---- loop layers (hold yellow + turn the big knob) ----
+    // ---- loop layers (hold blue + turn the big knob) ----
     inline int  GetLoopLayerCount() const { return lvl_count_; } // levels kept (first loop + layers)
     inline int  GetLoopLayersOn() const   { return lvl_on_; }    // layers heard, 0 = silent
     inline bool IsLoopSilent() const      { return lvl_count_ > 0 && lvl_on_ == 0; }
@@ -3545,7 +3545,7 @@ public:
         LayerTargets(g);
         return g[i];
     }
-    // Hold yellow + tap a layer's key (controls-23): turn that one layer
+    // Hold blue + tap a layer's key (controls-23): turn that one layer
     // off or back on, any layer, oldest first from the left. A layer
     // being recorded is finished first. Returns true if it changed.
     bool ToggleLoopLayer(int i)
@@ -7977,7 +7977,7 @@ private:
     // and an overdub pass scales the layer's own earlier passes by it, as
     // TAPE's overdub gain does. .9 is what it always was (fixed before
     // controls-29); 1 = no fade (TAPE's default); kLayerFadeMin = old
-    // layers gone within a few passes. Hold yellow + turn the big knob.
+    // layers gone within a few passes. Hold blue + turn the big knob.
     // Kept for the session (a new loop keeps it) and saved with a loop on
     // a key (KidLayerFileHeader::layer_fade). Main loop writes, ISR reads.
     static constexpr float kLayerFadeDefault = .9f;

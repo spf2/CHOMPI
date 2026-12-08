@@ -46,15 +46,16 @@
  *      sound recorded or brought to CHOMPI, or a loop or layer recorded
  *      (or a loop key brought back). The light lit full owns them (CHOMPI
  *      blue, yellow green); the other dims. A CHOMPI tap brings its sound
- *      back under them. Hold yellow: the white keys from the left
+ *      back under them. Hold blue: the white keys from the left
  *      show the layers (first loop, then each layer), bright green = on,
  *      dim = off; tap one to turn it off or back on, or hold it 0.6 s to
  *      pick it (controls-35: bright, the others step back): then knob 6
  *      pressed sets that layer's own volume (0..2x, hold knob 6 resets
  *      it), until a new layer or anything brought in. A new layer or loop
  *      drops what was turned off, and at silence yellow starts a new
- *      loop. Hold yellow + turn knob 6: loop volume (any time).
- *      Holding yellow alone does nothing.
+ *      loop. Hold blue + turn knob 6: loop volume (any time).
+ *      Holding yellow does nothing (the hold gestures moved to blue,
+ *      controls-41).
  *    - Piano keys: a tap plays the sound once; holding loops the whole
  *      trimmed sound until you let go.
  *    - Per-key (controls-35): a green pad is the loop that plays. A tap
@@ -84,7 +85,7 @@
  *      reverb, lo-fi, filter: controls-37); every effect set plays at
  *      once, stacked; press and turn for its second setting. On the
  *      loop it edits one layer's own effects, played live and kept with
- *      the loop: the newest layer, or one long-pressed under held yellow
+ *      the loop: the newest layer, or one long-pressed under held blue
  *      (controls-36); its 2 s hold resets just that layer's.
  *    - Big knob: loop speed; press and turn steps in 5ths and octaves
  *      while playing;
@@ -401,7 +402,7 @@ namespace chompi
                 if(pressed)
                 {
                     key_down_[buttonID] = true;
-                    // Hold yellow + tap a white key (controls-23): that
+                    // Hold blue + tap a white key (controls-23): that
                     // loop layer off or back on, the first loop on the
                     // leftmost key. Plays nothing.
                     if(loop_held_)
@@ -597,17 +598,38 @@ namespace chompi
             // ---- play key (KEY_27, blue) ----
             if(buttonID == static_cast<uint16_t>(Hardware::SwId::KEY_27))
             {
+                // controls-41 (Dec 8, Steve: "Move all to blue"): holding
+                // blue is the loop's mixer, as holding yellow was: the
+                // layer keys light, a layer key taps to mute or long-
+                // presses to pick, and knobs turned while it's held set
+                // the loop (big knob fade, knob 6 volume, knob 1 beat).
+                // The tap acts on the release, so a hold never stops the
+                // loop first.
                 if(pressed)
                 {
                     play_held_ = true;
                     play_press_time_ = now;
+                    select_armed_until_ = 0; // a CHOMPI window just closes
+                    chompi_taps_ = 0;
+                    loop_held_ = true;
+                    loop_press_time_ = now;
+                    loop_turned_ = false;
+                    loop_peeled_ = false;
+                    peel_acc_ = 0;
                 }
                 else if(released)
                 {
                     play_held_ = false;
-                    // A tap plays / pauses; a hold does nothing. A loop
-                    // peeled to silence is no loop (controls-21).
-                    if(now - play_press_time_ < kTapMaxMs && !engine_->IsLoopSilent())
+                    loop_held_ = false;
+                    const bool gesture = loop_peeled_ || loop_turned_;
+                    loop_peeled_ = false;
+                    loop_turned_ = false;
+                    // A tap plays / pauses. A hold that turned a knob or
+                    // touched a layer, or held long enough to show the
+                    // layers, does nothing. A loop peeled to silence is no
+                    // loop (controls-21).
+                    const uint32_t tap_max = engine_->GetLoopLayerCount() > 0 ? kLayerShowMs : kTapMaxMs;
+                    if(!gesture && now - play_press_time_ < tap_max && !engine_->IsLoopSilent())
                         engine_->ToggleLoopPlay();
                 }
                 return true;
@@ -633,11 +655,7 @@ namespace chompi
                     // own key (controls-34, CHOMPI tap + yellow is gone).
                     select_armed_until_ = 0;
                     chompi_taps_ = 0;
-                    loop_held_ = true;
-                    loop_press_time_ = now;
-                    loop_turned_ = false;
-                    loop_peeled_ = false;
-                    peel_acc_ = 0;
+                    yellow_press_time_ = now;
                 }
                 else if(released)
                 {
@@ -646,21 +664,9 @@ namespace chompi
                         loop_swallow_ = false;
                         return true;
                     }
-                    loop_held_ = false;
-                    if(loop_peeled_)
-                    {
-                        // Hold yellow + turn the big knob, or a layer key:
-                        // the turn or key was the gesture, so no tap.
-                        loop_peeled_ = false;
-                        loop_turned_ = false;
-                    }
-                    else if(loop_turned_)
-                    {
-                        // Hold yellow + turn knob 6: the loop volume. The
-                        // turn suppresses the tap for this hold.
-                        loop_turned_ = false;
-                    }
-                    else if(now - loop_press_time_ < kLayerShowMs)
+                    // controls-41 (Dec 8): the hold gestures moved to blue;
+                    // a yellow hold (0.5 s or more) does nothing.
+                    if(now - yellow_press_time_ < kLayerShowMs)
                     {
                         // A tap: arm / close / layer; two quick taps send
                         // the loop out. Held until the layer keys light (to
@@ -825,9 +831,9 @@ namespace chompi
             // Speed sensitive (controls-15, Dec 4, Steve: "can the
             // knob(s) be speed sensitive?"): a fast spin moves up to 4x as
             // far per click. Not for the gestures that count clicks as
-            // steps: hold yellow + big knob (peel a layer a click), big
+            // steps: hold blue + big knob (peel a layer a click), big
             // knob press-and-turn while the loop plays (5ths and 4ths),
-            // hold yellow + knob 4 (one flip a hold).
+            // hold blue + knob 4 (one flip a hold).
             {
                 const bool steps = (encoderID == 4 && (loop_held_
                                     || (KnobShift(4) && LoopHeard())))
@@ -841,7 +847,7 @@ namespace chompi
             // the rest); .01 per increment.
             if(encoderID == 0 && loop_held_)
             {
-                // Hold yellow + turn knob 1 (controls-40, Dec 7, study):
+                // Hold blue + turn knob 1 (controls-40, Dec 7, study):
                 // the loop's auto beat strength, 0 (off) to 100%. Heard at
                 // once until the first layer starts; saved with the loop.
                 // Knob 1's light shows it (green, dark red at off).
@@ -962,7 +968,7 @@ namespace chompi
             }
             if(encoderID == 5 && loop_held_)
             {
-                // Hold yellow + turn knob 6: the loop's volume, any time
+                // Hold blue + turn knob 6: the loop's volume, any time
                 // (controls-32, Dec 5, Steve: "press volume doesn't work
                 // on the current loop"; press-and-turn reaches only what's
                 // on CHOMPI). The turn is the gesture: no tap on release.
@@ -999,7 +1005,7 @@ namespace chompi
             }
             if(encoderID == 4 && loop_held_)
             {
-                // Hold yellow + turn the big knob: the loop fade
+                // Hold blue + turn the big knob: the loop fade
                 // (controls-29, Steve Dec 5, TAPE's fading loops). Right
                 // = more fade (older layers quieter, overdub passes fade
                 // away), left = less, down to none. ~1% per detent. The
@@ -1676,7 +1682,7 @@ namespace chompi
         // A loop peeled to silence (every layer off) acts as no loop at
         // all (controls-21, Steve Dec 4: "when it goes to zero ... we're
         // not in loop state anymore"). Its layers are still kept, so
-        // hold yellow + turn right brings them back, until the next
+        // hold blue + turn right brings them back, until the next
         // recording replaces them.
         bool LoopHeard() const { return engine_->IsLoopPlaying() && !engine_->IsLoopSilent(); }
         bool LoopKept() const { return !engine_->IsLoopEmpty() && !engine_->IsLoopSilent(); }
@@ -1856,7 +1862,7 @@ namespace chompi
             // the layer ends, as a bake would stop the layer).
             // controls-36 (Steve: "Do that"): the loop is never baked. Its
             // layers each keep their own effects, played live; knob 4 edits
-            // the newest layer, or one long-pressed under held yellow.
+            // the newest layer, or one long-pressed under held blue.
             const bool fx_loop = loop_picked_
                 || (fx_loop_was_picked_ && engine_->GetLoopState() == KidLoopState::OVERDUBBING);
             if(!fx_loop_was_picked_ && fx_loop)
@@ -2057,7 +2063,7 @@ namespace chompi
                 // back in the looper with its layers, replacing the loop
                 // playing now. The key and CHOMPI blink green while it's
                 // read from the card; then CHOMPI is green (the loop
-                // picked), holding yellow shows its layers and the knobs
+                // picked), holding blue shows its layers and the knobs
                 // trim it. A plain tap on the key still plays the mix.
                 // controls-34: the blink travels to yellow, the loop's
                 // home, not CHOMPI (Steve: "i think so").
@@ -3293,7 +3299,7 @@ namespace chompi
         // 15 steps — there are only 15 LEDs to show it on, so finer
         // waveform data has nowhere to go; the playhead is a position,
         // which a two-key gradient genuinely conveys.
-        // Hold yellow: one white key from the left per loop layer, the
+        // Hold blue: one white key from the left per loop layer, the
         // first loop leftmost (Dec 4, Steve: "1, for 1 loop, 2 for 2 ...
         // green for loops"). Controls-23: tap one to turn it off or on;
         // on = bright green, off = dim green, so it can be found again.
@@ -3683,7 +3689,7 @@ namespace chompi
             // pad without one stays dark (Dec 4, Steve: "in per-key mode,
             // all the keys with samples should be lit").
             const bool per_key = engine_->GetPerKeyMode();
-            // Hold yellow (+ turn the big knob): the white keys show the
+            // Hold blue (+ turn the big knob): the white keys show the
             // loop's levels from the left, first loop then layers. Bright
             // = on, dim = turned off, dark = none.
             const bool show_layers = loop_held_ && engine_->GetLoopLayerCount() > 0
@@ -4019,7 +4025,14 @@ namespace chompi
 
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
             // A loop peeled to silence shows as no loop (controls-21).
-            if(LoopHeard())
+            if(loop_held_ && loop_turned_)
+            {
+                // Hold blue + turn knob 6 (controls-32, on blue since
+                // controls-41): green as bright as the loop's volume.
+                const float lv = kLoopVolMin + (1.f - kLoopVolMin) * loop_vol_;
+                SetPthLedFloat(kPthPlay, lv * kLoopR, lv * kLoopG, lv * kLoopB);
+            }
+            else if(LoopHeard())
                 SetPthLedFloat(kPthPlay, kLoopR, kLoopG, kLoopB);
             else if(LoopKept())
                 SetPthLedFloat(kPthPlay, kPlayDim * kLoopR, kPlayDim * kLoopG, kPlayDim * kLoopB);
@@ -4091,13 +4104,6 @@ namespace chompi
                 // Two yellow taps: yellow blinks green, crisp and quick.
                 if(SendBlinkOn())
                     SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
-            }
-            else if(loop_held_ && loop_turned_)
-            {
-                // Hold yellow + turn knob 6 (controls-32): green as bright
-                // as the loop's volume.
-                const float lv = kLoopVolMin + (1.f - kLoopVolMin) * loop_vol_;
-                SetPthLedFloat(kPthLoop, lv * kLoopR, lv * kLoopG, lv * kLoopB);
             }
             else if(LoopKept())
             {
@@ -4347,7 +4353,7 @@ namespace chompi
                 SetPthLedFloat(i, c[0], c[1], c[2]);
             }
 
-            // controls-40: hold yellow + knob 1, the auto beat strength.
+            // controls-40: hold blue + knob 1, the auto beat strength.
             if(now_ < beat_show_until_)
             {
                 const float b = engine_->GetBeatStrength();
@@ -4444,9 +4450,9 @@ namespace chompi
         static constexpr float kTravelTail = .3f;    // the key just behind the travelling blink
         static constexpr float kPourStart = .15f;    // a key a sound is pouring into, at the start of the pour (fills to full)
         static constexpr float kPressR = .3f, kPressG = .5f, kPressB = 1.f; // a key held down while the keys are picking (light blue)
-        static constexpr float kLayerOnMin = .3f;    // hold yellow: an on layer's key, at the quietest fade (rises to full with its gain)
-        static constexpr float kLayerOffDim = .12f;  // hold yellow: a layer turned off (dim green, controls-23)
-        static constexpr float kLayerStepBack = .4f; // hold yellow: the other layers while one is picked (controls-35)
+        static constexpr float kLayerOnMin = .3f;    // hold blue: an on layer's key, at the quietest fade (rises to full with its gain)
+        static constexpr float kLayerOffDim = .12f;  // hold blue: a layer turned off (dim green, controls-23)
+        static constexpr float kLayerStepBack = .4f; // hold blue: the other layers while one is picked (controls-35)
         static constexpr float kWaveFloor = .06f;    // the waveform on the white keys: quietest part inside the trim window
         // CHOMPI, yellow, blue
         static constexpr float kBreathMin = .1f;     // an unsaved take breathing (CHOMPI and its pad): dimmest point
@@ -4459,7 +4465,7 @@ namespace chompi
         static constexpr float kOverdubMin = .25f;   // yellow recording a layer: red fades to this across each pass
         static constexpr float kSongWhite = .6f;     // yellow recording the song: the white half of its red/white turns
         static constexpr float kPlayDim = .2f;       // blue: a loop is there but stopped (green, this dim)
-        static constexpr float kLoopVolMin = .05f;   // yellow while setting loop volume (hold yellow + knob 6): green at volume 0
+        static constexpr float kLoopVolMin = .05f;   // blue while setting loop volume (hold blue + knob 6): green at volume 0
         // Knob rings
         static constexpr float kRingFloor = .15f;    // a knob ring with nothing to show, or at the bottom of its range (trim, synth, decay, effect amount, volume, beat off)
         static constexpr float kBeatRingMin = .05f;  // knob 1 showing auto beat strength: green at 1%
@@ -4684,14 +4690,15 @@ namespace chompi
         bool play_held_ = false;
         uint32_t play_press_time_ = 0;
         bool loop_held_ = false;
-        int layer_key_ = -1; // a layer key pressed under yellow (its release is swallowed)
+        int layer_key_ = -1; // a layer key pressed under blue (its release is swallowed)
         int layer_key_idx_ = 0;
         uint32_t layer_key_time_ = 0;
         bool layer_key_long_ = false;
         int sel_layer_ = -1; // controls-35: the layer knob 6 sets (long press)
         static constexpr uint32_t kLayerPickMs = 600;
-        uint32_t loop_press_time_ = 0;
-        // Hold yellow + turn knob 6: the loop volume (controls-32).
+        uint32_t loop_press_time_ = 0; // blue's press (controls-41: the loop's mixer hold)
+        uint32_t yellow_press_time_ = 0;
+        // Hold blue + turn knob 6: the loop volume (controls-32).
         // loop_turned_ is set by the turn; it suppresses yellow's tap /
         // undo / delete-all for that hold (turning = adjusting, not
         // holding), like a knob's `turned` flag suppresses its reset.
@@ -4700,7 +4707,7 @@ namespace chompi
         uint32_t seen_fx_key_ = 0;        // controls-36: knob 4's layer
         uint32_t seen_bake_count_ = 0;
         int peel_acc_ = 0;            // detents toward the next layer step (controls-21)
-        bool loop_peeled_ = false; // hold yellow + turn the big knob: layers
+        bool loop_peeled_ = false; // hold blue + turn the big knob: layers
         // controls-34: yellow taps (two send the loop out, like CHOMPI's).
         int yellow_taps_ = 0;
         uint32_t last_yellow_tap_ = 0;
