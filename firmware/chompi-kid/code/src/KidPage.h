@@ -22,7 +22,6 @@
  *                              along the keys to CHOMPI); a loop key goes
  *                              back in the looper
  *        tap a dark key     -> empty CHOMPI (one sound: the theremin)
- *        tap the orange key -> undo the last clear or overwrite
  *        tap a green key    -> its loop goes back in the looper (the
  *                              blink runs to yellow)
  *      Two taps = send out: CHOMPI blinks (blue a sound, white empty).
@@ -443,15 +442,9 @@ namespace chompi
                         if(pick_mode_ == PickMode::BRING)
                         {
                             // controls-41: one CHOMPI tap, then the key
-                            // says what. A dark orange key undoes at once;
-                            // a lit one on a quick tap (KeyTap), so a 2 s
-                            // hold can still write over it.
-                            if(!engine_->SlotHasRecording(slot)
-                               && (slot == TakeUndoKey() || UndoTapAllowed(slot)))
-                            {
-                                KeyTap(slot, (int)buttonID);
-                                return true;
-                            }
+                            // says what. A lit key brings on a quick tap
+                            // (KeyTap), so a 2 s hold can still write over
+                            // it.
                             if(engine_->SlotHasRecording(slot))
                             {
                                 // A lit key: let go quickly and its sound
@@ -1916,19 +1909,6 @@ namespace chompi
                 else
                     PickLoop(); // yellow lit: the knobs edit it
             }
-            // ---- an undo landed: the knobs follow the sound back ----
-            if(engine_->UndoCount() != seen_undo_count_)
-            {
-                seen_undo_count_ = engine_->UndoCount();
-                const int sel = engine_->GetSelectedSlot();
-                if((!engine_->TempWaiting() || engine_->GetTempOrigin() == sel)
-                   && engine_->SlotHasRecording(sel))
-                {
-                    ApplySoundSettings(engine_->GetSlotSettings(sel));
-                    ResetCommonPageState();
-                }
-            }
-
         }
 
         // ---- clean state for a new recording (Steve Dec 3) ----
@@ -2009,41 +1989,6 @@ namespace chompi
         {
             if(slot < 0 || slot >= 25)
                 return;
-            // controls-40: a take thrown off CHOMPI comes back from the
-            // orange dark key; a loop a bring threw out, from the orange
-            // loop key that brought the new one.
-            if(slot == TakeUndoKey())
-            {
-                if(engine_->TakeUndo())
-                {
-                    FocusSample();
-                    StartTravel(key, true, kUndoR, kUndoG, kUndoB);
-                }
-                return;
-            }
-            if(slot == LoopUndoKey())
-            {
-                if(engine_->LoopUndo())
-                {
-                    reopen_key_ = key;
-                    reopen_blink_start_ = now_ + TravelMs(key) + kTravelArriveMs;
-                    reopen_blink_until_ = reopen_blink_start_ + kReopenBlinkMinMs;
-                    StartTravel(key, true, kUndoR, kUndoG, kUndoB, true);
-                }
-                return;
-            }
-            // Undo (controls-22): CHOMPI, then a tap on the key the backup
-            // came from (it glows orange) swaps the sound back.
-            if(UndoTapAllowed(slot))
-            {
-                engine_->RequestUndo(slot);
-                loop_picked_ = false;
-                store_blink_key_ = key;
-                store_blink_start_ = now_;
-                store_blink_until_ = now_ + kKeepBlinkMinMs;
-                store_solid_until_ = 0;
-                return;
-            }
             // controls-24, CHOMPI is the workbench (Dec 5, Steve: "yeah
             // let's try this"): CHOMPI, then a tap on a key puts that key's
             // sound on CHOMPI, and the knobs edit only what's on CHOMPI.
@@ -2324,25 +2269,14 @@ namespace chompi
             return !engine_->SlotHasRecording(engine_->GetSelectedSlot());
         }
 
-        // Per-key: the pad a waiting take plays on (controls-28). The
-        // leftmost empty pad, but not the pad an undo would bring a sound
-        // back to while another is free.
+        // Per-key: the pad a waiting take plays on (controls-28): the
+        // leftmost empty pad.
         int PreviewPad() const
         {
-            const int u = engine_->GetUndoSlot();
-            int spare = -1;
             for(int s = 0; s < 25; s++)
-            {
-                if(slot_swid_[s] == 0 || engine_->SlotHasRecording(s))
-                    continue;
-                if(s == u)
-                {
-                    spare = s;
-                    continue;
-                }
-                return s;
-            }
-            return spare;
+                if(slot_swid_[s] != 0 && !engine_->SlotHasRecording(s))
+                    return s;
+            return -1;
         }
         // A fresh take waiting on CHOMPI, not yet kept on a key
         // (controls-32: CHOMPI blinks blue while it is).
@@ -2362,9 +2296,9 @@ namespace chompi
                 return 0.f;
             return (float)(d - kBringTapMs) / (float)(kClearHoldMs - kBringTapMs);
         }
-        // controls-41: two CHOMPI taps empty it. A take not kept goes to
-        // the undo backup (the orange key); with one sound across the
-        // keys, they play the theremin again.
+        // controls-41: two CHOMPI taps empty it. A take not kept is gone
+        // (no undo); with one sound across the keys, they
+        // play the theremin again.
         void ClearChompi()
         {
             if(engine_->IsRecording())
@@ -2448,47 +2382,9 @@ namespace chompi
                     n++;
             return n;
         }
-        // controls-40: where a take thrown off CHOMPI comes back: the
-        // leftmost dark key (not the pad a waiting take plays on), or -1.
-        int TakeUndoKey() const
-        {
-            if(!engine_->HasTakeUndo()) return -1;
-            const int skip = (engine_->GetPerKeyMode() && engine_->TempWaiting()) ? PreviewPad() : -1;
-            for(int s = 0; s < 25; s++)
-                if(slot_swid_[s] != 0 && !engine_->SlotHasRecording(s) && s != skip)
-                    return s;
-            return -1;
-        }
-        // The loop key whose bring threw out a loop (backed up), while the
-        // looper still has that key's loop as kept, or -1.
-        int LoopUndoKey() const
-        {
-            const int k = engine_->GetLoopUndoKey();
-            return (k >= 0 && engine_->GetLoopPad() == k && !engine_->LoopChanged()
-                    && !engine_->IsLoopReopening()) ? k : -1;
-        }
         bool LastDarkKey(int slot) const
         {
             return !engine_->SlotHasRecording(slot) && DarkKeyCount() <= 1;
-        }
-        // A tap after CHOMPI undoes on the backup's key when it's dark (a
-        // clear), or when it holds the active sound (an overwrite: a tap
-        // there would otherwise only pick what's already picked).
-        bool UndoTapAllowed(int slot) const
-        {
-            if(slot < 0 || slot != engine_->GetUndoSlot())
-                return false;
-            if(!engine_->SlotHasRecording(slot))
-                return !LastDarkKey(slot); // controls-25: the spare key stays dark
-            // controls-26: a kept loop is never the picked sound (CHOMPI, then
-            // its key, reopens it), so its undo goes by the orange glow alone.
-            if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
-                return true;
-            // controls-24: a copy of the key on CHOMPI doesn't hide its undo
-            // (the copy follows the undo).
-            return engine_->GetSelectedSlot() == slot
-                && (!engine_->TempWaiting() || engine_->GetTempOrigin() == slot)
-                && !loop_picked_ && (!engine_->GetPerKeyMode() || engine_->HasPick());
         }
 
         void ApplySoundSettings(const KidSoundSettings& st)
@@ -3771,19 +3667,6 @@ namespace chompi
                     DrawTakePad(SendBlinkOn() ? 1.f : 0.f);
                 else
                     DrawTakePad(UnsavedBreath());
-                // Undo (controls-22): the key a tap would bring a sound
-                // back to glows orange, breathing once a second. One tap
-                // only: undo brings a sound back.
-                int u = engine_->GetUndoSlot();
-                if(!UndoTapAllowed(u)) u = TakeUndoKey();   // controls-40
-                if(u < 0) u = LoopUndoKey();
-                if(!sending && u >= 0 && slot_swid_[u] != 0)
-                {
-                    const uint32_t ph = now_ % 1000;
-                    const float tri = ph < 500 ? ph / 500.f : (1000 - ph) / 500.f;
-                    const float ulv = kUndoGlowMin + (1.f - kUndoGlowMin) * tri;
-                    SetSmtLedFloat(led_map[slot_swid_[u]], kUndoR * ulv, kUndoG * ulv, kUndoB * ulv);
-                }
             }
             // Pressed keys: blue while armed, white otherwise.
             // Per-key: a pad without a sound never lights, even pressed
@@ -4451,7 +4334,6 @@ namespace chompi
         static const uint32_t kSelectWindowMs = 3000; // CHOMPI tap -> key window (Steve Dec 5: 3 s, was 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
         static constexpr float kTapeHeadMinSec = 1.f; // tape head only on sounds longer than this
-        static constexpr float kUndoR = 1.f, kUndoG = .3f, kUndoB = 0.f; // undo key: orange
         static const uint32_t kKnobResetMs = 3000;    // hold a knob 3 s -> reset it (controls-39, Steve: "ok resets are 3s"; was 2 s)
         static const uint32_t kShortTakeMs = 400; // a CHOMPI press this long that caught a loud sound is a take (controls-40)
         static const uint32_t kKnobPressLeadMs = 300; // press-and-turn: the press must come this long before the first click (controls-40)
@@ -4466,7 +4348,6 @@ namespace chompi
         // Keys
         static constexpr float kKeyDim = .3f;        // a key with a sound at rest: dim blue (sound) or dim green (loop) (controls-35)
         static constexpr float kSaveGlow = .12f;     // a dark key a sound could go to, after one CHOMPI tap with a sound on it (controls-41)
-        static constexpr float kUndoGlowMin = .25f;  // the orange undo key's breath, at its dimmest (it rises to full)
         static constexpr float kTravelTail = .3f;    // the key just behind the travelling blink
         static constexpr float kPourStart = .15f;    // a key a sound is pouring into, at the start of the pour (fills to full)
         static constexpr float kPressR = .3f, kPressG = .5f, kPressB = 1.f; // a key held down while the keys are picking (light blue)
@@ -4702,7 +4583,6 @@ namespace chompi
         int refuse_key_ = -1;          // the spare dark key, flashing red
         uint32_t refuse_until_ = 0;
         bool loop_swallow_ = false;    // yellow pressed while sending: nothing
-        uint32_t seen_undo_count_ = 0; // engine undos the knobs have followed
         uint32_t store_blink_until_ = 0;
         uint32_t store_blink_start_ = 0; // blink phase starts on (blue)
         uint32_t store_solid_until_ = 0; // solid blue after the write
@@ -4720,9 +4600,9 @@ namespace chompi
         uint32_t loop_press_time_ = 0; // blue's press (controls-41: the loop's mixer hold)
         uint32_t yellow_press_time_ = 0;
         // Hold blue + turn knob 6: the loop volume (controls-32).
-        // loop_turned_ is set by the turn; it suppresses yellow's tap /
-        // undo / delete-all for that hold (turning = adjusting, not
-        // holding), like a knob's `turned` flag suppresses its reset.
+        // loop_turned_ is set by the turn; it suppresses blue's tap for
+        // that hold (turning = adjusting, not holding), like a knob's
+        // `turned` flag suppresses its reset.
         bool loop_turned_ = false;
         bool fx_loop_was_picked_ = false; // controls-32: the bake on unpick
         uint32_t seen_fx_key_ = 0;        // controls-36: knob 4's layer

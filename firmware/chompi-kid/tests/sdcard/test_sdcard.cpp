@@ -12,7 +12,7 @@ extern int g_stack_xfers, g_unaligned_xfers, g_writes;
 static const size_t BS = 24;
 static daisysp::Reverb rev;
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2), undo(kKidSlotFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0;
 static KidEngine* eng=nullptr;
@@ -35,7 +35,7 @@ static void Boot(){
   f_mount(nullptr, "", 0); Mount(); // power cycle: FatFS state is gone too
   delete eng; eng=new KidEngine();
   std::fill(slots.begin(),slots.end(),0); std::fill(tmp.begin(),tmp.end(),0);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data(),undo.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data());
   eng->BeginSlotLoad();
   for(int i=0;i<2000 && eng->IsLoadingSlots();i++){ MainLoopPass(); Run(1); }
   for(int i=0;i<20;i++){ MainLoopPass(); Run(4); }

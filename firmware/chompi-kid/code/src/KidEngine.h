@@ -172,7 +172,7 @@ static constexpr size_t kKidWaveSlices    = 15; // timing-display slices (white 
 // writes the CHOMPI's whole output to the card, up to 3 minutes. Both
 // pass through a 4 s ring in SDRAM, so a slow card write never stops
 // the audio. They land on CHOMPI and play streamed from the card; RAM
-// keeps the first 7 s as a preview (pitch, auto-trim, a tap's undo).
+// keeps the first 7 s as a preview (pitch, auto-trim).
 static constexpr size_t kKidLongTakeFrames = 48000 * 60;
 static constexpr size_t kKidSongFrames     = 48000 * 180;
 static constexpr size_t kKidLongRingFrames = 48000 * 4;
@@ -510,8 +510,7 @@ public:
               int16_t* temp_mem,
               int16_t* loop_mem, // kKidLoopLevels * kKidLoopFrames * 2 int16
               int16_t* stream_mem, // kKidMaxStreams * 2 * kKidStreamChunkFrames * 2
-              int16_t* preroll_mem = nullptr, // kKidSlotFrames * 2 int16
-              int16_t* undo_mem = nullptr) // kKidSlotFrames * 2 int16
+              int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
     {
         sr_ = samplerate;
         SetSynthWobble(synth_wobble_);
@@ -521,9 +520,6 @@ public:
         temp_.Init(temp_mem, kKidSlotFrames);
         if(preroll_mem != nullptr)
             preroll_.Init(preroll_mem, kKidSlotFrames);
-        if(undo_mem != nullptr)
-            undo_.Init(undo_mem, kKidSlotFrames);
-        undo_slot_ = -1;
         lvl_pool_ = loop_mem;
         for(int i = 0; i < kKidLoopLevels; i++)
             lvl_mem_[i] = &loop_mem[(size_t)i * kKidLoopFrames * 2];
@@ -851,8 +847,6 @@ public:
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
         ClampTrimPair(&start, &end);
-        if(start != slot_meta_[slot].start_trim || end != slot_meta_[slot].end_trim)
-            NoteSlotEdit(slot);
         slot_meta_[slot].start_trim = start;
         slot_meta_[slot].end_trim = end;
         ApplyTrimToVoices(false, slot);
@@ -908,7 +902,6 @@ public:
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
         v = daisysp::fclamp(v, 0.f, 3.f);
-        if(v != slot_meta_[slot].volume) NoteSlotEdit(slot);
         slot_meta_[slot].volume = v;
     }
     inline float GetSlotVol(int slot) const
@@ -951,14 +944,12 @@ public:
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
         sec = daisysp::fclamp(sec, 0.f, kKidAttackMaxSec);
-        if(sec != slot_meta_[slot].attack) NoteSlotEdit(slot);
         slot_meta_[slot].attack = sec;
     }
     inline void SetSlotDecay(int slot, float sec)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
         sec = daisysp::fclamp(sec, kKidDecayMinSec, kKidDecayMaxSec);
-        if(sec != slot_meta_[slot].decay) NoteSlotEdit(slot);
         slot_meta_[slot].decay = sec;
     }
     inline float GetTempAttack() const { return temp_meta_.attack; }
@@ -1310,101 +1301,7 @@ public:
     inline void SetSlotSettings(int slot, const KidSoundSettings& st)
     {
         if(slot >= 0 && slot < (int)kKidNumSlots && SlotHasRecording(slot))
-        {
-            if(st.speed_knob != slot_meta_[slot].settings.speed_knob)
-                NoteSlotEdit(slot);
             slot_meta_[slot].settings = st;
-        }
-    }
-
-    // ---- take undo (controls-40, Dec 7, study, Steve: "All of them") ----
-    // A take on CHOMPI that isn't on a key yet is never just thrown away:
-    // a new take (hold, short press, hands-free), a bring from a key,
-    // emptying CHOMPI with a dark key, or the song landing first moves it
-    // to the undo backup (one level, shared with the keys' undo). CHOMPI,
-    // then the orange key, brings it back (and puts what's on CHOMPI in
-    // the backup, so a second tap takes the undo back).
-    inline bool TakeUnkept() const
-    {
-        return temp_waiting_ && temp_origin_ < 0 && !temp_.Empty();
-    }
-    // May run in the ISR (a hands-free take starting): no card work here.
-    // The buffers trade places (no copy); a long take's file is renamed by
-    // the main loop (PollTakeBackup).
-    __attribute__((noinline)) void BackupTake()
-    {
-        if(!TakeUnkept() || undo_.mem == nullptr || store_active_ || take_rename_pending_)
-            return;
-        // (kid_tk.wav: checked by hand, no strcmp in the ISR)
-        const bool lng = TempLong() && temp_file_[4] == 't' && temp_file_[5] == 'k';
-        const size_t a = temp_.Length();
-        temp_.Clear(); // its notes stop reading it
-        undo_.Clear();
-        std::swap(temp_.mem, undo_.mem);
-        undo_.length_frames = a;
-        undo_meta_ = temp_meta_;
-        undo_vol_set_ = temp_vol_set_;
-        undo_long_peak_ = temp_long_peak_;
-        undo_take_long_ = lng;
-        take_rename_pending_ = lng;
-        undo_take_ = true;
-        undo_slot_ = -1;
-        undo_edit_ = false;
-        edit_arm_slot_ = -1;
-        undo_file_ = false; // an older key backup's files are stale now
-        undo_lay_ = false;
-        undo_loop_key_ = -1;
-        temp_long_ = false;
-        temp_waiting_ = false;
-    }
-    // Main loop: a long take's file follows it into the backup.
-    void PollTakeBackup()
-    {
-        if(!take_rename_pending_) return;
-        CloseSlotStreams(kKidTempTag);
-        f_unlink(kUndoFile);
-        undo_take_long_ = f_rename(kLtWav, kUndoFile) == FR_OK;
-        take_rename_pending_ = false;
-    }
-    inline bool HasTakeUndo() const { return undo_take_ && !take_rename_pending_; }
-    // CHOMPI, then the orange key: the take comes back to CHOMPI. Main loop.
-    KID_SMALL bool TakeUndo()
-    {
-        if(!HasTakeUndo() || recording_ || prerolling_ || lt_mode_ != 0 || store_active_
-           || bake_kind_ == BakeKind::TEMP)
-            return false;
-        StopAllVoices();
-        CloseSlotStreams(kKidTempTag);
-        const bool back = TakeUnkept();
-        const bool cur_long = back && TempLong() && strcmp(temp_file_, kLtWav) == 0;
-        if(undo_take_long_ || cur_long)
-        {
-            f_unlink(kUndoSwap);
-            const bool had = cur_long && f_rename(kLtWav, kUndoSwap) == FR_OK;
-            f_unlink(kLtWav);
-            if(undo_take_long_) f_rename(kUndoFile, kLtWav);
-            if(had) f_rename(kUndoSwap, kUndoFile);
-        }
-        const size_t a = back ? temp_.Length() : 0, b = undo_.Length();
-        temp_.Clear();
-        undo_.Clear();
-        std::swap(temp_.mem, undo_.mem);
-        std::swap(temp_meta_, undo_meta_);
-        std::swap(temp_vol_set_, undo_vol_set_);
-        std::swap(temp_long_peak_, undo_long_peak_);
-        undo_.length_frames = a;
-        temp_long_ = undo_take_long_;
-        temp_long_gen_ = temp_.gen;
-        if(temp_long_) strcpy(temp_file_, kLtWav);
-        undo_take_long_ = cur_long;
-        undo_take_ = back;
-        temp_origin_ = -1;
-        auto_trim_pending_ = false;
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        temp_.length_frames = b;
-        temp_waiting_ = b > 0;
-        undo_count_++;
-        return true;
     }
 
     // Tap, then hold CHOMPI 2 s: throw the waiting sound away. Its notes
@@ -1412,7 +1309,6 @@ public:
     void DiscardTemp()
     {
         if(!temp_waiting_ || bake_kind_ == BakeKind::TEMP) return;
-        BackupTake(); // controls-40
         temp_waiting_ = false;
         temp_origin_ = -1;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
@@ -1421,7 +1317,6 @@ public:
     void SelectSlot(int slot)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return;
-        BackupTake(); // controls-40
         selected_slot_ = slot;
         picked_ = true;
         temp_waiting_ = false;
@@ -1461,7 +1356,6 @@ public:
     {
         if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty())
             return false;
-        BackupTake(); // controls-40
         StopAllVoices();
         prerolling_ = false;
         temp_waiting_ = false; // no voice reads it while it's copied
@@ -1683,7 +1577,6 @@ public:
     void StartTempRecord(KidRecordSource source)
     {
         if(bake_kind_ == BakeKind::TEMP || lt_mode_ != 0) return; // controls-32: being baked
-        BackupTake(); // controls-40: the take on CHOMPI isn't lost
         // controls-38: a hands-free take may run past 7 s onto the card.
         if(rec_long_ok_ && lt_ring_ != nullptr)
         {
@@ -3707,8 +3600,6 @@ public:
         WriteWavHeader(&lt_file_, lt_out_);
         const bool ok = f_close(&lt_file_) == FR_OK;
         lt_open_ = false;
-        if(lt_mode_ == 2) BackupTake(); // controls-40: the song lands over CHOMPI's take
-        PollTakeBackup(); // (a long take's file is out of the way first)
         CloseSlotStreams(kKidTempTag);
         f_unlink(kLtWav);
         if(!ok || f_rename(kLtTmp, kLtWav) != FR_OK)
@@ -4230,14 +4121,12 @@ public:
     // the picked loop, as heard) on a key, over whatever it had. CLEAR
     // empties a key and leaves any waiting sound waiting. Returns false
     // if there is nothing to do.
-    enum class StoreRequest : uint8_t { KEEP, CLEAR, UNDO };
+    enum class StoreRequest : uint8_t { KEEP, CLEAR };
     KID_SMALL bool BeginStore(int slot, StoreRequest req)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
             return false;
 
-        if(req == StoreRequest::UNDO)
-            return DoUndo(slot);
         store_slot_ = slot;
         if(req == StoreRequest::KEEP)
         {
@@ -4264,11 +4153,10 @@ public:
 
         if(store_kind_ == StoreKind::CLEAR)
         {
-            // Stop any voice on this slot and empty it. Its sound and
-            // file go to the undo backup (controls-22, Steve: undo), so
-            // CHOMPI, then a tap on the key, brings it back.
+            // Stop any voice on this slot and empty it (controls-41: for
+            // good, no undo).
             StopAllVoices();
-            BackupSlot(slot);
+            MoveSlotAside(slot);
             dst.Clear();
             meta = KidSlotMeta();
             // A waiting sound stays waiting, so it can go on this key.
@@ -4282,10 +4170,9 @@ public:
         }
 
         StopAllVoices();
-        // Over a sound: the old one goes to the undo backup first
-        // (controls-22), so an overwrite can be taken back.
+        // Over a sound: its file is moved out of the way first.
         if(SlotHasRecording(slot))
-            BackupSlot(slot);
+            MoveSlotAside(slot);
         if(store_kind_ == StoreKind::TEMP)
         {
             // Mic recording: RAM-loaded. Copy to the slot, inherit the temp's
@@ -4418,196 +4305,37 @@ public:
             store_request_slot_ = slot;
         }
     }
-    // CHOMPI, then a tap on the key with the backup: swap it back.
-    void RequestUndo(int slot)
-    {
-        if(slot >= 0 && slot == undo_slot_)
-        {
-            store_request_kind_ = StoreRequest::UNDO;
-            store_request_slot_ = slot;
-        }
-    }
-    // A store, clear or undo asked for or still writing.
+    // A store or clear asked for or still writing.
     inline bool StoreBusy() const { return store_active_ || store_request_slot_ >= 0; }
 
-    // ---- undo (controls-22, Dec 4, Steve: "1 and undo") ----------------------
-    // One backup: the last sound cleared or written over, with its key.
-    // It lives in RAM (undo_) and on the card as kid_undo.wav (a loop
-    // sound has only the file). CHOMPI, then a tap on that key, swaps the
-    // key's sound and the backup, so a second tap takes the undo back.
-    // A new clear or overwrite replaces the backup. Gone at power off.
-    inline int GetUndoSlot() const { return undo_slot_; }
-    inline uint32_t UndoCount() const { return undo_count_; }
-    // Per-key edit (controls-23, Steve: "chompi tap then hit sample key
-    // loads the sample so you can edit it"): the knobs change the pad as
-    // they turn, no write-back step. The first change after the pick
-    // keeps the pad's settings as they were (trims, pitch, volume,
-    // fades) as the undo backup, so CHOMPI, then a tap on the pad (it
-    // glows orange), takes the edits back. The sound itself is untouched.
-    inline void ArmEditBackup(int slot) { edit_arm_slot_ = slot; }
-    void NoteSlotEdit(int slot)
+    // Before a clear or an overwrite (controls-41, Dec 8, Steve: "drop
+    // undo entirely"): the key's old file is moved aside to kid_old.wav,
+    // replacing the last one there, and its layers file is deleted. The
+    // move keeps a long copy of this key on CHOMPI playing (it follows
+    // the file, so a long copy can go back over its own key); a long copy
+    // still on the older file lets go of CHOMPI. Nothing brings it back.
+    void MoveSlotAside(int slot)
     {
-        if(slot != edit_arm_slot_) return;
-        edit_arm_slot_ = -1;
-        undo_meta_ = slot_meta_[slot];
-        undo_.Clear();
-        undo_file_ = false; // an older backup's file is stale now
-        undo_lay_ = false;
-        undo_take_ = false;
-        take_rename_pending_ = false;
-        undo_loop_key_ = -1;
-        undo_edit_ = true;
-        undo_slot_ = slot;
-    }
-    inline bool UndoIsEdit() const { return undo_slot_ >= 0 && undo_edit_; }
-    void BackupSlot(int slot)
-    {
-        undo_edit_ = false;
-        undo_take_ = false;
-        take_rename_pending_ = false;
-        undo_loop_key_ = -1;
-        edit_arm_slot_ = -1;
         char name[16];
         snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
         CloseSlotStreams(slot);
-        // controls-38: CHOMPI's long sound may be this key's file (a copy
-        // of it) or the old backup: it follows the file, or, with the old
-        // backup about to go, CHOMPI lets go of it.
         if(TempLong())
         {
             CloseSlotStreams(kKidTempTag);
-            if(strcmp(temp_file_, kUndoFile) == 0)
+            if(strcmp(temp_file_, kOldFile) == 0)
             {
                 temp_waiting_ = false;
                 temp_.Clear();
                 temp_origin_ = -1;
             }
             else if(strcmp(temp_file_, name) == 0)
-                strcpy(temp_file_, kUndoFile);
+                strcpy(temp_file_, kOldFile);
         }
-        f_unlink(kUndoFile);
-        undo_file_ = f_rename(name, kUndoFile) == FR_OK;
-        // A kept loop's layers go with it (controls-26).
-        {
-            char lay[16];
-            LayName(lay, slot);
-            f_unlink(kUndoLay);
-            undo_lay_ = f_rename(lay, kUndoLay) == FR_OK;
-        }
-        undo_.Clear();
-        const KidBuffer& src = slots_[slot];
-        if(undo_.mem != nullptr && src.Length() > 0)
-        {
-            std::copy(&src.mem[0], &src.mem[src.Length() * 2], &undo_.mem[0]);
-            undo_.length_frames = src.Length();
-        }
-        undo_meta_ = slot_meta_[slot];
-        // A loop sound has no RAM copy: without its file there's nothing
-        // to bring back. A mic sound comes back from RAM.
-        const bool ok = (undo_meta_.source == KidSlotSource::LOOP || MetaLong(undo_meta_))
-                            ? undo_file_ : undo_.Length() > 0;
-        undo_slot_ = ok ? slot : -1;
-    }
-    bool DoUndo(int slot)
-    {
-        if(slot < 0 || slot != undo_slot_)
-            return false;
-        edit_arm_slot_ = -1;
-        // controls-24: a copy of this key on CHOMPI follows the undo, so
-        // CHOMPI holds the sound now on the key.
-        reload_temp_after_undo_ = temp_waiting_ && temp_origin_ == slot;
-        if(undo_edit_)
-        {
-            // An edit: only the settings swap (a second undo redoes).
-            StopAllVoices();
-            std::swap(slot_meta_[slot], undo_meta_);
-            ApplyTrimToVoices(false, slot);
-            selected_slot_ = slot;
-            picked_ = true;
-            undo_count_++;
-            ReloadTempAfterUndo(slot);
-            save_reason_ = "undo edit";
-            const bool saved = SaveSlotMetaOrRetry();
-            SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
-                           daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
-            return true;
-        }
-        StopAllVoices();
-        CloseSlotStreams(slot);
-        KidBuffer& dst = slots_[slot];
-        const size_t a = dst.Length(), b = undo_.Length();
-        dst.Clear(); // the ISR goes silent on this slot while we swap
-        const size_t n = a > b ? a : b;
-        if(n > 0 && undo_.mem != nullptr)
-            std::swap_ranges(&dst.mem[0], &dst.mem[n * 2], &undo_.mem[0]);
-        undo_.Clear();
-        undo_.length_frames = a;
-        std::swap(slot_meta_[slot], undo_meta_);
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        dst.length_frames = b;
-        // The files swap too.
-        char name[16];
-        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
-        // controls-38: CHOMPI's long sound follows its file.
-        if(TempLong())
-        {
-            CloseSlotStreams(kKidTempTag);
-            if(strcmp(temp_file_, name) == 0)
-                strcpy(temp_file_, kUndoFile);
-            else if(strcmp(temp_file_, kUndoFile) == 0)
-                strcpy(temp_file_, name);
-        }
-        f_unlink(kUndoSwap);
-        const bool had = f_rename(name, kUndoSwap) == FR_OK;
-        if(undo_file_)
-            f_rename(kUndoFile, name);
-        if(had)
-            f_rename(kUndoSwap, kUndoFile);
-        undo_file_ = had;
-        {
-            // A loop's layers swap with it (controls-26).
-            char lay[16];
-            LayName(lay, slot);
-            f_unlink(kUndoLaySwap);
-            const bool had_lay = f_rename(lay, kUndoLaySwap) == FR_OK;
-            if(undo_lay_)
-                f_rename(kUndoLay, lay);
-            if(had_lay)
-                f_rename(kUndoLaySwap, kUndoLay);
-            undo_lay_ = had_lay;
-        }
-        // Nothing was on the key (an undone clear): nothing to swap back.
-        if(undo_meta_.source == KidSlotSource::EMPTY)
-        {
-            undo_slot_ = -1;
-            undo_.Clear();
-            if(undo_file_)
-                f_unlink(kUndoFile);
-            undo_file_ = false;
-            if(undo_lay_)
-                f_unlink(kUndoLay);
-            undo_lay_ = false;
-        }
-        // The sound back on the key is the active one.
-        selected_slot_ = slot;
-        picked_ = true;
-        undo_count_++;
-        ReloadTempAfterUndo(slot);
-        save_reason_ = "undo";
-        const bool saved = SaveSlotMetaOrRetry();
-        SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, slot,
-                       daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
-        return true;
-    }
-    void ReloadTempAfterUndo(int slot)
-    {
-        if(!reload_temp_after_undo_) return;
-        reload_temp_after_undo_ = false;
-        if(!CopySlotToTemp(slot))
-        {
-            temp_waiting_ = false;
-            temp_origin_ = -1;
-        }
+        f_unlink(kOldFile);
+        f_rename(name, kOldFile);
+        // A kept loop's layers belong to the old sound (controls-26).
+        LayName(name, slot);
+        f_unlink(name);
     }
     // A slot's file is about to be renamed: no stream may keep reading it.
     void CloseSlotStreams(int slot)
@@ -4674,7 +4402,6 @@ public:
     {
         PollLoopReopen(); // controls-26: a loop key read back runs here too
         PollLong();       // controls-38: a long take or the song, to the card
-        PollTakeBackup(); // controls-40: a long take thrown off CHOMPI
         if(!store_active_)
             return true;
         if(lay_phase_)
@@ -4950,7 +4677,6 @@ public:
         fx_hold_ = false;
     }
     // controls-26: the levels and header a loop key's layers file gets
-    // (controls-40: also the backup of a loop thrown out by a bring).
     KID_SMALL void FillLayerHeader()
     {
         lay_count_ = lvl_count_;
@@ -4991,18 +4717,6 @@ public:
     // concerned: show it.
     void FinishStore()
     {
-        if(lay_undo_)
-        {
-            // controls-40: the loop's backup is on the card; the bring
-            // that asked for it goes on now (PollLoopReopen).
-            undo_loop_key_ = lay_store_ ? reopen_request_slot_ : -1;
-            if(!lay_store_) QueueLog("loop backup: write failed\r\n");
-            lay_undo_ = false;
-            lay_store_ = false;
-            lay_phase_ = false;
-            store_active_ = false;
-            return;
-        }
         const bool was_loop = store_kind_ == StoreKind::LOOP;
         store_active_ = false;
         store_kind_ = StoreKind::NONE;
@@ -5035,15 +4749,9 @@ public:
     // controls-26: open kid_NN.lyt and write the header. False if the
     // card won't take it (the key still plays the mix; it just reopens
     // as one level).
-    // The layer store's files: the key's, or (controls-40) the backup's.
+    // The layer store's files: the key's.
     void LayStoreNames(char* tmp, char* lay) const
     {
-        if(lay_undo_)
-        {
-            strcpy(tmp, "kid_undo.lyt");
-            strcpy(lay, kUndoLay);
-            return;
-        }
         snprintf(tmp, 16, "kid_%02d.lyt", (int)(uint8_t)(store_slot_ + 1));
         LayName(lay, store_slot_);
     }
@@ -5134,13 +4842,6 @@ public:
            || IsLoopReopening())
             return false;
         beat_orig_ = nullptr; // controls-40: the load may write its buffer
-        reopen_undo_ = false;
-        // controls-40 (Dec 7, study, Steve: "All of them"): a loop that
-        // isn't on a key as it is goes to the undo backup first (its
-        // levels to kid_undo.lay), so CHOMPI, then this key (orange),
-        // brings it back. If the card won't take it, the bring is refused.
-        if(LoopUnkept() && !BeginLoopBackup())
-            return false;
         reopen_request_slot_ = slot;
         reopen_switch_ = false;
         return true;
@@ -5150,45 +4851,7 @@ public:
         return !loop_.Empty() && lvl_count_ > 0 && !IsLoopSilent()
             && (loop_pad_ < 0 || loop_changed_);
     }
-    KID_SMALL bool BeginLoopBackup()
-    {
-        if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
-        undo_slot_ = -1; // the old backup goes
-        undo_take_ = false;
-        take_rename_pending_ = false;
-        undo_edit_ = false;
-        undo_file_ = false;
-        undo_lay_ = false;
-        undo_loop_key_ = -1;
-        FillLayerHeader();
-        lay_undo_ = true;
-        store_kind_ = StoreKind::NONE;
-        store_from_file_ = false;
-        store_t0_ = daisy::System::GetNow();
-        if(!BeginLayerStore())
-        {
-            lay_undo_ = false;
-            return false;
-        }
-        lay_store_ = true;
-        store_active_ = true;
-        return true;
-    }
-    inline int GetLoopUndoKey() const { return undo_loop_key_; }
     inline bool LoopChanged() const { return loop_changed_; }
-    // CHOMPI, then the orange loop key: the loop thrown out comes back
-    // (the loop now in the looper is the key's, as kept: nothing is lost).
-    bool LoopUndo()
-    {
-        if(undo_loop_key_ < 0 || store_active_ || IsLoopReopening() || IsLoadingSlots())
-            return false;
-        reopen_request_slot_ = undo_loop_key_;
-        reopen_undo_ = true;
-        reopen_switch_ = false;
-        undo_loop_key_ = -1;
-        beat_orig_ = nullptr;
-        return true;
-    }
     inline bool ReopenWasPadSwitch() const { return reopen_switch_; }
     // ---- controls-35: per-key, a green pad is the loop that plays ----
     // (Dec 5, Steve: "ok".) A tap on a green pad swaps its loop in at
@@ -5254,7 +4917,7 @@ public:
     void PollLoopReopen()
     {
         PollLoopSwitch();
-        if(reopen_request_slot_ >= 0 && !reopen_active_ && !(store_active_ && lay_undo_))
+        if(reopen_request_slot_ >= 0 && !reopen_active_)
             BeginLoopReopen();
         else if(reopen_active_)
             ReadLoopReopen();
@@ -5276,7 +4939,6 @@ public:
         reopen_flat_ = false;
         char name[16];
         LayName(name, slot);
-        if(reopen_undo_) strcpy(name, kUndoLay); // controls-40: the backup
         if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
         {
             UINT br = 0, br2 = 0;
@@ -5294,7 +4956,7 @@ public:
             else
                 f_close(&reopen_file_);
         }
-        if(!ok && !reopen_undo_)
+        if(!ok)
         {
             // No layers kept (a loop key from before controls-26): the mix
             // comes back as the first loop, one level.
@@ -5413,9 +5075,8 @@ public:
         loop_.mem = lvl_mem_[0];
         loop_.length_frames = h.length_frames;
         lay_mask_ = mask;
-        loop_pad_ = reopen_undo_ ? -1 : reopen_slot_; // controls-35: its key's loop, as kept
-        loop_changed_ = reopen_undo_; // controls-40: the backup is on no key
-        reopen_undo_ = false;
+        loop_pad_ = reopen_slot_; // controls-35: its key's loop, as kept
+        loop_changed_ = false;
         int on = 0;
         for(int i = 0; i < lvl_count_; i++) if(mask & (1u << i)) on++;
         lvl_on_ = on;
@@ -8115,29 +7776,8 @@ private:
     volatile int temp_pad_ = -1;
     bool  temp_waiting_ = false;
     int   temp_origin_ = -1; // key copied onto CHOMPI to edit (controls-24)
-    bool  reload_temp_after_undo_ = false;
-    // Undo backup (controls-22): see BackupSlot.
-    static constexpr const char* kUndoFile = "kid_undo.wav";
-    static constexpr const char* kUndoSwap = "kid_swap.tmp";
-    static constexpr const char* kUndoLay = "kid_undo.lay";
-    static constexpr const char* kUndoLaySwap = "kid_swpl.tmp";
-    KidBuffer undo_;
-    KidSlotMeta undo_meta_;
-    int undo_slot_ = -1;
-    bool undo_edit_ = false;   // the backup is a pad's settings before an edit
-    int edit_arm_slot_ = -1;   // the pad whose next edit makes that backup
-    bool undo_file_ = false;
-    uint32_t undo_count_ = 0;
-    // controls-40: the backup can be a take thrown off CHOMPI (undo_take_),
-    // or a loop thrown out of the looper by a loop key's bring
-    // (undo_loop_key_ = that key; its levels in kid_undo.lay).
-    bool undo_take_ = false;
-    bool undo_take_long_ = false;  // its file is kid_undo.wav
-    bool undo_vol_set_ = false;
-    float undo_long_peak_ = 0.f;
-    bool take_rename_pending_ = false; // kid_tk.wav -> kid_undo.wav (main loop)
-    int undo_loop_key_ = -1;
-    bool lay_undo_ = false;        // the layer store is writing that backup
+    // controls-41: a key's old file, moved aside by a clear or overwrite.
+    static constexpr const char* kOldFile = "kid_old.wav";
 
     // FX slew state (ISR only)
     float fx_cur_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f}; // as played (glides)
@@ -8323,7 +7963,6 @@ private:
     volatile int reopen_request_slot_ = -1;
     bool      reopen_active_ = false;
     int       reopen_slot_ = -1;
-    bool      reopen_undo_ = false; // controls-40: reading the loop backup
     bool      reopen_flat_ = false; // no kid_NN.lay: the mix as one level
     int       reopen_idx_ = 0;
     size_t    reopen_frames_ = 0;
@@ -8332,7 +7971,6 @@ private:
     KidLayerFileHeader reopen_hdr_ __attribute__((aligned(32)));
     alignas(32) FIL reopen_file_;
     KID_FIL_PAD(reopen_file_pad_);
-    bool      undo_lay_ = false; // kid_undo.lay holds the backup's layers
     // controls-38: long takes and the song (see PollLong).
     int16_t*  lt_ring_ = nullptr;     // 4 s stereo ring (SDRAM)
     int16_t*  lt_scratch_ = nullptr;  // file job chunk (SDRAM)

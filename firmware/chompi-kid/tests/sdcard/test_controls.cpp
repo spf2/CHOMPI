@@ -14,7 +14,7 @@ static daisysp::Reverb rev;
 static daisysp::Reverb lrev; // the loop's (controls-37)
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
 static std::vector<InterpolatedDelayLine::AudioSample> ldel(kKidDelayFrames), mdel(kKidDelayFrames);
-static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2), undo(kKidSlotFrames*2);
+static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
 static std::vector<int16_t> lring(kKidLongRingFrames*2), lscratch(4096*2); // controls-38
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0, out_peak=0, line_peak=0, bleed=0; // bleed: speaker into the mic
@@ -90,7 +90,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data(),undo.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->BeginSlotLoad();
   Wait(11000);
@@ -101,7 +101,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data(),undo.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->BeginSlotLoad();
   Wait(11000);
@@ -760,7 +760,6 @@ static void Knobs(){
   int lit_empty = 0;
   for(int sl = 0; sl < 25; sl++){
     if(page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
-    if(sl == page->TakeUndoKey()) continue; // controls-40: the take thrown off CHOMPI, orange
     const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]];
     if(c[0] > 0.f || c[2] > .121f) lit_empty++; // controls-41: a faint blue save glow is allowed
   }
@@ -1298,7 +1297,7 @@ static void BootFace(){
     delete page; delete eng; eng = new KidEngine(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data(),undo.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -1556,76 +1555,49 @@ static void HoldFull(){
   }
 }
 
-// controls-22 (Dec 4, Steve: "1 and undo").
+// controls-22 had undo (Dec 4, Steve: "1 and undo"); controls-41 drops
+// it (Dec 8, Steve: "drop undo entirely"). No key glows orange any more.
 static bool Orange(const float* c){ return c[0] > .2f && c[1] > 0.f && c[1] < c[0]*.5f && c[2] == 0.f; }
 static bool SawOrange(uint16_t key, int ms){
   const float* c = led_smt[KidPage::led_map[key]];
   for(int i=0;i<ms;i++){ Wait(1); if(Orange(c)) return true; }
   return false;
 }
-static void Undo(){
-  printf("--- undo: CHOMPI, then a tap on the key, brings back the last cleared or overwritten sound ---\n");
+static bool AnyOrange(int ms){
+  for(int i=0;i<ms;i++){ Wait(1); for(int s=0;s<25;s++) if(page->slot_swid_[s] && Orange(led_smt[KidPage::led_map[page->slot_swid_[s]]])) return true; }
+  return false;
+}
+static void NoUndo(){
+  printf("--- no undo: a clear or an overwrite is for good, and nothing glows orange ---\n");
   PowerOn(false);
   Record(2000); KeepOn(4); Wait(2500);
   const size_t len4 = eng->slots_[4].Length();
-  const std::vector<int16_t> old4(&eng->slots_[4].mem[0], &eng->slots_[4].mem[len4*2]);
-  Check(eng->GetUndoSlot() < 0, "a keep on a dark key makes no backup");
   ClearWaiting(); Wait(300);
   Send(); Hold(Key(4), 2200); Wait(500);
-  Check(!eng->SlotHasRecording(4) && !FileExists("kid_05.wav") && FileExists("kid_undo.wav"),
-        "a clear moves the sound to the backup (kid_undo.wav)");
-  Check(eng->GetUndoSlot() == 4, "and the backup remembers its key");
+  Check(!eng->SlotHasRecording(4) && !FileExists("kid_05.wav") && !FileExists("kid_undo.wav"),
+        "CHOMPI empty, then hold a lit key 2 s: it's cleared, its file gone");
   Wait(5200);
-  const float* k4 = led_smt[KidPage::led_map[Key(4)]];
-  bool orange_unarmed=false; for(int i=0;i<1000;i++){ Wait(1); if(Orange(k4)) orange_unarmed=true; }
   Tap(CHOMPI);
-  const bool orange = SawOrange(Key(4), 1000);
-  Check(!orange_unarmed && orange, "after a CHOMPI tap (only then) the cleared key glows orange");
+  Check(!AnyOrange(1000), "after a CHOMPI tap no key glows orange");
   Tap(Key(4)); Wait(1500);
-  const bool same = eng->slots_[4].Length() == len4
-    && std::equal(old4.begin(), old4.end(), &eng->slots_[4].mem[0]);
-  Check(eng->SlotHasRecording(4) && same, "a tap on it brings the same sound back");
-  Check(FileExists("kid_05.wav") && !FileExists("kid_undo.wav") && eng->GetUndoSlot() < 0,
-        "its file is back, and nothing is left to undo");
-  Check(eng->GetSelectedSlot() == 4 && !page->SynthPicked(), "and it's the active sound again");
-  { bool k=false; Press(Key(9)); Wait(100); for(auto& v: eng->voices_) if(v.active && v.env_target>0.f && v.slot==4) k=true; Release(Key(9)); Wait(500);
-    Check(k, "the keys play it"); }
-
-  // Overwrite, undo, and undo again (redo).
+  Check(!eng->SlotHasRecording(4) && !eng->TempWaiting(), "a tap on the cleared key brings nothing back");
+  // An overwrite: the old sound is gone; a quick tap just brings the new one.
+  Record(2000); KeepOn(4); Wait(2500);
   Record(1300); KeepOver(4); Wait(2500);
   const size_t newlen = eng->slots_[4].Length();
-  Check(newlen != len4 && eng->GetUndoSlot() == 4, "an overwrite keeps the old sound as the backup");
+  Check(newlen != len4 && eng->GetTempOrigin() == 4, "held 2 s, the new take goes over the key");
   Tap(CHOMPI);
-  Check(SawOrange(Key(4), 1000), "the overwritten key (the active sound) glows orange after a CHOMPI tap");
+  Check(!AnyOrange(1000), "no orange after the overwrite either");
   Tap(Key(4)); Wait(1500);
-  Check(eng->slots_[4].Length() == len4 && eng->GetUndoSlot() == 4, "a tap swaps the old sound back, keeping the new one as the backup");
-  Tap(CHOMPI); Tap(Key(4)); Wait(1500);
-  Check(eng->slots_[4].Length() == newlen, "a second tap takes the undo back");
-  Check(FileExists("kid_05.wav") && FileExists("kid_undo.wav"), "both sounds stay on the card");
-
-  // Another key picked: a tap on the overwritten key picks it first.
-  Record(1300); KeepOn(7); Wait(2500);
-  Tap(CHOMPI);
-  const bool o = SawOrange(Key(4), 1000);
-  Tap(Key(4)); Wait(1500);
-  Check(!o && eng->slots_[4].Length() == newlen && eng->GetSelectedSlot() == 4,
-        "with another sound active, a tap on the overwritten key just picks it (no orange)");
-  Tap(CHOMPI); Tap(Key(4)); Wait(1500);
-  Check(eng->slots_[4].Length() == len4 && eng->GetTempOrigin() == 4 && eng->temp_.Length() == len4,
-        "then a tap undoes, and CHOMPI's copy follows");
-
-  // One backup: a new clear replaces it.
-  ClearWaiting(); Wait(300);
-  Send(); Hold(Key(7), 2200); Wait(500);
-  Check(eng->GetUndoSlot() == 7 && !eng->SlotHasRecording(7), "a new clear replaces the backup");
-  Tap(CHOMPI); Tap(Key(4)); Wait(500);
-  Check(eng->slots_[4].Length() == len4, "the older key can't be undone any more");
-
-  // A tap on the cleared key with a sound waiting still undoes; the
-  // waiting sound keeps waiting.
+  Check(eng->slots_[4].Length() == newlen && eng->GetTempOrigin() == 4 && eng->temp_.Length() == newlen,
+        "a quick tap on it just brings its sound (the old one is gone)");
+  // Two CHOMPI taps throw an unkept take away.
   Record(1300);
-  Tap(CHOMPI); Tap(Key(7)); Wait(1500);
-  Check(eng->SlotHasRecording(7) && eng->TempWaiting(), "undo with a sound waiting: the sound comes back, the new one still waits");
+  Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(550);
+  Check(!eng->TempWaiting(), "two CHOMPI taps empty CHOMPI");
+  Tap(CHOMPI);
+  Check(!AnyOrange(1000), "and nothing glows orange to bring it back");
+  Wait(3000);
 }
 
 static void PerKeyStraight(){
@@ -1644,15 +1616,15 @@ static void PerKeyStraight(){
     Check(!any, "empty pads stay silent"); }
   Record(1300); Wait(2500); KeepOn(1); Wait(2500);
   Check(eng->SlotHasRecording(1), "the next take kept on the next pad");
-  // An undo backup's pad is skipped while another is free.
+  // A cleared pad is the leftmost empty one again (controls-41: no undo).
   ClearWaiting(); Wait(300);
   Send(); Hold(Key(0), 2200); Wait(500);
-  Check(!eng->SlotHasRecording(0) && eng->GetUndoSlot() == 0, "clearing a pad keeps it for undo");
+  Check(!eng->SlotHasRecording(0), "CHOMPI empty, then hold a pad 2 s: it's cleared");
   Record(1300); Wait(2500);
-  Check(page->TakePad() == 2, "a waiting take plays on the next pad, not the cleared one, so undo still works");
-  KeepOn(2); Wait(2500);
-  Tap(CHOMPI); Tap(Key(0)); Wait(1500);
-  Check(eng->SlotHasRecording(0) && eng->GetUndoSlot() < 0, "per-key: CHOMPI, then a tap on the cleared pad, brings it back");
+  Check(page->TakePad() == 0, "a waiting take plays on the leftmost empty pad, the cleared one");
+  KeepOn(0); Wait(2500);
+  Record(1300); Wait(2500); KeepOn(2); Wait(2500);
+  Check(eng->SlotHasRecording(0) && eng->SlotHasRecording(2), "takes kept on pads 1 and 3");
   // A copy of a pad on CHOMPI plays only on that pad.
   Tap(CHOMPI); Tap(Key(1)); Wait(2500);
   Check(eng->GetTempOrigin() == 1 && page->TakePad() < 0 && !eng->SlotHasRecording(3), "a pad's copy on CHOMPI stays put, no preview pad");
@@ -1662,9 +1634,7 @@ static void PerKeyStraight(){
   Check(eng->TempWaiting() && BlueSoon(c), "with every pad full, the take waits (CHOMPI blue)");
   const size_t old5 = eng->slots_[5].Length();
   KeepOver(5); Wait(2500);
-  Check(eng->GetTempOrigin() == 5 && eng->slots_[5].Length() != old5 && eng->GetUndoSlot() == 5, "CHOMPI, then hold a pad 2 s, puts it there, over the old one");
-  Tap(CHOMPI); Tap(Key(5)); Wait(1500);
-  Check(eng->slots_[5].Length() == old5, "and undo brings the old one back");
+  Check(eng->GetTempOrigin() == 5 && eng->slots_[5].Length() != old5, "CHOMPI, then hold a pad 2 s, puts it there, over the old one");
 }
 
 // controls-25 (Dec 5, Steve: "maybe just don't let a save on the last
@@ -1829,23 +1799,20 @@ static void LoopKeys(){
   Check(eng->GetLoopLayersOn() == 3, "a muted layer can be brought back");
   Tap(LOOP); Press(Key(13)); Wait(200); Release(Key(13)); Wait(1200); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 4, "and a new layer goes on top");
-  // Save back over the key (2 s), then undo.
+  // Save back over the key (2 s).
   KeepLoopOver(6); Wait(3000);
-  Check(FileSize("kid_07.lay") == 128 + (FSIZE_t)4 * len * 4 && FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones go to the undo");
-  Tap(CHOMPI); Tap(Key(6)); Wait(1000);
-  Check(FileSize("kid_07.lay") == 128 + (FSIZE_t)3 * len * 4, "CHOMPI, then the orange key, brings the 3-level loop back");
+  Check(FileSize("kid_07.lay") == 128 + (FSIZE_t)4 * len * 4 && !FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones are gone (no undo)");
   // A plain tap on the key plays the mix (it doesn't reopen).
   { const int n = eng->GetLoopLayerCount(); Tap(Key(6)); Wait(300);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == n, "a plain tap on a loop key just plays it"); }
   // A loop key from before controls-26 (no layers file) reopens as one level.
   f_unlink("kid_07.lay");
   const size_t mix = eng->GetSlotMeta(6).file_frames;
-  Tap(CHOMPI); Tap(Key(5)); Wait(100); // pick something else first (the undo glow is on key 7)
-  eng->undo_slot_ = -1;
+  Tap(CHOMPI); Tap(Key(5)); Wait(100); // pick something else first
   Tap(CHOMPI); Tap(Key(6)); Wait(800);
   Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1 && eng->loop_.Length() == mix,
         "an old loop key (no layers file) reopens as its mix, one level");
-  // A sound kept over a loop key takes its layers file with it to the undo.
+  // A sound kept over a loop key deletes its layers file.
   ClearWaiting(); Record(1300); KeepOver(6); Wait(2500);
   Check(eng->GetSlotSource(6) == KidSlotSource::MIC && !FileExists("kid_07.lay"), "a sound kept over a loop key leaves no layers file");
   Check(!FileExists("kid_log.txt"), "no kid_log.txt is written (logging off since the PR 6 merge)");
@@ -2117,13 +2084,13 @@ static void LastSpare(){
   Check(!eng->SlotHasRecording(24) && eng->TempWaiting() && red > 5 && dark > 5, w);
   KeepOver(5); Wait(2500);
   snprintf(w, sizeof w, "%s: a 2 s hold over a lit key still saves", m);
-  Check(eng->GetTempOrigin() == 5 && eng->GetUndoSlot() == 5, w);
+  Check(eng->GetTempOrigin() == 5, w);
   ClearWaiting(); Wait(300);
   snprintf(w, sizeof w, "%s: CHOMPI, then the dark key, empties CHOMPI", m);
   Check(!eng->TempWaiting() && (pk || page->SynthPicked()), w);
-  // Undo of a clear can't fill the last dark key either.
+  // A clear makes a second dark key; the last one still stays dark.
   Send(); Hold(Key(3), 2200); Wait(500);
-  Check(!eng->SlotHasRecording(3) && eng->GetUndoSlot() == 3 && page->DarkKeyCount() == 2, "clearing a key makes a second dark key");
+  Check(!eng->SlotHasRecording(3) && page->DarkKeyCount() == 2, "clearing a key makes a second dark key");
   Record(1300); Wait(2500);
   KeepOn(24); Wait(2500);
   snprintf(w, sizeof w, "%s: a take can go on one of two dark keys", m);
@@ -2131,7 +2098,7 @@ static void LastSpare(){
   if(!eng->SlotHasRecording(3)){
     ClearWaiting(); Wait(300); // the dark key is 3 now: this empties CHOMPI
     Tap(CHOMPI); Tap(Key(3)); Wait(1500);
-    Check(!eng->SlotHasRecording(3) && eng->GetUndoSlot() == 3, "undo of a clear won't fill the last dark key");
+    Check(!eng->SlotHasRecording(3), "CHOMPI empty, a tap on the last dark key leaves it dark");
   }
   }
 }
@@ -2359,8 +2326,8 @@ static void Controls41(){
   Record(1800);
   const size_t lb = eng->temp_.Length();
   Send(); Tap(Key(2)); Wait(500);
-  Check(eng->GetTempOrigin() == 2 && eng->temp_.Length() == la && eng->HasTakeUndo(),
-        "one tap, then a quick tap on the lit key: it comes to CHOMPI; the unkept take goes to the backup");
+  Check(eng->GetTempOrigin() == 2 && eng->temp_.Length() == la,
+        "one tap, then a quick tap on the lit key: it comes to CHOMPI (the unkept take is gone)");
   // The take on CHOMPI breathes at rest; after a tap the dark keys glow
   // faintly and steadily (save here), and CHOMPI blinks.
   { Record(1200); const float* d = led_smt[KidPage::led_map[Key(9)]];
@@ -2394,17 +2361,18 @@ static void Controls41(){
   // A dark key with CHOMPI empty: nothing.
   Send(); Tap(Key(8)); Wait(500);
   Check(!eng->SlotHasRecording(8) && !eng->TempWaiting(), "CHOMPI empty, one tap, then a dark key: nothing");
-  // An overwritten key (orange): a quick tap undoes, a 2 s hold writes over it again.
+  // An overwritten key: a 2 s hold writes over it again; a quick tap
+  // just brings it (controls-41: no undo).
   Record(1500);
   const size_t lc = eng->temp_.Length();
   KeepOver(2); Wait(2500);
-  Check(eng->slots_[2].Length() == lc && eng->GetUndoSlot() == 2, "held 2 s, CHOMPI's take goes over key 2; the old one is the backup");
+  Check(eng->slots_[2].Length() == lc, "held 2 s, CHOMPI's take goes over key 2");
   Record(1100);
   const size_t ld = eng->temp_.Length();
   KeepOver(2); Wait(2500);
-  Check(eng->slots_[2].Length() == ld, "the orange key can still be written over with a 2 s hold");
+  Check(eng->slots_[2].Length() == ld, "it can be written over again with a 2 s hold");
   Send(); Tap(Key(2)); Wait(2500);
-  Check(eng->slots_[2].Length() == lc, "and a quick tap on it undoes");
+  Check(eng->slots_[2].Length() == ld && eng->GetTempOrigin() == 2, "and a quick tap on it just brings it");
   (void)lb;
 }
 
@@ -2428,39 +2396,23 @@ static void Controls40(){
   Check(eng->IsHandsFreeArmed() && eng->preroll_source_ == KidRecordSource::RESAMPLE, "hands-free over a loop still resamples it (no mic)");
   Tap(CHOMPI); Wait(100);
 
-  // Nothing thrown off CHOMPI is lost.
+  // controls-41: no undo. A take thrown off CHOMPI is gone.
   PowerOn(false);
   Record(1300);
   const size_t la = eng->temp_.Length();
-  const std::vector<int16_t> ta(eng->temp_.mem, eng->temp_.mem + la * 2);
   Record(1800);
-  Check(eng->TempWaiting() && eng->temp_.Length() != la && eng->HasTakeUndo(), "a new take: the unkept one goes to the backup");
+  Check(eng->TempWaiting() && eng->temp_.Length() != la, "a new take replaces the unkept one");
   const size_t lb = eng->temp_.Length();
   Tap(CHOMPI);
-  const int uk = page->TakeUndoKey();
-  Check(uk == 0 && SawOrange(Key(uk), 1000), "after a CHOMPI tap the first dark key glows orange");
-  Tap(Key(uk)); Wait(300);
-  Check(eng->TempWaiting() && eng->temp_.Length() == la && SameAs(eng->temp_.mem, ta) && eng->GetTempOrigin() < 0, "a tap on it brings the lost take back");
-  Check(Blue(c) || BlueSoon(c), "on CHOMPI, blue");
-  Tap(CHOMPI); Tap(Key(page->TakeUndoKey())); Wait(300);
-  Check(eng->temp_.Length() == lb, "a second undo puts the newer take back");
-  Tap(CHOMPI); Tap(Key(page->TakeUndoKey())); Wait(300);
-  Check(eng->temp_.Length() == la, "and again the first");
-  // Two CHOMPI taps empty it.
+  Check(!SawOrange(Key(0), 1000), "after a CHOMPI tap the first dark key isn't orange");
+  Tap(Key(0)); Wait(1500);
+  Check(eng->SlotHasRecording(0) && eng->slots_[0].Length() == lb, "a tap on it saves the take there");
   Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(550);
-  Check(!eng->TempWaiting() && eng->HasTakeUndo() && !eng->SlotHasRecording(10), "two CHOMPI taps empty CHOMPI into the backup");
-  Tap(CHOMPI); Tap(Key(page->TakeUndoKey())); Wait(300);
-  Check(eng->TempWaiting() && eng->temp_.Length() == la, "and the take comes back");
-  // A stray CHOMPI tap, then a lit key.
-  KeepOn(3); Wait(2500);
-  Record(1800);
-  Tap(CHOMPI); Tap(Key(3)); Wait(300);
-  Check(eng->GetTempOrigin() == 3 && eng->HasTakeUndo(), "CHOMPI, then a lit key, brings it; the unkept take goes to the backup");
-  Tap(CHOMPI); Tap(Key(page->TakeUndoKey())); Wait(300);
-  Check(eng->temp_.Length() == lb && eng->GetTempOrigin() < 0, "and comes back");
-  // A key's own undo replaces it (one level).
-  Send(); Hold(Key(3), 2200); Wait(800);
-  Check(eng->GetUndoSlot() == 3 && !eng->HasTakeUndo(), "a key overwritten: its backup is the one kept now");
+  Check(!eng->TempWaiting(), "two CHOMPI taps empty CHOMPI");
+  Record(1300);
+  Tap(CHOMPI); Tap(Key(0)); Wait(300);
+  Check(eng->GetTempOrigin() == 0 && eng->temp_.Length() == lb, "CHOMPI, then a lit key, brings it; the unkept take is gone");
+  Wait(3000);
 
   // A short press that caught a loud sound is a take; a quiet one a tap.
   PowerOn(false);
@@ -2518,20 +2470,15 @@ static void Controls40(){
     const bool ok = fo == FR_OK && fr == FR_OK && br == sizeof h;
     Check(ok && h.beat_str == 1, "the strength is kept with the loop (off)"); }
 
-  // A loop key's bring backs up an unkept loop.
+  // A loop key's bring drops an unkept loop (controls-41: no undo).
   Tap(LOOP); Wait(100);
   for(int i = 0; i < 1; i++){ Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300); }
   Check(eng->GetLoopLayerCount() == 2 && eng->LoopChanged(), "a layer on the kept loop: not on its key as it is");
-  const size_t l2 = eng->loop_.Length();
-  const std::vector<int16_t> lay1(eng->GetLoopLevelMem(1), eng->GetLoopLevelMem(1) + l2 * 2);
   Tap(CHOMPI); Tap(Key(5)); Wait(4000);
-  Check(FileExists("kid_undo.lay") && eng->GetLoopUndoKey() == 5 && eng->GetLoopLayerCount() == 1 && eng->GetLoopPad() == 5,
-        "CHOMPI, then its key: the layered loop goes to the backup first, then the key's loop comes back");
+  Check(!FileExists("kid_undo.lay") && eng->GetLoopLayerCount() == 1 && eng->GetLoopPad() == 5 && !eng->LoopChanged(),
+        "CHOMPI, then its key: the key's loop comes back; the unkept layer is gone");
   Tap(CHOMPI);
-  Check(SawOrange(Key(5), 1000), "the loop key glows orange");
-  Tap(Key(5)); Wait(4000);
-  Check(eng->GetLoopLayerCount() == 2 && SameAs(eng->GetLoopLevelMem(1), lay1) && eng->LoopChanged() && eng->GetLoopPad() < 0,
-        "a tap on it brings the layered loop back, still not kept");
+  Check(!SawOrange(Key(5), 1000), "the loop key doesn't glow orange");
 }
 
 static void PerKeyEdit(){
@@ -2552,7 +2499,6 @@ static void PerKeyEdit(){
   const float* c = led_pth[KidPage::kPthChompi];
   snprintf(w, sizeof w, "%s: CHOMPI, then key 1: its sound is on CHOMPI (blue)", m);
   Check(eng->GetTempOrigin() == 0 && Blue(c), w);
-  Check(eng->GetUndoSlot() < 0, "picking alone makes no backup");
   Turn(1, 8); Wait(1500);
   const float t1 = eng->GetTempTrimStart();
   snprintf(w, sizeof w, "%s: knob 2 trims the copy; key 1 keeps its original", m);
@@ -2561,14 +2507,12 @@ static void PerKeyEdit(){
     Check(tmp, "the edit is heard before it's saved"); }
   KeepOver(0); Wait(2500);
   snprintf(w, sizeof w, "%s: CHOMPI, then hold key 1 2 s: saved", m);
-  Check(fabsf(eng->GetSlotTrimStart(0) - t1) < 1e-6f && eng->GetUndoSlot() == 0 && eng->GetTempOrigin() == 0, w);
+  Check(fabsf(eng->GetSlotTrimStart(0) - t1) < 1e-6f && eng->GetTempOrigin() == 0, w);
   Tap(CHOMPI);
-  Check(SawOrange(Key(0), 1200), "after a CHOMPI tap the saved key glows orange");
+  Check(!SawOrange(Key(0), 1200), "after a CHOMPI tap the saved key isn't orange");
   Tap(Key(0)); Wait(1500);
-  snprintf(w, sizeof w, "%s: a tap on it takes the save back, on the key and on CHOMPI", m);
-  Check(fabsf(eng->GetSlotTrimStart(0) - s0) < 1e-6f && eng->GetTempOrigin() == 0 && fabsf(eng->GetTempTrimStart() - s0) < 1e-6f, w);
-  Tap(CHOMPI); Tap(Key(0)); Wait(1500);
-  Check(fabsf(eng->GetSlotTrimStart(0) - t1) < 1e-6f, "a second undo puts the save back");
+  snprintf(w, sizeof w, "%s: a tap on it keeps the save, on the key and on CHOMPI", m);
+  Check(fabsf(eng->GetSlotTrimStart(0) - t1) < 1e-6f && eng->GetTempOrigin() == 0 && fabsf(eng->GetTempTrimStart() - t1) < 1e-6f, w);
   // Unsaved edits go when something else goes on CHOMPI.
   Tap(CHOMPI); Tap(Key(1)); Wait(600);
   Turn(1, 6); Wait(300);
@@ -2820,12 +2764,10 @@ static void LongTake(){
   printf("  baked long key: %.2f s, bakes %u->%u, trim %.3f, fx %d\n", eng->slot_meta_[10].file_frames/48000.f, bc, eng->BakeCount(), eng->slot_meta_[10].start_trim, (int)eng->FxIsOn());
   Check(eng->BakeCount()==bc+1 && eng->SlotLong(10) && eng->slot_meta_[10].start_trim==0.f && !eng->FxIsOn(),
         "kept with an effect, it's baked in as it's written, and the knob goes back to none");
-  // The take overwrites its own key: the backup takes the old file.
+  // The copy overwrites its own key: the old file is moved aside first.
   Tap(CHOMPI); Tap(Key(3)); Wait(300);
   KeepOver(3); Wait(4000);
-  Check(eng->SlotLong(3) && FileExists("kid_04.wav") && eng->GetUndoSlot()==3, "a long copy saved over its own key, with an undo");
-  Tap(CHOMPI); Tap(Key(3)); Wait(1000);
-  Check(eng->SlotLong(3), "undo brings the long key back");
+  Check(eng->SlotLong(3) && FileExists("kid_04.wav") && FileExists("kid_old.wav"), "a long copy saved over its own key");
 }
 static void Song(){
   printf("--- the song: hold yellow 1 s (controls-41; three taps in controls-38) ---\n");
@@ -2891,7 +2833,7 @@ int main(){
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY4")){ Controls40(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY3")){ Knobs(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); Undo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   LongTake();
   Song();
   TrimLights();
@@ -2904,7 +2846,7 @@ int main(){
   SpeedKnobs();
   Autotune();
   Keeping();
-  Undo();
+  NoUndo();
   PerKeyStraight();
   Controls32();
   LoopPads();

@@ -20,7 +20,7 @@ These are Steve's rules for the controls. A new feature should fit them; if it c
 5. **Hold alone is a big, deliberate action; hold plus turn is a shift.** Holding CHOMPI records. Holding a knob resets it. Holding a lit key writes over it. Holding a button while turning a knob changes what the knob does, for that moment only, and the turn cancels the hold's own action.
 6. **The knobs edit what he just made or brought.** Record a sound or bring one to CHOMPI and the knobs are on that sound; make a loop, a layer, or bring a loop back and they're on the loop. No mode, no latch.
 7. **Lit means full.** A key with a sound is lit, an empty key is dark (and silent in per-key mode). Blue means a sound (sample), green means a loop, red means recording.
-8. **Nothing is lost by accident.** A new take waits on CHOMPI until he keeps it. Writing over a lit key takes a 2 s hold he can let go of. The last clear, overwrite or lost take can be undone, and so can a loop dropped by bringing another one back. One key is always left empty.
+8. **What isn't saved shows it; there is no undo.** A new take waits on CHOMPI, breathing, until he keeps it, and an unkept loop breathes on yellow: what isn't saved shows it, rather than an undo after the fact. Writing over a lit key takes a 2 s hold he can let go of. A clear or an overwrite is for good, and so is a take or loop dropped before it was kept. One key is always left empty.
 9. **Help, then let him adjust.** Autotune, auto-trim, auto loop and auto beat make a first try sound right; the knobs can always change what they did, and holding a knob puts the automatic value back.
 
 ---
@@ -62,26 +62,21 @@ CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or n
 - When the take stops: **auto-trim** sets the start and end around the sound (non-destructive; the knobs can open it back up), **pitch detection** (YIN, strict, "no pitch" when unsure) runs, and on the chromatic keys a pitched sound is **autotuned** (section 4). The new take waits on CHOMPI, breathing blue.
 
 ### One tap, then a key
-After one tap the keys with a sound light steady for 3 s (dim blue for a sound, dim green for a loop; the key whose sound is on CHOMPI full blue), and CHOMPI blinks crisp if it holds a sound. No key blinks in those 3 s: in per-key mode the take's pad holds steady at full. The orange undo key still breathes. While CHOMPI holds a sound, the dark keys it could go to glow a faint steady blue (not the last dark key, which must stay empty); the glow ends with the 3 s. A key pressed in those 3 s lights at once: a lit key goes to its own colour at full until 0.5 s, when a hold starts to drain it. Then the key decides:
+After one tap the keys with a sound light steady for 3 s (dim blue for a sound, dim green for a loop; the key whose sound is on CHOMPI full blue), and CHOMPI blinks crisp if it holds a sound. No key blinks in those 3 s: in per-key mode the take's pad holds steady at full. While CHOMPI holds a sound, the dark keys it could go to glow a faint steady blue (not the last dark key, which must stay empty); the glow ends with the 3 s. A key pressed in those 3 s lights at once: a lit key goes to its own colour at full until 0.5 s, when a hold starts to drain it. Then the key decides:
 - **A dark key:** CHOMPI's sound is kept there at once. The blink runs from CHOMPI into the key, which fills with blue over 0.3 s as CHOMPI dims (the pour), then blinks until the card write is done. With CHOMPI empty, nothing happens. **The last dark key** flashes red: one key always stays empty, so 24 of the 25 keys hold sounds.
 - **A lit key, let go within 0.5 s:** its sound (with its trims, pitch, fades, volume and speed) comes to CHOMPI; a blue blink runs from the key along the white keys to CHOMPI. It happens on the release, since a hold means something else. The key keeps its original until something is written over it.
 - **A green (loop) key, let go within 0.5 s:** the loop goes back into the looper (section 6); the blink runs to yellow.
 - **A lit key, held 2 s:** CHOMPI's sound goes over it. From 0.5 s the key's colour drains, then CHOMPI's pours in. Let go after the drain starts and it runs back, twice as fast, with nothing written and nothing brought. With CHOMPI empty, the hold clears the key (it drains over the 1.5 s).
-- **The orange key:** undo (below). A dark one undoes on the press; a lit one on a quick tap, so a 2 s hold can still write over it.
 - **No key** (just the tap): CHOMPI's sound comes back under the knobs if the loop had them.
 - After a keep, the sound stays on CHOMPI as that key's copy, so he can keep tweaking and write it back with a hold.
 - Keeping a sound bakes in CHOMPI's effects (section 7), then every effect goes back to none.
-- Bringing a sound, emptying CHOMPI, a new recording, or a long take or song landing puts a take that wasn't kept into the undo backup (below), so nothing is thrown away. Bringing a loop back puts a loop that isn't on a key as it is into the backup first.
+- Bringing a sound, emptying CHOMPI, a new recording, or a long take or song landing drops a take that wasn't kept, and bringing a loop back drops a loop that isn't on a key as it is. There is no undo (below).
 
 ### Two taps: empty CHOMPI
-Two quick taps (within 0.4 s) close the keys. If no third tap follows within 0.4 s, CHOMPI is emptied: an unkept take goes to the undo backup, and in chromatic mode the keys play the theremin again. A third tap arms hands-free instead, with CHOMPI left as it was.
+Two quick taps (within 0.4 s) close the keys. If no third tap follows within 0.4 s, CHOMPI is emptied: an unkept take is gone, and in chromatic mode the keys play the theremin again. A third tap arms hands-free instead, with CHOMPI left as it was.
 
-### Undo
-One level, shared by everything below; the newest backup replaces the last. After one CHOMPI tap the key that would undo glows orange, breathing; a tap on it swaps, so a second undo takes it back.
-- **A key cleared or written over:** the key's old sound is the backup (`kid_undo.wav`, and in RAM for mic sounds); the orange key is that key. An undo that would fill the last dark key is refused.
-- **A take lost before it was kept** (a new hold, emptying CHOMPI, bringing a key, a long take or song landing): the take is the backup (RAM, or `kid_undo.wav` for a long take); the orange key is the leftmost dark key. The tap puts the take back on CHOMPI, breathing blue, and whatever was on CHOMPI becomes the backup.
-- **A loop dropped by bringing another back** (CHOMPI, then a green key, over a loop that isn't on a key as it is): every level is written to `kid_undo.lay` before the key's loop loads. The orange key is the green key just brought, while its loop is unchanged; the tap brings the dropped loop back, still not kept.
-- Not covered: yellow arming a fresh loop over a stopped loop (keep it on a key first), as controls-30 chose.
+### No undo
+There is no undo (Steve Dec 8: "drop undo entirely"). A clear or an overwrite is for good, and a take or loop dropped before it was kept is gone. No key glows orange. What protects him is seeing what isn't saved (CHOMPI breathing blue, yellow breathing green) and the 2 s hold before a lit key is written over or cleared. Before a clear or an overwrite the key's old file is moved aside to `kid_old.wav` (replacing the last one there), only so a long copy of that key on CHOMPI can keep playing and be written back over it; nothing brings it back.
 
 ---
 
@@ -146,7 +141,7 @@ The looper holds one loop of up to 12 s, as up to 9 levels (the first take plus 
 - **Hold blue (the loop's mixer):** the white keys from the left show the levels (bright green on, dim muted). Tap one to mute or unmute it; hold one 0.6 s to pick it (it brightens, the others step back) for its own volume (knob 6) and effects (knob 4). A new layer drops the muted ones; with 9 full, the two oldest merge as heard. The knobs turned while blue is held set the loop (knob 1 beat, knob 6 volume, big knob fade), as in section 5. Holding yellow does nothing.
 - **Fresh loop:** blue stops the loop (a tape wind-down; blue again winds up). Yellow on a stopped loop waits 0.4 s for a second tap, then arms a fresh loop and the old one is gone (keep it on a key first). Muting every layer also lets yellow start fresh.
 - **Send the loop to a key:** two quick yellow taps; yellow blinks green; a dark key takes it at once, a lit key after a 2 s hold (it drains, then fills green). There is no clear from yellow. The key gets `kid_NN.wav` (the mix as heard, effects rendered) and `kid_NN.lay` (every level, its mutes, volumes, effects, trim, beat, tempo, fade).
-- **Bring a loop back:** CHOMPI, then a green key: the loop playing now is dropped, the levels load back from the card (the key and yellow blink green), and it plays from the top with everything as kept, loop speed 1x. A loop that isn't on a key as it is goes to the undo backup first (section 3).
+- **Bring a loop back:** CHOMPI, then a green key: the loop playing now is dropped, the levels load back from the card (the key and yellow blink green), and it plays from the top with everything as kept, loop speed 1x. A loop that isn't on a key as it is is gone (no undo).
 - **Play / pause:** blue tap, with a tape wind-down and wind-up. It acts on the release, so a hold (the mixer) never stops the loop first: a hold that shows the layers (0.5 s), touches a layer or turns a knob doesn't play or pause.
 - **Record the song:** hold yellow 1 s, like holding CHOMPI to record. From 0.5 s yellow fills in red, and at 1 s the song starts recording everything the CHOMPI plays (the loop, keys, CHOMPI, effects; no mic) to the card, up to 3 minutes. Let go any time: it keeps recording until yellow is tapped again. Let go between 0.5 and 1 s and nothing happens. Yellow goes red and white by turns while it records. A layer recording when the hold fires is ended and kept first. Yellow's taps act on the release, as always, so a layer still starts the moment a tap lets go. When it stops, the song lands on CHOMPI like a take (no pitch, so no autotune) and plays streamed; send it to a key to keep it. While the song records, CHOMPI can't record (it still brings and sends).
 
@@ -171,7 +166,6 @@ Five effects, in this order (a tap steps to the next): **echo** (ping-pong delay
 | Green | A loop: yellow, loop keys, layer keys, the tape head on the loop. |
 | Red | Recording (CHOMPI, yellow), or "no" (the last dark key). Yellow red and white by turns: the song is recording. |
 | White | Empty CHOMPI while a 2 s hold clears a key, a knob filling toward its reset and the reset flash, the waveform. |
-| Orange | The undo key. |
 | Yellow | Trim brackets and knobs 2/3. |
 | Amber | Pitch between notes. |
 
@@ -190,10 +184,9 @@ The firmware writes only its own files, only on deliberate actions:
 |---|---|
 | `kid_NN.wav` (01–25) | A kept sound, or a kept loop's mix. Written as `kid_NN.tmp` and renamed, so a power cut keeps the old one. |
 | `kid_NN.lay` | A kept loop's levels (128-byte header v2, then every level). |
-| `kid_undo.wav`, `kid_undo.lay` | The undo backup (a key's old sound, a lost long take, or a dropped loop's levels). |
+| `kid_old.wav` | A key's old file, moved aside by a clear or an overwrite (the last one only). Not an undo: nothing reads it back, except a long copy of that key still playing on CHOMPI. |
 | `kid_tk.wav` (`kid_tk.tmp` while writing) | CHOMPI's long take or song, not yet kept. Gone at the next boot; keeping renames it to `kid_NN.wav`. |
 | `kid_meta.dat` | Per-key settings: speed, trims, fades, volume, pitch, waveform. |
-| `kid_swap.tmp` | Briefly, during an undo. |
 | `kid_log.txt` | Only in a debug build (`KID_LOG=1`). |
 
 At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s keeps its first 7 s in RAM and streams the rest). No presets, no settings file, no factory samples.
@@ -205,7 +198,7 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 - **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys and long takes stream from the card (12 stream channels, 8192-frame chunks). Long takes and the song pass through a 4 s ring in SDRAM on the way to the card: a card that falls more than 4 s behind ends the take there.
 - **Loop:** 12 s, 9 levels plus a mix buffer.
 - **Voices:** 12.
-- **Code space (controls-41):** SRAM_EXEC 225,812 B of 232 KB (95.0%, about 11.5 KB left). The card, save, load and main-loop code is built for size; the audio path stays at -O3.
+- **Code space (controls-41):** SRAM_EXEC 218,796 B of 232 KB (92.1%, about 18.6 KB left; undo's removal freed about 7 KB). The card, save, load and main-loop code is built for size; the audio path stays at -O3.
 - **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); the oldest layer's effects are lost when two oldest layers merge; warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
 - **Not in the firmware, on purpose:** MIDI, menus, presets, a sequencer, a scale lock, a factory sound kit.
 - **Parked ideas:** live note display while recording.
@@ -230,8 +223,8 @@ Everything below is the record of how the firmware got here, newest first, kept 
 
 - **controls-41** (Steve Dec 7: "oh so we're close to where we started with long press to overwrite. that preserves single key tap on chompi, and frees up double tap to clear buffer and get back to theremin.", then "yes", "Add both" and "Yes, tidy it"; not yet tried on the device; code space 95.1%):
   - **One CHOMPI tap, then the key decides:** a dark key saves; a lit key let go within 0.5 s brings; a lit key held 2 s is written over (cleared with CHOMPI empty), the drain starting at 0.5 s. A bring now happens on the release, not the press.
-  - **Two taps empty CHOMPI** (an unkept take to the undo) once the third tap's 0.4 s window passes; three still arm hands-free, with CHOMPI untouched. Two-taps-to-send is gone; a dark key after one tap no longer empties CHOMPI.
-  - **Undo:** a lit orange key undoes on a quick tap and can still be written over with a hold; a dark orange key undoes on the press.
+  - **Two taps empty CHOMPI** (an unkept take is gone) once the third tap's 0.4 s window passes; three still arm hands-free, with CHOMPI untouched. Two-taps-to-send is gone; a dark key after one tap no longer empties CHOMPI.
+  - **Undo is gone** (Steve Dec 8: "drop undo entirely", after "i don't think this is the right direction. he'll want to restore a sound and overwrite it with junk he never expected to save." about a tap that puts CHOMPI's sound down): no orange key, no restore tap, and no backups. A clear or overwrite moves the key's old file aside to `kid_old.wav` and deletes its layers file; a take or loop dropped before it was kept is gone (controls-40's take and loop backups removed). The per-key edit backup (controls-23), no longer reachable since controls-24, is removed too. The double tap still empties CHOMPI, and the last dark key still stays empty. The 7 s undo buffer in SDRAM is freed.
   - After one tap with a sound on it, CHOMPI blinks crisp (it used to keep breathing until the second tap).
   - **An unsaved loop breathes** (Steve Dec 8: "add it. i feel like this is the right kind of solution, not undo. something that gives immediate awareness vs time travel."): yellow's green breathes slowly (2 s) while the loop isn't kept on a key as it is, the beat pulse on top; kept, it's steady.
   - **Song record on a yellow hold** (Steve Dec 8: "hold yellow for song record sgtm"): holding yellow 1 s records the song (red fills in from 0.5 s); a yellow tap ends it. Three quick yellow taps no longer record it, so the study's problem (the first two taps starting a layer and opening a send on the way) is gone. Yellow taps still act on the release, under 0.5 s, so a layer starts no later than before.
