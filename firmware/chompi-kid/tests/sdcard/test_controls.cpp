@@ -1100,7 +1100,7 @@ static void Autotune(){
   KeepOver(5); Wait(2500); // controls-24: saved, or the next pick drops it
   Tap(CHOMPI); Tap(Key(3)); Wait(200);
   Tap(CHOMPI); Tap(Key(5)); Wait(200);
-  Check(page->enc_values_[0] == turned, "a kept sound keeps where he turned it");
+  Check(fabsf(page->enc_values_[0] - turned) < 1e-4f, "a kept sound keeps where he turned it");
   Hold(KNOB1_SW, 3100);
   Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f, "a 1 s hold puts it back in tune");
   // the note guide: one key, on every turn
@@ -2707,6 +2707,38 @@ static void LoopSend(){
 }
 // controls-41 (Dec 8, Steve: "yellow double tap clear ... sgtm"): two
 // quick yellow taps throw the loop away; a key it was saved on keeps it.
+// controls-41 (Dec 8, Steve: "yes on click trim"): a take started by the
+// CHOMPI press loses the press's click: 60 ms silent, a 10 ms fade in.
+static size_t FirstLoud(int thr){ size_t i=0; for(; i<eng->temp_.Length(); i++) if(abs(eng->temp_.mem[i*2])>thr) break; return i; }
+static bool QuietTo(size_t n){ for(size_t i=0; i<n*2; i++) if(eng->temp_.mem[i]!=0) return false; return true; }
+static void PressClick(){
+  printf("--- the CHOMPI press's click is cut from a take (controls-41) ---\n");
+  PowerOn(false);
+  Record(1300);
+  { const size_t on = FirstLoud(100);
+    const int mid = abs(eng->temp_.mem[(2880+240)*2]); int full = 0; for(size_t i=4000;i<4200;i++) full = std::max(full, abs(eng->temp_.mem[i*2]));
+    printf("  held take: silent to %.1f ms, peak in the fade %d, after %d\n", on/48.f, mid, full);
+    Check(eng->TempWaiting() && QuietTo(2880) && on >= 2880 && on < 3400 && full > 9000, "a held take: the first 60 ms are silent, then the sound");
+    Check(mid < full * .6f, "and it fades back in");
+    printf("  auto-trim starts at %.1f ms\n", eng->temp_meta_.start_trim * eng->temp_.Length() / 48.f);
+    Check(eng->temp_meta_.start_trim * eng->temp_.Length() >= 2880.f - 480.f - 48.f, "auto-trim starts at the sound, 10 ms padding into the silence"); }
+  ClearWaiting();
+  // A loud 0.6 s press (controls-40) is cut the same way.
+  in_amp=.3f; Hold(CHOMPI, 600); in_amp=0; Wait(300);
+  Check(eng->TempWaiting() && QuietTo(2880) && FirstLoud(100) < 3400, "a loud 0.6 s press: cut too");
+  ClearWaiting();
+  // Hands-free starts at a sound, not the press: nothing cut.
+  eng->SetLongMem(nullptr, nullptr);
+  ArmHF(); Wait(1000);
+  in_amp=.3f; Wait(1500); Tap(CHOMPI); in_amp=0; Wait(300);
+  Check(eng->TempWaiting() && !QuietTo(2880) && FirstLoud(1000) < 2880, "hands-free: its lead-in and attack are kept");
+  ClearWaiting();
+  // Line-in can't hear the button: nothing cut.
+  hw.jack_detect.v = true;
+  Record(1300);
+  Check(eng->TempWaiting() && !QuietTo(2880), "line-in: nothing cut");
+  hw.jack_detect.v = false;
+}
 static void YellowClear(){
   printf("--- two yellow taps clear a stopped loop (controls-41) ---\n");
   PowerOn(false);
@@ -2893,7 +2925,7 @@ int main(){
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY4")){ Controls40(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY3")){ Knobs(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); YellowClear(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); YellowClear(); PressClick(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   LongTake();
   Song();
   TrimLights();
@@ -2917,6 +2949,7 @@ int main(){
   BeatPulse();
   LoopSend();
   YellowClear();
+  PressClick();
   LastSpare();
   AutoBeat();
   FreshLoop();

@@ -1545,8 +1545,32 @@ public:
         if(!loud) return false;
         preroll_.length_frames = len;
         StartTempRecord(preroll_source_);
+        CutPressClick();
         StopTempRecord();
         return true;
+    }
+    // controls-41 (Dec 8, Steve: "yes on click trim"): a take that starts
+    // at the CHOMPI press (the pre-roll) opens with the button's own click
+    // in the mic. Its first 60 ms are made silent, then fade back in over
+    // 10 ms, before auto-trim looks at it. Mic only (line-in can't hear
+    // the button); a hands-free take starts at a sound, not the press, so
+    // it never comes here. Main loop: the ISR writes well past these.
+    static constexpr size_t kPressClickFrames = 2880; // 60 ms
+    static constexpr size_t kPressFadeFrames = 480;   // 10 ms
+    KID_SMALL void CutPressClick()
+    {
+        if(record_source_ != KidRecordSource::MIC
+           || temp_.Length() < kPressClickFrames + kPressFadeFrames)
+            return;
+        int16_t* m = temp_.mem;
+        std::fill(m, m + kPressClickFrames * 2, (int16_t)0);
+        for(size_t i = 0; i < kPressFadeFrames; i++)
+        {
+            const float g = (float)(i + 1) / (float)(kPressFadeFrames + 1);
+            int16_t* f = m + (kPressClickFrames + i) * 2;
+            f[0] = (int16_t)(f[0] * g);
+            f[1] = (int16_t)(f[1] * g);
+        }
     }
 
     // Hands-free recording (three CHOMPI taps): armed, it keeps a short
@@ -2104,6 +2128,17 @@ public:
             return;
         float ss = 0.f, se = 1.f;
         const bool has = DetectSound(&temp_, 0, len, &ss, &se);
+        // controls-41: digital silence at the start (the press click's
+        // cut) is never sound, even in a take loud enough to keep it all;
+        // the start goes to 10 ms before the sound, as auto-trim pads.
+        if(has)
+        {
+            size_t z = 0;
+            while(z < len && temp_.mem[z * 2] == 0 && temp_.mem[z * 2 + 1] == 0)
+                z++;
+            if(z > kPressFadeFrames && ss * (float)len < (float)(z - kPressFadeFrames))
+                ss = (float)(z - kPressFadeFrames) / (float)len;
+        }
         temp_meta_.has_sound = has;
         temp_meta_.sound_start = has ? ss : 0.f;
         temp_meta_.sound_end = has ? se : 1.f;

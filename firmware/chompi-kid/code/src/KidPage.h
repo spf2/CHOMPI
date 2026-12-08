@@ -1827,7 +1827,10 @@ namespace chompi
                                                  : KidRecordSource::MIC);
                 }
                 else
+                {
                     engine_->StartTempRecord(PickRecordSource());
+                    engine_->CutPressClick(); // controls-41: the press's own click
+                }
                 chompi_hold_recorded_ = true;
                 select_armed_until_ = 0; // not a tap anymore
                 chompi_taps_ = 0;
