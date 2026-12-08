@@ -2708,35 +2708,47 @@ static void LoopSend(){
 // controls-41 (Dec 8, Steve: "yellow double tap clear ... sgtm"): two
 // quick yellow taps throw the loop away; a key it was saved on keeps it.
 static void YellowClear(){
-  printf("--- two yellow taps clear the loop (controls-41) ---\n");
+  printf("--- two yellow taps clear a stopped loop (controls-41) ---\n");
   PowerOn(false);
   Turn(2, -100);
   const float* y = led_pth[KidPage::kPthLoop];
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Check(eng->IsLoopPlaying() && eng->LoopUnkept(), "a loop, not kept");
+  // Playing: two quick taps start a layer and stop it (Steve: "Clear only when stopped").
+  { const int n = eng->GetLoopLayerCount();
+    Wait(450); Tap(LOOP); Press(Key(9)); Wait(40); Release(Key(9)); Tap(LOOP); Wait(20);
+    Check(!eng->IsLoopEmpty() && eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == n + 1,
+          "playing: two quick taps start a layer and stop it, kept; the loop stays"); }
+  // Stopped: the first tap waits, the second clears.
+  Tap(PLAY); Wait(1500);
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(20);
-  Check(eng->IsLoopEmpty() && eng->GetLoopLayerCount() == 0 && !page->loop_picked_, "two quick taps: the loop is gone, the knobs off it");
+  Check(eng->IsLoopEmpty() && eng->GetLoopLayerCount() == 0 && !page->loop_picked_, "stopped: two quick taps clear it, the knobs off it");
+  Wait(800);
+  Check(eng->IsLoopEmpty() && !eng->IsLoopArmed(), "and no new loop arms");
   { float top = 0.f; for(int i = 0; i < 2500; i++){ Wait(1); top = fmaxf(top, y[0] + y[1] + y[2]); }
     Check(top < .01f, "yellow goes dark"); }
-  // Kept on a key, then cleared: the key keeps it.
+  // Kept on a key, stopped, then cleared: the key keeps it.
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   KeepLoopOn(4); Wait(3000);
   Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "kept on a key");
+  Tap(PLAY); Wait(1500);
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(20);
   Check(eng->IsLoopEmpty() && eng->GetSlotSource(4) == KidSlotSource::LOOP, "cleared: the key still has it");
-  // Stopped: the first tap waits, the second clears.
+  // Winding down after blue counts as stopped.
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Tap(PLAY); Wait(100); Tap(LOOP); Tap(LOOP); Wait(20);
+  Check(eng->IsLoopEmpty(), "winding down: two taps clear it");
+  // One tap on a stopped loop still starts fresh, after the 0.4 s.
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Tap(PLAY); Wait(1500);
-  Wait(450); Tap(LOOP); Tap(LOOP); Wait(800);
-  Check(eng->IsLoopEmpty() && !eng->IsLoopArmed(), "stopped: two taps clear it, and no new loop arms");
-  // One tap still layers: a layer started and stopped slower than 0.4 s
-  // is a layer, not a clear.
-  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
-  Wait(450); Tap(LOOP); Wait(500); Tap(LOOP); Wait(20);
-  Check(!eng->IsLoopEmpty() && eng->GetLoopState() == KidLoopState::PLAYING, "a tap, then another after 0.5 s: a layer, the loop stays");
+  Wait(450); Tap(LOOP); Wait(20);
+  Check(!eng->IsLoopEmpty() && !eng->IsLoopArmed(), "stopped, one tap: nothing yet");
+  Wait(450);
+  Check(eng->IsLoopArmed(), "0.4 s on: a fresh loop arms");
+  Tap(LOOP); Wait(100);
+  Check(eng->IsLoopEmpty(), "(a tap cancels it)");
   // No loop: CHOMPI, then yellow just arms a loop, as before.
-  Wait(450); Tap(LOOP); Tap(LOOP); Wait(450);
-  Tap(CHOMPI); Tap(LOOP); Wait(20);
+  Wait(450); Tap(CHOMPI); Tap(LOOP); Wait(20);
   Check(eng->IsLoopArmed() && !page->send_loop_ && page->now_ >= page->select_armed_until_, "no loop: CHOMPI, then yellow closes the window and arms a loop");
 }
 static void BeatPulse(){
@@ -2848,8 +2860,8 @@ static void Song(){
   Wait(450); Press(LOOP); Wait(60); Release(LOOP);
   Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "one yellow tap starts a layer on the release, at once");
   Wait(60); Tap(LOOP); Tap(LOOP);
-  Check(!eng->IsSongRecording() && eng->IsLoopArmed(), "three quick yellow taps don't record the song any more (two clear the loop, the third arms a new one)");
-  Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Check(!eng->IsSongRecording() && !eng->IsLoopEmpty(), "three quick yellow taps don't record the song any more (nor clear a playing loop)");
+  Tap(LOOP); Wait(3500);
   // A hold during a layer: the layer ends and is kept, then the song records.
   Wait(450); Press(LOOP); Wait(60); Release(LOOP); Wait(800);
   Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "(a layer recording)");

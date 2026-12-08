@@ -688,7 +688,7 @@ namespace chompi
                     if(now - yellow_press_time_ < kLayerShowMs)
                     {
                         // A tap, on the release as ever: arm / close /
-                        // layer; two quick taps clear the loop. A tap
+                        // layer; two quick taps clear a stopped loop. A tap
                         // while the song records ends it.
                         if(engine_->IsSongRecording())
                             engine_->StopSong();
@@ -1550,21 +1550,18 @@ namespace chompi
 
         // ---- yellow taps (controls-34) ----
         // One tap: arm, close or layer, as before, at once. Two quick taps
-        // (within kDoubleTapMs): clear the loop, like two CHOMPI taps
-        // clear CHOMPI (controls-41, Dec 8). Playing, the
-        // first tap still starts its layer at once and the second drops
-        // it again, so a layer never starts late. Stopped, the first tap
-        // would throw the loop away for a fresh one, so it waits out the
-        // double tap window (a new loop arms first anyway).
+        // on a stopped loop (within kDoubleTapMs): clear it, like two
+        // CHOMPI taps clear CHOMPI (controls-41, Dec 8). Stopped, the
+        // first tap would throw the loop away for a fresh one, so it
+        // waits out the double tap window. Playing, there is no double
+        // tap (Dec 8, Steve: "Clear only when stopped"): two quick taps
+        // start a layer and stop it, kept, and a layer never starts late.
         void LoopTap(uint32_t now)
         {
             if(yellow_taps_ == 1 && now - last_yellow_tap_ <= kDoubleTapMs)
             {
                 yellow_taps_ = 0;
                 yellow_deferred_ = false;
-                if(yellow_layer_started_)
-                    engine_->CancelOverdub();
-                yellow_layer_started_ = false;
                 // controls-41 (Dec 8, Steve: "yellow double tap clear ...
                 // sgtm"): two quick taps throw the loop away, as two CHOMPI
                 // taps empty CHOMPI. A key it was saved on keeps its copy.
@@ -1589,11 +1586,12 @@ namespace chompi
                 return;
             }
             ToggleLoopRecord();
-            if(heard && (ls == KidLoopState::PLAYING || ls == KidLoopState::OVERDUBBING))
+            if(heard && ls == KidLoopState::PLAYING)
             {
-                yellow_taps_ = 1;
+                // The layer's muted ones go 0.4 s on (TickHolds), or at
+                // its stop if that comes first.
                 last_yellow_tap_ = now;
-                yellow_layer_started_ = ls == KidLoopState::PLAYING;
+                yellow_layer_started_ = true;
             }
         }
         // controls-41 (Dec 8): yellow held 1 s records the song,
