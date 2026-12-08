@@ -475,7 +475,7 @@ namespace chompi
                             SendToDarkKey(slot, (int)buttonID);
                             return true;
                         }
-                        // controls-34: after two yellow taps it's the loop
+                        // controls-41: after CHOMPI, then yellow, it's the loop
                         // going out (over a lit key only, never a clear).
                         const bool can_send = SendCan();
                         if(engine_->SlotHasRecording(slot))
@@ -633,7 +633,7 @@ namespace chompi
             {
                 if(pressed)
                 {
-                    // Two yellow taps, then yellow again: the send ends
+                    // CHOMPI, yellow, then yellow again: the send ends
                     // and this press does nothing else.
                     // controls-41 (Dec 8, Steve: "hold yellow for song
                     // record sgtm"): a yellow hold of 1 s records the song,
@@ -647,8 +647,22 @@ namespace chompi
                         loop_swallow_ = true;
                         return true;
                     }
-                    // A CHOMPI window just closes: yellow is the loop's
-                    // own key (controls-34, CHOMPI tap + yellow is gone).
+                    // controls-41 (Dec 8, Steve: "chompi, yellow, key?",
+                    // then "Put it in PR 10"): CHOMPI tapped, then yellow:
+                    // what goes to a key is the loop now, not CHOMPI's
+                    // sound. Yellow blinks green, and the window runs 3 s
+                    // from this tap ("can we scale window?"). The loop
+                    // stays on yellow; a dark key saves it, a lit key held
+                    // 2 s takes it over. This press does nothing else.
+                    if(now < select_armed_until_ && LoopCanGo())
+                    {
+                        OpenLoopSend(now);
+                        loop_swallow_ = true;
+                        yellow_holding_ = false;
+                        return true;
+                    }
+                    // No loop to save: the window just closes and yellow
+                    // is the loop's own key.
                     select_armed_until_ = 0;
                     chompi_taps_ = 0;
                 }
@@ -674,7 +688,7 @@ namespace chompi
                     if(now - yellow_press_time_ < kLayerShowMs)
                     {
                         // A tap, on the release as ever: arm / close /
-                        // layer; two quick taps send the loop out. A tap
+                        // layer; two quick taps clear the loop. A tap
                         // while the song records ends it.
                         if(engine_->IsSongRecording())
                             engine_->StopSong();
@@ -1536,8 +1550,8 @@ namespace chompi
 
         // ---- yellow taps (controls-34) ----
         // One tap: arm, close or layer, as before, at once. Two quick taps
-        // (within kDoubleTapMs): send the loop out to a key, like two
-        // CHOMPI taps send its sound (Steve: "i think so"). Playing, the
+        // (within kDoubleTapMs): clear the loop, like two CHOMPI taps
+        // clear CHOMPI (controls-41, Dec 8). Playing, the
         // first tap still starts its layer at once and the second drops
         // it again, so a layer never starts late. Stopped, the first tap
         // would throw the loop away for a fresh one, so it waits out the
@@ -1547,22 +1561,15 @@ namespace chompi
             if(yellow_taps_ == 1 && now - last_yellow_tap_ <= kDoubleTapMs)
             {
                 yellow_taps_ = 0;
-                if(yellow_deferred_)
-                    yellow_deferred_ = false;
-                else if(yellow_layer_started_)
+                yellow_deferred_ = false;
+                if(yellow_layer_started_)
                     engine_->CancelOverdub();
                 yellow_layer_started_ = false;
-                if(LoopCanGo())
-                {
-                    FocusLoop();
-                    pick_mode_ = PickMode::SEND;
-                    send_loop_ = true;
-                    chompi_taps_ = 0;
-                    select_armed_until_ = now + kSelectWindowMs;
-                    select_shown_at_ = now;
-                    loop_send_t0_ = now;
-                    HideTimingDisplay();
-                }
+                // controls-41 (Dec 8, Steve: "yellow double tap clear ...
+                // sgtm"): two quick taps throw the loop away, as two CHOMPI
+                // taps empty CHOMPI. A key it was saved on keeps its copy.
+                engine_->EraseLoop();
+                FocusSample();
                 return;
             }
             yellow_taps_ = 0;
@@ -1610,6 +1617,24 @@ namespace chompi
         bool LoopCanGo() const
         {
             return engine_->LoopSendable() && !engine_->LoopLocked();
+        }
+        // CHOMPI's window turns to the loop (CHOMPI tap, then yellow). A
+        // layer being recorded ends and is kept first, as a tap would.
+        void OpenLoopSend(uint32_t now)
+        {
+            if(engine_->GetLoopState() == KidLoopState::OVERDUBBING)
+                ToggleLoopRecord();
+            yellow_taps_ = 0;
+            yellow_deferred_ = false;
+            yellow_layer_started_ = false;
+            FocusLoop();
+            pick_mode_ = PickMode::SEND;
+            send_loop_ = true;
+            chompi_taps_ = 0;
+            select_armed_until_ = now + kSelectWindowMs;
+            select_shown_at_ = now;
+            loop_send_t0_ = now;
+            HideTimingDisplay();
         }
 
         void ToggleLoopRecord()
@@ -3999,7 +4024,7 @@ namespace chompi
             }
             else if(sending && send_loop_)
             {
-                // Two yellow taps: yellow blinks green, crisp and quick.
+                // CHOMPI, then yellow: yellow blinks green, crisp and quick.
                 if(SendBlinkOn())
                     SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
             }

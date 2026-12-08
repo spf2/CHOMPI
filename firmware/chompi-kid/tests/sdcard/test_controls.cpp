@@ -73,10 +73,10 @@ static void Send(){ Wait(450); Tap(CHOMPI); } // controls-41: one tap, then a da
 static void ArmHF(){ Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); } // three taps: hands-free (controls-33)
 static void KeepOn(int slot){ Send(); Tap(Key(slot)); Wait(700); } // a dark key takes it at once
 static void KeepOver(int slot){ Send(); Hold(Key(slot), 2200); } // over a lit key: 2 s
-// controls-34: two yellow taps send the loop out (a dark key takes it at
-// once, a lit one after a 2 s hold). The wait first keeps an earlier
-// yellow tap from counting as the first of the two.
-static void SendLoop(){ Wait(450); Tap(LOOP); Tap(LOOP); }
+// controls-41 (Dec 8): CHOMPI, then yellow, sends the loop out (a dark key
+// takes it at once, a lit one after a 2 s hold). The wait first keeps an
+// earlier tap from counting as a double tap.
+static void SendLoop(){ Wait(450); Tap(CHOMPI); Tap(LOOP); }
 static void KeepLoopOn(int slot){ SendLoop(); Tap(Key(slot)); Wait(700); }
 static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
@@ -342,7 +342,7 @@ static void Loops(){
   Turn(1, 10);
   Check(eng->GetLoopTrimStartFrac() > s0, "knob 2 trims the loop");
   KeepLoopOn(6); Wait(3000);
-  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && eng->GetLoopLayerCount() == 1, "two yellow taps, then an empty key, keeps the loop there (no layer left behind)");
+  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && eng->GetLoopLayerCount() == 1, "CHOMPI, yellow, then an empty key, keeps the loop there (no layer left behind)");
   { Press(Key(6)); Wait(300); Release(Key(6)); Wait(300); // stream the loop from its file
     Record(1300); KeepOver(6); Wait(3000);
     int rs=-1; uint32_t ru=0; const auto res = eng->GetStoreResult(&rs, &ru);
@@ -1774,7 +1774,7 @@ static void LoopKeys(){
     Check(eng->GetLoopLayerCount() == n && eng->GetLoopState() == KidLoopState::PLAYING, "yellow does nothing until the layers are on the card"); }
   Release(Key(6)); Wait(3000);
   Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && FileExists("kid_07.wav") && FileExists("kid_07.lay")
-        && !FileExists("kid_07.lyt"), "two yellow taps, then a dark key, keeps the loop with a layers file");
+        && !FileExists("kid_07.lyt"), "CHOMPI, yellow, then a dark key, keeps the loop with a layers file");
   Check(FileSize("kid_07.lay") == 128 + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
   Check(!eng->LoopLocked(), "and the looper is free again");
   // A new loop replaces the old one in the looper.
@@ -2471,7 +2471,7 @@ static void Controls40(){
     Check(ok && h.beat_str == 1, "the strength is kept with the loop (off)"); }
 
   // A loop key's bring drops an unkept loop (controls-41: no undo).
-  Tap(LOOP); Wait(100);
+  Wait(450);
   for(int i = 0; i < 1; i++){ Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300); }
   Check(eng->GetLoopLayerCount() == 2 && eng->LoopChanged(), "a layer on the kept loop: not on its key as it is");
   Tap(CHOMPI); Tap(Key(5)); Wait(4000);
@@ -2625,7 +2625,7 @@ static void Controls32(){
   Check(eng->SlotHasRecording(5) && !eng->SlotHasRecording(0) && page->TakePad() < 0, "kept on another pad: it lands there, the first pad stays empty");
 }
 static void LoopSend(){
-  printf("--- two yellow taps send the loop out; a loop key comes back to yellow (controls-34) ---\n");
+  printf("--- CHOMPI, then yellow, sends the loop out; a loop key comes back to yellow (controls-41) ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
   Record(1300); // a take waits on CHOMPI
@@ -2633,17 +2633,20 @@ static void LoopSend(){
   Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_, "a loop and a take on CHOMPI, the knobs on the loop");
   const float* y = led_pth[KidPage::kPthLoop];
   const float* c = led_pth[KidPage::kPthChompi];
-  // One tap starts a layer at once; a second, quick, drops it and opens the send.
-  Wait(450); Press(LOOP); Wait(60); Release(LOOP); Wait(2);
-  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING, "one yellow tap: the layer starts on the release, no wait for a second tap");
-  Wait(58); Tap(LOOP); Wait(10);
+  // CHOMPI opens the window; yellow 2 s later turns it to the loop and
+  // starts it over: 3 s from the yellow tap.
+  Wait(450); Tap(CHOMPI); Wait(2000);
+  Check(!page->send_loop_ && page->now_ < page->select_armed_until_, "CHOMPI tapped: its window is open, for its take");
+  Press(LOOP); Wait(60); Release(LOOP); Wait(10);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1 && page->send_loop_
-        && page->now_ < page->select_armed_until_, "a second tap: that layer is dropped and the send opens");
+        && page->select_armed_until_ - page->now_ > 2900, "then yellow: the window is the loop's, 3 s from the tap, and no layer starts");
   { bool crisp = true; int flips = 0; bool was = y[1] > .5f; float cb = 0.f, cg = 0.f;
     for(int i = 0; i < 1200; i++){ Wait(1); if(y[1] > .01f && y[1] < .99f) crisp = false; const bool on = y[1] > .5f; if(on != was) flips++; was = on;
       cb = fmaxf(cb, c[2]); cg = fmaxf(cg, c[1]); }
     Check(crisp && flips >= 4, "yellow blinks green, crisp and quick");
     Check(cb > 0.f && cb < .3f && cg < .1f, "CHOMPI stays dim blue (its take isn't the one going)"); }
+  Wait(1200);
+  Check(page->now_ < page->select_armed_until_ && page->send_loop_, "2.5 s after yellow, still open");
   Press(Key(10)); Wait(20);
   Check(y[1] > .9f, "a dark key: the blink leaves yellow");
   Wait(40); Release(Key(10));
@@ -2652,32 +2655,32 @@ static void LoopSend(){
   Wait(1500);
   Check(eng->GetSlotSource(10) == KidSlotSource::LOOP && eng->TempWaiting() && eng->IsLoopPlaying(), "the loop is kept there; the take stays on CHOMPI");
   KeepOn(12); Wait(2500);
-  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "two CHOMPI taps still send CHOMPI's take, not the loop");
+  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "CHOMPI, then a key, still sends CHOMPI's take, not the loop");
   SendLoop(); Hold(Key(12), 1500); Wait(1500);
-  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "two yellow taps, then 1.5 s on a lit key: nothing moves");
+  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "CHOMPI, yellow, then 1.5 s on a lit key: nothing moves");
   KeepLoopOver(12); Wait(3000);
   Check(eng->GetSlotSource(12) == KidSlotSource::LOOP, "a 2 s hold writes the loop over it");
   SendLoop(); Wait(200); Tap(LOOP); Wait(100);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1 && page->now_ >= page->select_armed_until_,
-        "yellow a third time closes the send, no layer");
-  // A muted layer survives two quick taps, and goes once a layer is sure.
+        "yellow again closes the send, no layer");
+  // A muted layer goes out with the loop, and goes once a new layer is sure.
   Wait(450); Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(450);
   ToggleLayers({1});
   Check(eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "a layer, muted");
   SendLoop(); Wait(10);
   Check(eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(0) && page->send_loop_,
-        "two quick yellow taps keep the muted layer");
+        "CHOMPI, yellow: the muted layer stays");
   Wait(3500);
   Tap(LOOP); Wait(100);
   Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopState() == KidLoopState::OVERDUBBING, "one tap: a layer starts over it at once");
   Wait(400);
   Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLayerOn(0) && eng->GetLoopLayerOn(1), "a moment later the muted layer is gone, as before");
   Tap(LOOP); Wait(450);
-  // Stopped: two taps send it; the first doesn't throw the loop away.
+  // Stopped: CHOMPI, yellow sends it.
   Tap(PLAY); Wait(1500);
   SendLoop(); Wait(10);
   Check(eng->IsLoopPaused() && eng->GetLoopLayerCount() == 2 && page->send_loop_ && page->now_ < page->select_armed_until_,
-        "stopped: two yellow taps open the send and keep the loop");
+        "stopped: CHOMPI, yellow opens the send and keeps the loop");
   Tap(Key(16)); Wait(3000);
   Check(eng->GetSlotSource(16) == KidSlotSource::LOOP, "and a dark key takes it");
   // A loop key comes back to yellow.
@@ -2690,6 +2693,51 @@ static void LoopSend(){
     Check(top > .9f && cg < .1f, "the blink travels to yellow, not CHOMPI"); }
   Wait(1500);
   Check(!eng->IsLoopReopening() && page->loop_picked_ && eng->TempWaiting(), "back in the looper with the knobs on it; the take stays on CHOMPI");
+  // Layering when yellow comes after CHOMPI: the layer ends and is kept,
+  // and the window turns to the loop.
+  Wait(450); Tap(LOOP); Wait(600);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING, "a layer recording");
+  const int n = eng->GetLoopLayerCount();
+  Press(Key(9)); Wait(200); Release(Key(9)); Wait(200);
+  Tap(CHOMPI); Tap(LOOP); Wait(10);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == n && page->send_loop_,
+        "CHOMPI, yellow while layering: the layer is kept and the send opens");
+  Wait(3500);
+  Check(page->now_ >= page->select_armed_until_, "untouched, the window closes after 3 s");
+}
+// controls-41 (Dec 8, Steve: "yellow double tap clear ... sgtm"): two
+// quick yellow taps throw the loop away; a key it was saved on keeps it.
+static void YellowClear(){
+  printf("--- two yellow taps clear the loop (controls-41) ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  const float* y = led_pth[KidPage::kPthLoop];
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->LoopUnkept(), "a loop, not kept");
+  Wait(450); Tap(LOOP); Tap(LOOP); Wait(20);
+  Check(eng->IsLoopEmpty() && eng->GetLoopLayerCount() == 0 && !page->loop_picked_, "two quick taps: the loop is gone, the knobs off it");
+  { float top = 0.f; for(int i = 0; i < 2500; i++){ Wait(1); top = fmaxf(top, y[0] + y[1] + y[2]); }
+    Check(top < .01f, "yellow goes dark"); }
+  // Kept on a key, then cleared: the key keeps it.
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  KeepLoopOn(4); Wait(3000);
+  Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "kept on a key");
+  Wait(450); Tap(LOOP); Tap(LOOP); Wait(20);
+  Check(eng->IsLoopEmpty() && eng->GetSlotSource(4) == KidSlotSource::LOOP, "cleared: the key still has it");
+  // Stopped: the first tap waits, the second clears.
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Tap(PLAY); Wait(1500);
+  Wait(450); Tap(LOOP); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopEmpty() && !eng->IsLoopArmed(), "stopped: two taps clear it, and no new loop arms");
+  // One tap still layers: a layer started and stopped slower than 0.4 s
+  // is a layer, not a clear.
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Wait(450); Tap(LOOP); Wait(500); Tap(LOOP); Wait(20);
+  Check(!eng->IsLoopEmpty() && eng->GetLoopState() == KidLoopState::PLAYING, "a tap, then another after 0.5 s: a layer, the loop stays");
+  // No loop: CHOMPI, then yellow just arms a loop, as before.
+  Wait(450); Tap(LOOP); Tap(LOOP); Wait(450);
+  Tap(CHOMPI); Tap(LOOP); Wait(20);
+  Check(eng->IsLoopArmed() && !page->send_loop_ && page->now_ >= page->select_armed_until_, "no loop: CHOMPI, then yellow closes the window and arms a loop");
 }
 static void BeatPulse(){
   printf("--- yellow pulses on each beat of the playing loop (controls-33) ---\n");
@@ -2800,8 +2848,8 @@ static void Song(){
   Wait(450); Press(LOOP); Wait(60); Release(LOOP);
   Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "one yellow tap starts a layer on the release, at once");
   Wait(60); Tap(LOOP); Tap(LOOP);
-  Check(!eng->IsSongRecording(), "three quick yellow taps don't record the song any more");
-  Wait(3500);
+  Check(!eng->IsSongRecording() && eng->IsLoopArmed(), "three quick yellow taps don't record the song any more (two clear the loop, the third arms a new one)");
+  Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   // A hold during a layer: the layer ends and is kept, then the song records.
   Wait(450); Press(LOOP); Wait(60); Release(LOOP); Wait(800);
   Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "(a layer recording)");
@@ -2833,7 +2881,7 @@ int main(){
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY4")){ Controls40(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY3")){ Knobs(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); YellowClear(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   LongTake();
   Song();
   TrimLights();
@@ -2856,6 +2904,7 @@ int main(){
   LayerFx();
   BeatPulse();
   LoopSend();
+  YellowClear();
   LastSpare();
   AutoBeat();
   FreshLoop();

@@ -2406,6 +2406,20 @@ public:
     void StartLoopRecord()
     {
         if(LoopLocked()) return; // controls-26: the loop is going to or from a key
+        ResetLoopForNew();
+        loop_state_ = KidLoopState::ARMED;
+    }
+    // controls-41 (Dec 8, Steve: "yes", to double tap = clear on every
+    // button): two yellow taps throw the loop and its layers away. Its
+    // key, if it has one, keeps its copy.
+    void EraseLoop()
+    {
+        if(LoopLocked()) return;
+        ResetLoopForNew();
+        loop_state_ = KidLoopState::EMPTY;
+    }
+    void ResetLoopForNew()
+    {
         loop_.Clear();
         // (A loop being written to a key is written from the mixdown
         // buffer, never a layer, so a new loop can't overwrite the file.)
@@ -2429,7 +2443,6 @@ public:
         loop_pause_pending_ = false;
         loop_speed_target_ = 1.f;
         loop_speed_eff_ = 1.f;
-        loop_state_ = KidLoopState::ARMED;
     }
     // Stopped, or winding down after a blue tap (controls-30): yellow
     // then starts a fresh loop rather than a layer.
