@@ -3,8 +3,8 @@
 **For:** George, age 4: musically inclined, new to instruments, impatient.
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750, 64 MB SDRAM).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT); this firmware lives in `firmware/chompi-kid`.
-**This document:** how the firmware works today, as of branch `chompi-kid-signals-42` (build tag `controls-42`, Dec 9, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
-**Status:** `main` has PRs 3 to 10 (through controls-41). `chompi-kid-signals-42` adds controls-42: a quick amber double blink when a press does nothing and a slow red blink when something breaks (section 8). Nothing past controls-30 has run on a device yet (no binary has been made from it).
+**This document:** how the firmware works today, as of branch `chompi-kid-octaves-43` (build tag `controls-43`, Dec 9, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
+**Status:** `main` has PRs 3 to 10 (through controls-41). `chompi-kid-signals-42` adds controls-42: a quick amber double blink when a press does nothing and a slow red blink when something breaks (section 8). `chompi-kid-octaves-43`, on top of it, adds controls-43: knob 1's new limits and octave steps (section 5) and the live note while recording (section 3). Nothing past controls-30 has run on a device yet (no binary has been made from it).
 **Goal (Steve):** easy enough to hand to a 4-year-old, while keeping the real functions: recording, editing sounds, and making loops. A Christmas present, with a plan to grow it later into levels he can work through.
 
 ---
@@ -58,6 +58,7 @@ CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or n
 - **Long takes (hands-free only):** a take that ends by 7 s is an ordinary sound in RAM. Past 7 s it carries on seamlessly onto the card, up to 60 s. RAM keeps its first 7 s (for auto-trim, pitch and a quick start); the whole take lands on CHOMPI and plays streamed from the card, on CHOMPI and on any key it's kept on, through power cycles. Keeping it renames its file (nothing copied); a long key brought to CHOMPI and sent elsewhere is copied on the card; with effects on, they're baked in as it's written (the trimmed window plus up to 3 s of tail). Holding CHOMPI still stops at 7 s.
 - **Source is automatic:** line-in if a cable is plugged in, otherwise the mic. Hands-free over a playing loop records the device's own output (resample), with no mic, so the loop never leaks in through the air; that is the way to sample the loop. No setting.
 - **Red follows the level** while recording: a dim glow at about −50 dBFS up to full at −6 dBFS.
+- **The live note (chromatic only, controls-43):** while CHOMPI records, the key for the note he's singing lights red: the key that will play the take at its own speed, so always between F#3 and F#4, around middle C. It follows his pitch (a check every 100 ms) and goes dark after 0.25 s with no clear pitch (noise, a chord, silence). When the take ends and its pitch is read, the key for the note it snapped to flashes blue twice. A take with no pitch gets no flash. Per-key mode shows neither. It uses the same pitch detection as the take (one window at a time) and runs in the main loop, never in the audio.
 - The mic is heard in the headphones only while recording from it, never on the speaker or in a loop. Notes still sounding are cut when a mic take starts so the speaker doesn't leak into it.
 - **Semitone clicks** (controls-41, Steve Dec 8, "Semitone clicks"): on a sound with a pitch, each slow knob 1 click is a half step, the first one to the next note that way, so every click lands on a key and lights green; a fast spin still moves up to two notes a click. A drum or noise (no pitch) keeps quarter semitone steps from its recorded speed. Each click still slides over about 40 ms.
 - **Reverse is a mirror** (controls-41, Steve Dec 8: "how should reverse work with pitch?", then "Put it in PR 10"): backwards at a speed plays the note it plays forwards at that speed, so past a quarter speed either way the same note grid and guide apply (a D♭ reversed at 1x is a D♭); turning toward the middle slows a reversed sound a note a click. Below a quarter speed either way, the growl around the middle, stays off the grid.
@@ -121,7 +122,7 @@ The knobs act on whatever owns them: CHOMPI's sound (CHOMPI lit full blue) or th
 
 | Knob | Turn | Press and turn | Hold 3 s resets |
 |---|---|---|---|
-| 1 (speed) | Pitch: a sound with a pitch moves a half step a click, always onto a note (faster spins up to two notes); a drum or noise a quarter semitone a click; left of centre plays backwards; up to 2x. One key shows the note (green exactly on it, amber between, flashing fast on its key two octaves down when above the keyboard, slow two octaves up when below; per-key mode lights only the picked pad). Tempo while a loop is armed or recording. Rests while the loop has the knobs. | Same as turn. | Back to the autotuned speed (1x with no pitch). |
+| 1 (speed) | Pitch. Chromatic mode, a sound with a pitch: a click moves a whole octave, at most one up or down from the autotuned home, so it can't play backwards. Per-key mode, a sound with a pitch: a half step a click, always onto a note (faster spins up to two notes). A drum or noise: a quarter semitone a click; left of centre plays backwards. Up to 4x for a take in memory, 2x for a sound streamed from the card (a long take or a loop key) and backwards; the keys can add up to 2x more on top. At either end, knob 1's light blinks amber twice and nothing moves. One key shows the note (green exactly on it, amber between, flashing fast on its key two octaves down when above the keyboard, slow two octaves up when below; per-key mode lights only the picked pad). Tempo while a loop is armed or recording. Rests while the loop has the knobs. | Same as turn. | Back to the autotuned speed (1x with no pitch). |
 | 2 (start) | Start of CHOMPI's sound, or of the loop. Theremin: wobble / swell. | Fade in (attack, 0–1 s) of CHOMPI's sound; both rings turn cyan till let go. Nothing on the loop. | Auto-trim's start (the loop: auto loop's start) and fade in 0. |
 | 3 (end) | End, as knob 2. Theremin: ring time. | Fade out (decay, 5 ms–2 s), as knob 2. | Auto-trim's end (the loop: auto loop's end) and fade out 75 ms. |
 | 4 (effects) | Amount of the current effect. A tap steps to the next effect (section 7). | Echo: delay time. Warble: depth. Filter: resonance. | Every effect on what owns the knobs (on the loop: only that layer's). |
@@ -170,16 +171,16 @@ Five effects, in this order (a tap steps to the next): **echo** (ping-pong delay
 
 | Colour | Means |
 |---|---|
-| Blue | A sound (sample): on CHOMPI, on a key, the tape head on a sound. Faint and steady on a dark key after a CHOMPI tap: CHOMPI's sound can go here. |
+| Blue | A sound (sample): on CHOMPI, on a key, the tape head on a sound. Faint and steady on a dark key after a CHOMPI tap: CHOMPI's sound can go here. Two quick flashes on a key as a take ends: the take's note (chromatic). |
 | Green | A loop: yellow, loop keys, layer keys, the tape head on the loop. |
-| Red | Solid: recording (CHOMPI, yellow). Yellow red and white by turns: the song is recording. Blinking slowly for ~2 s: something broke (below). |
+| Red | Solid: recording (CHOMPI, yellow). On a key while CHOMPI records: the note he's singing (chromatic). Yellow red and white by turns: the song is recording. Blinking slowly for ~2 s: something broke (below). |
 | White | Empty CHOMPI while a 2 s hold clears a key, a knob filling toward its reset and the reset flash, the waveform. |
 | Yellow | Trim brackets and knobs 2/3. |
 | Amber | Pitch between notes. A quick double blink on a button: that press did nothing (below). |
 
 - **Movement:** slow breathing = waiting for you (an unkept take on CHOMPI in blue, an unkept loop on yellow in green); crisp quick blink = do something now (CHOMPI while the keys are open after a tap, or a write in progress); keys never blink just because the keys are open; travelling blink = a sound moving; fill / drain = a key taking or losing a sound.
 - **Two failure signals** (controls-42, Steve Dec 8: "is there a visual language for a failed command", "ok blinking amber", "let's using blinking red for longer to indicate some kind of 500-like error that's not the users mistake", then "Yes, new PR"). Solid red still means recording, and only that.
-  - **Amber, a quick double blink on the button he pressed (90 ms on, off, on, off):** nothing happened, and it's about what he did. An empty per-key pad; CHOMPI tapped empty, then a dark key; blue with no loop, or a silent or armed one; a save onto the last dark key; yellow while a loop is saving or loading (blue still stops and starts it then, so it gets no amber); a 10th loop layer (nothing records, and the nine stay as they were).
+  - **Amber, a quick double blink on the button he pressed (90 ms on, off, on, off):** nothing happened, and it's about what he did. An empty per-key pad; CHOMPI tapped empty, then a dark key; blue with no loop, or a silent or armed one; a save onto the last dark key; yellow while a loop is saving or loading (blue still stops and starts it then, so it gets no amber); a 10th loop layer (nothing records, and the nine stay as they were); knob 1 at either end of its range (controls-43).
   - **Red, a slow blink for about 2 s (400 ms on, 200 off):** something broke that isn't his fault. A save to a key that fails (the key blinks; the take stays unsaved on CHOMPI, still breathing blue); a settings save that fails (CHOMPI blinks; the retries go on); a key whose sound won't load or stream (the key blinks); a long take or song the card can't write (CHOMPI, or yellow for a song).
   - **No card, or one that won't read, at power-on:** every key blinks red slowly in place of the smile's mouth, while the eyes still show the battery. Nothing will save until the card is fixed.
   - Unchanged: the battery face, and the white pulse when a knob has nothing to edit. The hands-free armed blink on CHOMPI is red too (250 ms on and off), quicker than the fault blink.
@@ -211,10 +212,9 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 - **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys and long takes stream from the card (12 stream channels, 8192-frame chunks). Long takes and the song pass through a 4 s ring in SDRAM on the way to the card: a card that falls more than 4 s behind ends the take there.
 - **Loop:** 12 s, 9 levels plus a mix buffer.
 - **Voices:** 12.
-- **Code space (controls-42):** SRAM_EXEC 219,740 B of 232 KB (92.5%, about 17.8 KB left; the two signals cost about 670 B). The card, save, load and main-loop code is built for size; the audio path stays at -O3.
+- **Code space (controls-43):** SRAM_EXEC 222,580 B of 232 KB (93.7%, about 15 KB left; the octave steps and the live note cost about 2.8 KB). The live note's ring is 8 KB of DTCM. The card, save, load and main-loop code is built for size; the audio path stays at -O3.
 - **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
 - **Not in the firmware, on purpose:** MIDI, menus, presets, a sequencer, a scale lock, a factory sound kit.
-- **Parked ideas:** live note display while recording.
 
 ---
 
@@ -232,8 +232,14 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-## Change log, controls-42 back to controls-17 (Dec 4–9)
+## Change log, controls-43 back to controls-17 (Dec 4–9)
 
+- **controls-43** (Steve Dec 9: "yes let's make these changes we've concluded on", "new pr", then "oh i think i want live capture to indicate the note captured on the key", "i guess only in chromatic mode", "also flash after take ends", "Add to octave PR"; built on controls-42, not yet tried on the device; code space 93.7%):
+  - **Knob 1's top:** 4x for a take in memory (was 2x), 2x for a sound streamed from the card and backwards. A sound kept at over 2x keeps its speed through a power cycle.
+  - **Amber at knob 1's ends:** a click past either end blinks knob 1's light amber twice. Knob 1 stays red from 2x to 4x.
+  - **Chromatic, pitched: octave steps.** A click moves a whole octave from the autotuned home, at most one each way (it stops early if the next octave would pass the top). Per-key pitched sounds keep half steps; drums and noise keep quarter steps.
+  - **Per-key note guide:** per-key mode has no paged guide (only the picked pad lights), so nothing changed there.
+  - **The live note** (section 3): a red key for the sung note while CHOMPI records, two blue flashes on the take's note when it ends; chromatic only. Each check is one 2048-sample pitch window, about 1.2 million multiply-adds, roughly 5 to 10 ms of the main loop every 100 ms on the device (an estimate; the audio isn't touched).
 - **controls-42** (Steve Dec 8: "i'd like everything that can reasonably have a visual reinforcement to have one", "adding another loop should be a failure instead", "ok blinking amber", "let's using blinking red for longer to indicate some kind of 500-like error that's not the users mistake", "Yes, new PR"; not yet tried on the device; code space 92.5%):
   - **Amber double blink** where a press does nothing (the list in section 8). The last dark key's fast red flash is now amber.
   - **A 10th loop layer records nothing** (amber on yellow). The two oldest no longer merge.

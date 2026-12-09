@@ -179,6 +179,11 @@ static constexpr size_t kKidLongRingFrames = 48000 * 4;
 static constexpr size_t kKidLongPeakFrames = 12000; // 0.25 s per level step
 static constexpr size_t kKidLongPeaks      = kKidSongFrames / kKidLongPeakFrames;
 static constexpr int    kKidTempTag        = -2; // stream tag: CHOMPI's long sound
+// The live note (controls-43): the last two YIN windows of a recording in
+// progress, mono, written in the ISR (the main loop reads the newer one).
+static constexpr size_t kKidLiveRingFrames = 2 * kYinWindow;
+static constexpr size_t kKidLiveHopFrames  = 4800;  // a check every 100 ms
+static constexpr size_t kKidLiveHoldFrames = 12000; // dark after 0.25 s with no clear pitch
 
 // Volume cap (see header comment). Knob 6 maps 0..1 -> gain 0..kKidMasterGainCap.
 static constexpr float kKidMasterGainCap = 0.7f;
@@ -649,6 +654,13 @@ public:
     static constexpr float kSpeedRevEdge = .22f;
     static constexpr float kSpeedHalfEdge = .35f;
     static constexpr float kSpeedMin = .01f;
+    // controls-43 (Steve Dec 9): knob 1 reaches 4x for a take held in
+    // memory, 2x for one played from the card (a long take), which reads
+    // the card faster as it speeds up. Past the knob's old end (1 = 2x)
+    // the same log curve runs on to 1.5 = 4x; the loop's knob stops at 1.
+    static constexpr float kSpeedTopRam = 4.f;
+    static constexpr float kSpeedTopCard = 2.f;
+    static constexpr float kKnobTop = 1.5f;
     // The slow end (0.01x .. 0.5x), t = 0 at the slowest. Logarithmic,
     // so every knob click is the same pitch step (Steve Dec 3: "the knob
     // gets quantized" at very low speeds — the old linear map jumped
@@ -680,7 +692,7 @@ public:
     }
     static float KnobToSpeed(float v, bool* reverse)
     {
-        v = daisysp::fclamp(v, 0.f, 1.f);
+        v = daisysp::fclamp(v, 0.f, kKnobTop);
         if(v < kSpeedRevEdge)
         {
             *reverse = true;
@@ -703,7 +715,7 @@ public:
     static float SpeedToKnob(float ratio)
     {
         if(ratio >= 1.f)
-            return daisysp::fclamp(.5f + log2f(ratio) * .5f, .5f, 1.f);
+            return daisysp::fclamp(.5f + log2f(ratio) * .5f, .5f, kKnobTop);
         if(ratio >= .5f)
             return .5f + log2f(ratio) * (.5f - kSpeedHalfEdge);
         return kSpeedRevEdge + SlowSpeedToT(ratio) * (kSpeedHalfEdge - kSpeedRevEdge);
@@ -734,17 +746,19 @@ public:
     // is a quarter semitone from 0.25x to 2x (BendStep, controls-14),
     // and a whole semitone below 0.25x, so every note is reachable and
     // none is ever skipped.
-    static constexpr float kTuneTop = 91.7262f; // 12*log2(2 / 0.01)
+    static constexpr float kTuneTop = 91.7262f; // 12*log2(2 / 0.01): 2x (and reverse's end)
+    static constexpr float kTuneTop4 = 103.7262f; // 12*log2(4 / 0.01): 4x, forward only
     static constexpr float kTuneRevGap = .01f;  // keeps 0.01x reverse below 0
     static float TunePathFromSpeed(float signed_speed)
     {
-        const float a = 12.f * log2f(daisysp::fclamp(fabsf(signed_speed), kSpeedMin, 2.f) / kSpeedMin);
+        const float a = 12.f * log2f(daisysp::fclamp(fabsf(signed_speed), kSpeedMin,
+                                                     signed_speed < 0.f ? 2.f : kSpeedTopRam) / kSpeedMin);
         return signed_speed < 0.f ? -a - kTuneRevGap : a;
     }
     static float SpeedFromTunePath(float p)
     {
         const bool rev = p < 0.f;
-        const float a = daisysp::fclamp(rev ? -p - kTuneRevGap : p, 0.f, kTuneTop);
+        const float a = daisysp::fclamp(rev ? -p - kTuneRevGap : p, 0.f, rev ? kTuneTop : kTuneTop4);
         const float sp = kSpeedMin * powf(2.f, a / 12.f);
         return rev ? -sp : sp;
     }
@@ -758,12 +772,12 @@ public:
     // 0.25x, where it's a growl, not a tune: about 85 slow clicks, and
     // a fast spin gets there in about 20.
     static constexpr float kBendFineFrom = .5f;  // quarter notes from here up
-    static float BendStep(float p, int dir)
+    static float BendStep(float p, int dir, float top_p = kTuneTop)
     {
         const float mag = fabsf(SpeedFromTunePath(p));
         const float step = mag >= kBendFineFrom - .0001f ? .25f
                          : (mag >= .2499f ? 1.f : 4.f);
-        return daisysp::fclamp(p + (float)dir * step, -kTuneTop - kTuneRevGap, kTuneTop);
+        return daisysp::fclamp(p + (float)dir * step, -kTuneTop - kTuneRevGap, top_p);
     }
     // Autotune (controls-12, Dec 4, Steve: "autotune the mapping to
     // chromatic keyboard"): the knob-1 speed that makes a sound of pitch
@@ -821,6 +835,12 @@ public:
         return TunedSpeedForBase(base);
     }
 
+    // controls-43: how fast knob 1 may go for what's on CHOMPI: 4x for a
+    // take in memory, 2x for one streamed from the card or the theremin.
+    inline float KnobOneTopSpeed() const
+    {
+        return (temp_waiting_ && !temp_.Empty() && !TempLong()) ? kSpeedTopRam : kSpeedTopCard;
+    }
     void SetSpeedKnob(float v)
     {
         speed_ = KnobToSpeed(v, &reverse_);
@@ -1674,6 +1694,7 @@ public:
             temp_origin_ = -1;
             record_source_ = source;
             rec_env_target_ = 1.f; // keep rec_env_: it is mid-recording
+            LiveReset();
             recording_ = true;
             return;
         }
@@ -1699,6 +1720,7 @@ public:
         // filled with zeros, then overrode every key with silence.)
         rec_env_target_ = 1.f;
         rec_env_ = 0.f;
+        LiveReset();
         recording_ = true;
     }
     void StopTempRecord()
@@ -1722,12 +1744,14 @@ public:
         {
             RunAutoTrim(); // statistical, non-destructive: presets the offsets
             RunPitchDetect(); // YIN, on the sound auto-trim just found
+            MarkTakeNote();
         }
     }
     // Main loop: run a deferred auto-trim (set when the temp buffer filled
     // mid-record in the ISR, where RunAutoTrim must never run).
     void PollAutoTrim()
     {
+        PollLiveNote();
         if(lt_mode_ != 0) auto_trim_pending_ = false; // controls-38: LtLand does it
         // (Two audio blocks after the close, so the ISR has let go of the
         // buffers the last loop used: auto beat may write one of them.)
@@ -1749,6 +1773,7 @@ public:
             {
                 RunAutoTrim();
                 RunPitchDetect();
+                MarkTakeNote();
             }
         }
     }
@@ -1762,6 +1787,66 @@ public:
     // -> has_pitch false, guide neutral, no autotune. The pitch feeds
     // the guide and the autotune (knob 1's starting speed).
     void RunPitchDetect() { DetectPitch(temp_, &temp_meta_); }
+
+    // ---- the live note (controls-43, Dec 9, Steve: "i want live capture
+    // to indicate the note captured on the key", chromatic only) ----
+    // While CHOMPI records, every 100 ms, one YIN window on the newest
+    // 2048 samples. The key is the one that will play the take at its own
+    // speed: the note he sings, in the octave the autotune puts it in
+    // (F#3..F#4, around middle C). No clear pitch for 0.25 s: no key.
+    // Main loop only (yin_win_ is its scratch); per-key mode skips it.
+    inline void SetLiveMem(int16_t* ring) { live_ring_ = ring; }
+    inline int LiveNoteKey() const { return live_key_; }
+    // The take's note, once its pitch is read (the key that plays it at
+    // its own speed), and a count that moves each time a pitched take
+    // lands, so the page can flash it once.
+    inline int TakeNoteKey() const { return take_note_key_; }
+    inline uint32_t TakeNoteSeq() const { return take_note_seq_; }
+    static int KeyForMidi(float midi)
+    {
+        return (int)roundf(60.f - TunedShiftForBase(midi));
+    }
+    void LiveReset()
+    {
+        live_w_ = 0;
+        live_next_ = kYinWindow;
+        live_ok_at_ = 0;
+        live_key_ = -1;
+    }
+    void PollLiveNote()
+    {
+        if(!recording_ || per_key_mode_ || live_ring_ == nullptr)
+        {
+            live_key_ = -1;
+            return;
+        }
+        const uint32_t w = live_w_;
+        if(w < kYinWindow || (int32_t)(w - live_next_) < 0)
+            return;
+        live_next_ = w + kKidLiveHopFrames;
+        // The newest window ends at w; the ISR writes ahead of it into the
+        // ring's other half, never over these samples.
+        const uint32_t start = w - kYinWindow;
+        for(size_t i = 0; i < kYinWindow; i++)
+            yin_win_[i] = (float)live_ring_[(start + i) % kKidLiveRingFrames]
+                        * (1.f / 32768.f);
+        const float f = KidYinLive(yin_win_, sr_, yin_cmnd_);
+        if(f > 0.f)
+        {
+            live_key_ = KeyForMidi(69.f + 12.f * log2f(f / 440.f));
+            live_ok_at_ = w;
+        }
+        else if(w - live_ok_at_ >= kKidLiveHoldFrames)
+            live_key_ = -1;
+    }
+    void MarkTakeNote()
+    {
+        float base = 0.f;
+        if(!MetaBaseMidi(temp_meta_, &base))
+            return;
+        take_note_key_ = KeyForMidi(base);
+        take_note_seq_++;
+    }
     void DetectPitch(const KidBuffer& buf, KidSlotMeta* meta)
     {
         const size_t len = buf.Length();
@@ -3797,7 +3882,7 @@ private:
         temp_vol_set_ = false;
         temp_origin_ = -1;
         RunAutoTrim();
-        if(mode == 1) RunPitchDetect(); // a song has many notes: no pitch
+        if(mode == 1) { RunPitchDetect(); MarkTakeNote(); } // a song has many notes: no pitch
         const size_t len = temp_.Length();
         temp_long_ = false;
         if(total > len && len > 0)
@@ -5290,7 +5375,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-42";
+    static constexpr const char* kKidFwTag = "controls-43";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -5698,7 +5783,7 @@ public:
                 m.attack = daisysp::fclamp(d.attack, 0.f, kKidAttackMaxSec);
                 m.decay = daisysp::fclamp(d.decay, kKidDecayMinSec,
                                           kKidDecayMaxSec);
-                m.settings.speed_knob = daisysp::fclamp(d.speed_knob, 0.f, 1.f);
+                m.settings.speed_knob = daisysp::fclamp(d.speed_knob, 0.f, kKnobTop);
                 m.settings.fx_page = d.fx_page % 4;
                 m.settings.fx_bypass = d.fx_bypass ? 1 : 0;
                 for(int i = 0; i < 4; i++)
@@ -6227,6 +6312,7 @@ public:
             // from near-silence instead of the intended ~20 ms de-click.
             const float rec_coef = 1.f - expf(-1.f / (.005f * sr_));
             float hf_peak = 0.f;
+            uint32_t lw = live_w_; // controls-43: the live note's ring
             for(size_t i = 0; i < size; i++)
             {
                 rec_env_ += rec_coef * (rec_env_target_ - rec_env_);
@@ -6270,6 +6356,11 @@ public:
                     l = f2s16(m);
                     r = f2s16(m);
                 }
+                if(recording_ && live_ring_ != nullptr)
+                {
+                    live_ring_[lw % kKidLiveRingFrames] = (int16_t)(((int32_t)l + (int32_t)r) / 2);
+                    lw++;
+                }
                 if(recording_ && lt_spill_)
                 {
                     if(!LtPush(l, r))
@@ -6294,6 +6385,7 @@ public:
                     if(a > hf_peak) hf_peak = a;
                 }
             }
+            live_w_ = lw;
             if(hf_armed_ && prerolling_ && !recording_)
                 HandsFreeBlock(hf_peak * (1.f / 32768.f), size);
             // controls-33: the level CHOMPI's red follows (a peak that
@@ -8013,6 +8105,14 @@ private:
     // function (tau_max + 1 entries), converted in place to CMND.
     float yin_win_[kYinWindow] = {0.f};
     float yin_cmnd_[kYinCmndSize] = {0.f};
+    // The live note (controls-43; see PollLiveNote).
+    int16_t* live_ring_ = nullptr;   // kKidLiveRingFrames, mono
+    volatile uint32_t live_w_ = 0;   // frames written (the ISR's)
+    uint32_t live_next_ = 0;         // main loop: next check
+    uint32_t live_ok_at_ = 0;        // live_w_ at the last clear pitch
+    int live_key_ = -1;              // the key for the note, or -1
+    int take_note_key_ = -1;
+    uint32_t take_note_seq_ = 0;
 
     // Slot loading state machine (main loop only)
     int    load_slot_ = 0;

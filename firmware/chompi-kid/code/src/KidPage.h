@@ -1168,6 +1168,44 @@ namespace chompi
                 p = tune_p_;
             const int dir = turns > 0 ? 1 : -1;
             const int n = turns > 0 ? turns : -turns;
+            // controls-43 (Steve Dec 9): 4x for a take in memory, 2x for
+            // one from the card. Reverse still stops at 2x.
+            const float top_sp = engine_->KnobOneTopSpeed();
+            const float top_p = KidEngine::TunePathFromSpeed(top_sp);
+            const float p_before = p;
+            float oct_base = 60.f;
+            // controls-43: on the chromatic keys a sound with a pitch moves
+            // a whole octave a click, one up and one down from its home
+            // (the autotune), so every key keeps its note. Holding knob 1
+            // still goes home.
+            if(!engine_->GetPerKeyMode() && engine_->GetGuideBaseMidi(&oct_base))
+            {
+                const float home = KidEngine::TunedSpeedForBase(oct_base);
+                const float sp = KidEngine::SpeedFromTunePath(p);
+                const int kmax = std::min(1, (int)floorf(log2f(top_sp / home) + 1e-3f));
+                int k; // the octave this click goes to; -2 = none
+                if(sp <= 0.f) // backwards (an older setting): up goes to the low octave
+                    k = dir > 0 ? -1 : -2;
+                else
+                {
+                    const float kf = log2f(sp / home);
+                    k = dir > 0 ? (int)floorf(kf + 1e-3f) + 1 : (int)ceilf(kf - 1e-3f) - 1;
+                    if(k > kmax) k = kmax;
+                    if(k < -1) k = -1;
+                }
+                const float target = k == -2 ? p : KidEngine::TunePathFromSpeed(home * exp2f((float)k));
+                if(dir > 0 ? target <= p + 1e-3f : target >= p - 1e-3f)
+                {
+                    Nope(kPthKnob1, true); // at the end: nothing moves
+                    return;
+                }
+                p = KidEngine::TunePathFromSpeed(home * exp2f((float)k));
+                tune_p_ = p;
+                enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
+                ApplyKnob(0);
+                bend_knob_ = enc_values_[0];
+                return;
+            }
             // controls-16 (Dec 4, Steve: "i can't hit any green notes with
             // the speed dial tuning"): forward, from 0.5x up, a click
             // moves along a grid laid on the sound's real notes, not on
@@ -1220,13 +1258,27 @@ namespace chompi
                 float g = f / q;
                 g = adir > 0 ? floorf(g + 1e-3f) + (float)detents
                              : ceilf(g - 1e-3f) - (float)detents;
-                a = daisysp::fclamp(a + (g * q - f), lo_p, KidEngine::kTuneTop);
+                // controls-43: a step past the end doesn't land between
+                // notes at the end; it stays put and knob 1 blinks amber.
+                const float top_a = rev_side ? KidEngine::kTuneTop : top_p;
+                const float a_new = a + (g * q - f);
+                if(a_new > top_a + 1e-3f)
+                {
+                    Nope(kPthKnob1, true);
+                    return;
+                }
+                a = daisysp::fclamp(a_new, lo_p, top_a);
                 p = rev_side ? -a - KidEngine::kTuneRevGap : a;
             }
             else
             {
                 for(int i = 0; i < n; i++)
-                    p = KidEngine::BendStep(p, dir);
+                    p = KidEngine::BendStep(p, dir, top_p);
+            }
+            if(fabsf(p - p_before) < 1e-4f)
+            {
+                Nope(kPthKnob1, true); // controls-43: at either end
+                return;
             }
             tune_p_ = p;
             enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
@@ -3166,6 +3218,47 @@ namespace chompi
                     SetSmtLedFloat(led_map[sw], r, g, b);
         }
 
+        // The live note (controls-43, Dec 9, Steve: "i want live capture
+        // to indicate the note captured on the key", "only in chromatic
+        // mode", "also flash after take ends"). While CHOMPI records, the
+        // key for the note he sings lights red: the key that will play
+        // the take at its own speed. No clear pitch: dark. When the take
+        // ends and its pitch is read, the key for the note it snapped to
+        // flashes blue twice. Per-key: nothing (the pads aren't notes).
+        static const uint32_t kTakeNoteFlashMs = 150; // on, off, on, off
+        void DrawLiveNote(bool per_key)
+        {
+            const uint32_t seq = engine_->TakeNoteSeq();
+            if(seq != take_note_seen_)
+            {
+                take_note_seen_ = seq;
+                take_flash_at_ = now_;
+                take_flash_key_ = per_key ? -1 : engine_->TakeNoteKey();
+            }
+            if(per_key)
+            {
+                take_flash_key_ = -1;
+                return;
+            }
+            const int live = engine_->LiveNoteKey();
+            if(live >= 0)
+                LightKeyMidi(live, 1.f, 0.f, 0.f);
+            if(take_flash_key_ >= 0)
+            {
+                const uint32_t el = now_ - take_flash_at_;
+                if(el >= 4 * kTakeNoteFlashMs)
+                    take_flash_key_ = -1;
+                else if((el / kTakeNoteFlashMs) % 2 == 0)
+                    LightKeyMidi(take_flash_key_, 0.f, .4f, 1.f);
+            }
+        }
+        void LightKeyMidi(int midi, float r, float g, float b)
+        {
+            for(int sw = 7; sw <= 31; sw++)
+                if(key_map[sw] == midi)
+                    SetSmtLedFloat(led_map[sw], r, g, b);
+        }
+
         // Per-key tuner (controls-13, Dec 4, Steve): the pads are pads,
         // not notes, so the guide can't light a note name there (it would
         // light empty pads and break "lit means full"). Instead, on a
@@ -3235,7 +3328,7 @@ namespace chompi
             }
             else
             {
-                Lerp3((v - .5f) / .5f, green, red, r, g, b);
+                Lerp3(fminf((v - .5f) / .5f, 1.f), green, red, r, g, b); // 2x..4x stays red
             }
         }
 
@@ -3986,6 +4079,7 @@ namespace chompi
                 DrawPitchGuide();
             else
                 DrawPadTuner();
+            DrawLiveNote(per_key); // controls-43: the sung note, then the take's
 
             // A sound moving between a key and CHOMPI (controls-33), on top.
             float travel_chompi = -1.f;
@@ -4663,6 +4757,7 @@ namespace chompi
         // PTH (panel) LED indices: 0 CHOMPI, 1..4 knobs 1..4, 5+6 knob 5,
         // 7 play, 8 loop, 9 knob 6.
         static const int kPthChompi = 0;
+        static const int kPthKnob1 = 1;
         static const int kPthPlay = 7;
         static const int kPthLoop = 8;
         static const int kPthVol = 9;
@@ -4861,6 +4956,10 @@ namespace chompi
 
         // Pitch guide: show until 1 s after the last knob-1 turn.
         uint32_t pitch_guide_until_ = 0;
+        // The take's note flash (controls-43; see DrawLiveNote).
+        uint32_t take_note_seen_ = 0;
+        uint32_t take_flash_at_ = 0;
+        int take_flash_key_ = -1;
 
         // Loop decay display: the knob-5 ring shows the decay amount
         // until 1 s after the last hold-and-rotate turn while paused.
