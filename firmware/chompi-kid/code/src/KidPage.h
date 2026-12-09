@@ -1168,6 +1168,58 @@ namespace chompi
                 p = tune_p_;
             const int dir = turns > 0 ? 1 : -1;
             const int n = turns > 0 ? turns : -turns;
+            // controls-43 (Steve Dec 9): 4x for a take in memory, 2x for
+            // one from the card. Reverse still stops at 2x.
+            const float top_sp = engine_->KnobOneTopSpeed();
+            const float top_p = KidEngine::TunePathFromSpeed(top_sp);
+            const float p_before = p;
+            float oct_base = 60.f;
+            // controls-43: on the chromatic keys a sound with a pitch moves
+            // a whole octave a click, so every key keeps its note. Steve
+            // Dec 9 ("oh i want backwards on chromatic", "it's like
+            // mirroring the forward octaves right?"): six places, mirrored
+            // through zero, turning left from the top: up an octave, home,
+            // down an octave, then backwards down an octave, backwards
+            // home, backwards up an octave. As places o, right to left:
+            // forward octave k is o = k + 3 (4, 3, 2), backwards octave k
+            // is o = -k (1, 0, -1). An octave up stays out where it would
+            // pass the top (forward 4x in memory or 2x from the card,
+            // backwards 2x). Holding knob 1 still goes home, forwards.
+            if(!engine_->GetPerKeyMode() && engine_->GetGuideBaseMidi(&oct_base))
+            {
+                const float home = KidEngine::TunedSpeedForBase(oct_base);
+                const float sp = KidEngine::SpeedFromTunePath(p);
+                const int kfwd = std::min(1, (int)floorf(log2f(top_sp / home) + 1e-3f));
+                const int krev = std::min(1, (int)floorf(log2f(KidEngine::kSpeedTopCard / home) + 1e-3f));
+                const int o_max = kfwd + 3, o_min = -krev;
+                // Where the knob is now, as a place (between two places
+                // when it's off the octaves). Slower than an octave down,
+                // either way, sits between 1 and 2, the slowest at 1.5.
+                float of = 1.5f;
+                if(fabsf(sp) > 1e-4f)
+                {
+                    const float kf = log2f(fabsf(sp) / home);
+                    const float slow = .5f * exp2f(kf + 1.f); // .5 at an octave down
+                    if(sp > 0.f)
+                        of = kf >= -1.f ? kf + 3.f : 1.5f + slow;
+                    else
+                        of = kf >= -1.f ? -kf : 1.5f - slow;
+                }
+                int o = dir > 0 ? (int)floorf(of + 1e-3f) + 1 : (int)ceilf(of - 1e-3f) - 1;
+                if(o > o_max || o < o_min)
+                {
+                    Nope(kPthKnob1, true); // at the end: nothing moves
+                    return;
+                }
+                const float to = o >= 2 ? home * exp2f((float)(o - 3)) : -home * exp2f((float)(-o));
+                p = KidEngine::TunePathFromSpeed(to);
+                tune_p_ = p;
+                enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
+                ApplyKnob(0);
+                engine_->SnapSpeed(); // a jump, not a slide (Steve Dec 9)
+                bend_knob_ = enc_values_[0];
+                return;
+            }
             // controls-16 (Dec 4, Steve: "i can't hit any green notes with
             // the speed dial tuning"): forward, from 0.5x up, a click
             // moves along a grid laid on the sound's real notes, not on
@@ -1220,13 +1272,27 @@ namespace chompi
                 float g = f / q;
                 g = adir > 0 ? floorf(g + 1e-3f) + (float)detents
                              : ceilf(g - 1e-3f) - (float)detents;
-                a = daisysp::fclamp(a + (g * q - f), lo_p, KidEngine::kTuneTop);
+                // controls-43: a step past the end doesn't land between
+                // notes at the end; it stays put and knob 1 blinks amber.
+                const float top_a = rev_side ? KidEngine::kTuneTop : top_p;
+                const float a_new = a + (g * q - f);
+                if(a_new > top_a + 1e-3f)
+                {
+                    Nope(kPthKnob1, true);
+                    return;
+                }
+                a = daisysp::fclamp(a_new, lo_p, top_a);
                 p = rev_side ? -a - KidEngine::kTuneRevGap : a;
             }
             else
             {
                 for(int i = 0; i < n; i++)
-                    p = KidEngine::BendStep(p, dir);
+                    p = KidEngine::BendStep(p, dir, top_p);
+            }
+            if(fabsf(p - p_before) < 1e-4f)
+            {
+                Nope(kPthKnob1, true); // controls-43: at either end
+                return;
             }
             tune_p_ = p;
             enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
@@ -3104,27 +3170,31 @@ namespace chompi
 
         // ---- pitch guide (YIN) ----
         // controls-14 (Dec 4, Steve): on every knob 1 turn (and while it
-        // is pushed) one key shows the note the sound plays at middle C:
-        // its detected pitch (YIN) shifted by knob 1, so with the autotune
-        // that is the C key itself. On a note: that one key, GREEN. Between
-        // notes: the two nearest keys AMBER, the closer one brighter. A
-        // note above the keyboard (C3..C5) lights its key a page (two
-        // octaves) down, flashing fast; below, a page up, flashing slow
-        // (controls-41). No confident pitch, or an empty slot -> nothing lights
-        // (do not guess).
-        // Green only exactly on a note (controls-41, Steve Dec 8: a take
-        // 8 cents flat showed green, so he'd never think to turn it). Knob
-        // 1's clicks and the autotune land exactly on notes; 1 cent only
-        // absorbs float rounding. Anything else is amber.
-        static constexpr float kOnNote = .01f; // semitones: green on the guide
+        // is pushed) one key shows the note the sound plays: its detected
+        // pitch (YIN) shifted by knob 1. Chromatic: the note at middle C,
+        // so with the autotune that is the C key itself. Per-key: the note
+        // the pad plays. A note above the keyboard (C3..C5) lights its key
+        // an octave down (or as many as it takes), flashing fast; below,
+        // up, flashing slow (LightNote). No confident pitch, or an empty
+        // slot -> nothing lights (do not guess).
+        // controls-43 (Dec 9, Steve: "leaning white. we had green/amber
+        // when you could miss notes. now it seems (mostly?) irrelevant, so
+        // going back to plain white seems right. colors should be salient.
+        // not a xmas tree", then "all sgtm. let's do it"): one white key,
+        // the nearest note, in both modes. No green on a note, no amber
+        // between: amber means only "that didn't work".
         static constexpr int kGuideLowMidi = 48;  // C3, the lowest key
         static constexpr int kGuideHighMidi = 72; // C5, the highest key
         static const uint32_t kGuideFastFlashMs = 100; // on/off, above the keys
         static const uint32_t kGuideSlowFlashMs = 400; // on/off, below the keys
-        void DrawPitchGuide()
+        void DrawPitchGuide(bool per_key)
         {
             const uint32_t now = now_;
             if(now >= pitch_guide_until_ + kPitchGuideFadeMs)
+                return;
+            // Per-key: only while knob 1 bends a pad's sound (the one on
+            // CHOMPI, or the pad a waiting take plays on).
+            if(per_key && engine_->GetTempOrigin() < 0 && TakePad() < 0)
                 return;
             float bright = 1.f;
             if(now >= pitch_guide_until_)
@@ -3133,32 +3203,24 @@ namespace chompi
             if(!engine_->GetGuideBaseMidi(&base_midi))
                 return;
             // Reverse doesn't change the pitch, so the sign is irrelevant.
-            const float f = base_midi + 12.f * log2f(engine_->GetSpeedMagnitude());
-            const float nearest = roundf(f);
-            // Green only ON the note (controls-16): knob 1's grid lands
-            // exactly on notes, so a quarter note off is amber now.
-            if(fabsf(f - nearest) < kOnNote)
-            {
-                LightNote((int)nearest, 0.f, bright, 0.3f * bright); // green
-                return;
-            }
-            const int lo = (int)floorf(f);
-            const float frac = f - (float)lo;
-            const float lo_b = bright * (1.f - frac);
-            const float hi_b = bright * frac;
-            LightNote(lo, lo_b, lo_b * .65f, 0.f);         // amber
-            LightNote(lo + 1, hi_b, hi_b * .65f, 0.f);     // amber
+            // A pad plays at its own pitch (no key ratio), shifted by knob 1
+            // less the autotune's whole notes (controls-41: pads play the
+            // nearest note).
+            float f = base_midi + 12.f * log2f(engine_->GetSpeedMagnitude());
+            if(per_key)
+                f -= KidEngine::PadShiftForBase(base_midi);
+            LightNote((int)roundf(f), bright, bright, bright); // white
         }
-        // One note's key. The keyboard is a two-octave page (controls-41,
-        // Steve Dec 8: the octave fold used only half the keys): home is
-        // C3 to C5 (C5 is the top key at home); a note above shows on its
-        // key two octaves down (as many pages as it takes), flashing
-        // fast; below, two octaves up, flashing slow.
+        // One note's key. The keys are C3 to C5; a note above shows on its
+        // key the fewest octaves down that land on the keyboard (C#5 on
+        // C#4), flashing fast; below, the fewest octaves up, flashing slow
+        // (controls-43, Steve Dec 9: "Make it one octave", the same size
+        // as a knob 1 octave click; controls-41 moved it two octaves).
         void LightNote(int midi, float r, float g, float b)
         {
             uint32_t flash_ms = 0;
-            while(midi > kGuideHighMidi) { midi -= 24; flash_ms = kGuideFastFlashMs; }
-            while(midi < kGuideLowMidi)  { midi += 24; flash_ms = kGuideSlowFlashMs; }
+            while(midi > kGuideHighMidi) { midi -= 12; flash_ms = kGuideFastFlashMs; }
+            while(midi < kGuideLowMidi)  { midi += 12; flash_ms = kGuideSlowFlashMs; }
             if(flash_ms != 0 && (now_ / flash_ms) % 2 == 1)
                 r = g = b = 0.f; // the off half of the flash
             for(int sw = 7; sw <= 31; sw++)
@@ -3166,39 +3228,45 @@ namespace chompi
                     SetSmtLedFloat(led_map[sw], r, g, b);
         }
 
-        // Per-key tuner (controls-13, Dec 4, Steve): the pads are pads,
-        // not notes, so the guide can't light a note name there (it would
-        // light empty pads and break "lit means full"). Instead, on a
-        // knob 1 turn or push, only the picked pad lights: GREEN when its
-        // sounded pitch is on a note, AMBER between notes. Nothing while a
-        // sound waits (no pad is being tuned), with nothing picked, or
-        // for a sound with no pitch. Same hold and fade as the guide.
-        void DrawPadTuner()
+        // The live note (controls-43, Dec 9, Steve: "i want live capture
+        // to indicate the note captured on the key", "only in chromatic
+        // mode", "also flash after take ends"). While CHOMPI records, the
+        // key for the note he sings lights red: the key that will play
+        // the take at its own speed. No clear pitch: dark. When the take
+        // ends and its pitch is read, the key for the note it snapped to
+        // flashes blue twice. Per-key: nothing (the pads aren't notes).
+        static const uint32_t kTakeNoteFlashMs = 150; // on, off, on, off
+        void DrawLiveNote(bool per_key)
         {
-            const uint32_t now = now_;
-            if(now >= pitch_guide_until_ + kPitchGuideFadeMs)
+            const uint32_t seq = engine_->TakeNoteSeq();
+            if(seq != take_note_seen_)
+            {
+                take_note_seen_ = seq;
+                take_flash_at_ = now_;
+                take_flash_key_ = per_key ? -1 : engine_->TakeNoteKey();
+            }
+            if(per_key)
+            {
+                take_flash_key_ = -1;
                 return;
-            // controls-24: the pad whose sound is on CHOMPI.
-            // controls-28: or the pad a waiting take plays on.
-            const int slot = engine_->GetTempOrigin() >= 0 ? engine_->GetTempOrigin() : TakePad();
-            if(slot < 0 || slot >= 25 || slot_swid_[slot] == 0)
-                return;
-            float bright = 1.f;
-            if(now >= pitch_guide_until_)
-                bright = 1.f - (float)(now - pitch_guide_until_) / kPitchGuideFadeMs;
-            float base_midi = 60.f;
-            if(!engine_->GetGuideBaseMidi(&base_midi))
-                return;
-            // A pad plays at its own pitch (no key ratio), shifted by knob 1
-            // less the autotune's whole notes (controls-41: pads play the
-            // nearest note).
-            const float f = base_midi - KidEngine::PadShiftForBase(base_midi)
-                          + 12.f * log2f(engine_->GetSpeedMagnitude());
-            const int led = led_map[slot_swid_[slot]];
-            if(fabsf(f - roundf(f)) < kOnNote)
-                SetSmtLedFloat(led, 0.f, bright, 0.3f * bright);
-            else
-                SetSmtLedFloat(led, bright, bright * .65f, 0.f);
+            }
+            const int live = engine_->LiveNoteKey();
+            if(live >= 0)
+                LightKeyMidi(live, 1.f, 0.f, 0.f);
+            if(take_flash_key_ >= 0)
+            {
+                const uint32_t el = now_ - take_flash_at_;
+                if(el >= 4 * kTakeNoteFlashMs)
+                    take_flash_key_ = -1;
+                else if((el / kTakeNoteFlashMs) % 2 == 0)
+                    LightKeyMidi(take_flash_key_, 0.f, .4f, 1.f);
+            }
+        }
+        void LightKeyMidi(int midi, float r, float g, float b)
+        {
+            for(int sw = 7; sw <= 31; sw++)
+                if(key_map[sw] == midi)
+                    SetSmtLedFloat(led_map[sw], r, g, b);
         }
 
         // ---- LEDs ------------------------------------------------------------
@@ -3235,7 +3303,7 @@ namespace chompi
             }
             else
             {
-                Lerp3((v - .5f) / .5f, green, red, r, g, b);
+                Lerp3(fminf((v - .5f) / .5f, 1.f), green, red, r, g, b); // 2x..4x stays red
             }
         }
 
@@ -3980,12 +4048,10 @@ namespace chompi
                 }
             }
 
-            // Pitch guide (on top — it answers the knob). Per-key: only the
-            // picked pad lights (the pads are not notes; empty ones stay dark).
-            if(!per_key)
-                DrawPitchGuide();
-            else
-                DrawPadTuner();
+            // Pitch guide (on top — it answers the knob). Both modes: the
+            // note's key in white over the keys' own lights (controls-43).
+            DrawPitchGuide(per_key);
+            DrawLiveNote(per_key); // controls-43: the sung note, then the take's
 
             // A sound moving between a key and CHOMPI (controls-33), on top.
             float travel_chompi = -1.f;
@@ -4663,6 +4729,7 @@ namespace chompi
         // PTH (panel) LED indices: 0 CHOMPI, 1..4 knobs 1..4, 5+6 knob 5,
         // 7 play, 8 loop, 9 knob 6.
         static const int kPthChompi = 0;
+        static const int kPthKnob1 = 1;
         static const int kPthPlay = 7;
         static const int kPthLoop = 8;
         static const int kPthVol = 9;
@@ -4861,6 +4928,10 @@ namespace chompi
 
         // Pitch guide: show until 1 s after the last knob-1 turn.
         uint32_t pitch_guide_until_ = 0;
+        // The take's note flash (controls-43; see DrawLiveNote).
+        uint32_t take_note_seen_ = 0;
+        uint32_t take_flash_at_ = 0;
+        int take_flash_key_ = -1;
 
         // Loop decay display: the knob-5 ring shows the decay amount
         // until 1 s after the last hold-and-rotate turn while paused.

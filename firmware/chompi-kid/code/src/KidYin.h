@@ -238,6 +238,49 @@ inline float YinPeriod(const float* x, size_t n, float threshold,
     return -1.f;
 }
 
+
+// One window (controls-43: shared by KidYinDetect and the live note).
+// w: kYinWindow mono samples, -1..1. DC-removes it and normalises it to
+// peak 1 in place, then runs YIN with the RMS (on the un-normalised
+// window), dip, confidence and range gates. Returns the frequency, or 0.
+inline float WindowFreq(float* w, float sr, size_t tau_min, size_t tau_max,
+                        float* scratch_cmnd, float* conf_out)
+{
+    float mean = 0.f;
+    for(size_t i = 0; i < kYinWindow; i++)
+        mean += w[i];
+    mean /= (float)kYinWindow;
+    float peak = 0.f;
+    float rms = 0.f;
+    for(size_t i = 0; i < kYinWindow; i++)
+    {
+        w[i] -= mean;
+        const float a = fabsf(w[i]);
+        if(a > peak)
+            peak = a;
+        rms += w[i] * w[i];
+    }
+    rms = sqrtf(rms / (float)kYinWindow);
+    if(rms < kYinRmsMin || peak <= 0.f)
+        return 0.f; // too quiet: not a confident window
+    const float inv_peak = 1.f / peak;
+    for(size_t i = 0; i < kYinWindow; i++)
+        w[i] *= inv_peak;
+    float cmnd = 1.f;
+    const float period = YinPeriod(w, kYinWindow, kYinThreshold,
+                                   tau_min, tau_max, scratch_cmnd, &cmnd);
+    if(period <= 0.f)
+        return 0.f; // no dip below threshold
+    const float conf = 1.f - cmnd;
+    if(conf < kYinConfMin)
+        return 0.f; // not confident enough
+    const float freq = sr / period;
+    if(freq < kYinFreqMin || freq > kYinFreqMax)
+        return 0.f; // out of range
+    if(conf_out != nullptr)
+        *conf_out = conf;
+    return freq;
+}
 } // namespace yin_detail
 
 // Multi-window YIN over a stereo int16 recording.
@@ -303,47 +346,16 @@ inline KidYinResult KidYinDetect(const int16_t* stereo, size_t frames,
         if(ws + kYinWindow > sound_end)
             break; // window must fit inside the sound
 
-        // Mono downmix (L+R)/2, DC-remove, normalise to peak 1.
-        // The RMS gate runs on the un-normalised window.
-        float mean = 0.f;
+        // Mono downmix (L+R)/2; WindowFreq does the rest.
         for(size_t i = 0; i < kYinWindow; i++)
-        {
-            const float s = ((float)stereo[(ws + i) * 2]
-                           + (float)stereo[(ws + i) * 2 + 1])
-                          * 0.5f * (1.f / 32768.f);
-            scratch_win[i] = s;
-            mean += s;
-        }
-        mean /= (float)kYinWindow;
-        float peak = 0.f;
-        float rms = 0.f;
-        for(size_t i = 0; i < kYinWindow; i++)
-        {
-            scratch_win[i] -= mean;
-            const float a = fabsf(scratch_win[i]);
-            if(a > peak)
-                peak = a;
-            rms += scratch_win[i] * scratch_win[i];
-        }
-        rms = sqrtf(rms / (float)kYinWindow);
-        if(rms < kYinRmsMin || peak <= 0.f)
-            continue; // too quiet: not a confident window
-        const float inv_peak = 1.f / peak;
-        for(size_t i = 0; i < kYinWindow; i++)
-            scratch_win[i] *= inv_peak;
-
-        float cmnd = 1.f;
-        const float period = yin_detail::YinPeriod(
-            scratch_win, kYinWindow, kYinThreshold,
-            tau_min, tau_max, scratch_cmnd, &cmnd);
-        if(period <= 0.f)
-            continue; // no dip below threshold
-        const float conf = 1.f - cmnd;
-        if(conf < kYinConfMin)
-            continue; // not confident enough
-        const float freq = sr / period;
-        if(freq < kYinFreqMin || freq > kYinFreqMax)
-            continue; // out of range
+            scratch_win[i] = ((float)stereo[(ws + i) * 2]
+                            + (float)stereo[(ws + i) * 2 + 1])
+                           * 0.5f * (1.f / 32768.f);
+        float conf = 0.f;
+        const float freq = yin_detail::WindowFreq(
+            scratch_win, sr, tau_min, tau_max, scratch_cmnd, &conf);
+        if(freq <= 0.f)
+            continue; // quiet, no dip, not confident, or out of range
         freqs[nconf] = freq;
         confs[nconf] = conf;
         starts[nconf] = ws;
@@ -462,6 +474,28 @@ inline KidYinResult KidYinDetect(const int16_t* stereo, size_t frames,
     const float nearest_freq = 440.f * powf(2.f, (nearest - 69.f) / 12.f);
     res.cents = 1200.f * log2f(med_freq / nearest_freq);
     return res;
+}
+
+// The live note (controls-43): one window, the latest kYinWindow samples
+// of a recording in progress (mono, -1..1, overwritten). Same gates as a
+// window of KidYinDetect, plus its fundamental check. One window can't
+// be outvoted, so the caller holds a note briefly rather than trusting a
+// single read. Returns the frequency, or 0 (no clear pitch).
+inline float KidYinLive(float* win, float sr, float* scratch_cmnd)
+{
+    if(win == nullptr || scratch_cmnd == nullptr || sr <= 0.f)
+        return 0.f;
+    const size_t tau_min = (size_t)(sr / kYinFreqMax);
+    const size_t tau_max = (size_t)(sr / kYinFreqMin);
+    if(tau_min < 2 || tau_max <= tau_min || tau_max + 1 > kYinCmndSize)
+        return 0.f;
+    const float freq = yin_detail::WindowFreq(win, sr, tau_min, tau_max,
+                                              scratch_cmnd, nullptr);
+    if(freq <= 0.f)
+        return 0.f;
+    if(yin_detail::LowHarmonicEnergyRatio(win, kYinWindow, freq, sr) < kYinFundMin)
+        return 0.f; // no partial at the detected pitch: not a note
+    return freq;
 }
 
 } // namespace chompi
