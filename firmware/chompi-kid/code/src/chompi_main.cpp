@@ -49,7 +49,6 @@ int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS loop_mem[kKidLoopBuffers * kKidLoopFrames * 2]; // first loop + 8 layers + the mixdown
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
-int16_t DSY_SDRAM_BSS undo_mem[kKidSlotFrames * 2]; // the last cleared/overwritten sound (controls-22)
 // controls-38: long takes and the song pass through a 4 s ring on their
 // way to the card; a long sound kept from the card goes through a chunk.
 alignas(32) int16_t DSY_SDRAM_BSS long_ring_mem[kKidLongRingFrames * 2];
@@ -92,7 +91,7 @@ void ZeroSDRAM()
     std::fill(beg, end, 0);
 }
 
-void MainLoop(void* data)
+__attribute__((optimize("Os"))) void MainLoop(void* data)
 {
     (void)data;
     if(booting)
@@ -118,6 +117,7 @@ void MainLoop(void* data)
     engine.PollBeginStore();
     engine.PollStore();
     engine.PollAutoTrim();
+    engine.PollBeatStrength(); // controls-40: hold yellow + knob 1
     engine.PollPitchBackfill(); // pitch for loaded slots that have none
     engine.PollSustain();       // held keys: the tail loop for each sound
     engine.PollStreams();
@@ -145,7 +145,7 @@ void MainLoop(void* data)
 // link. Bring the real one back (delete this) if a UART is ever used.
 extern "C" void dsy_uart_global_init() {}
 
-int main(void)
+__attribute__((optimize("Os"))) int main(void)
 {
     hw.Init();
 
@@ -186,8 +186,7 @@ int main(void)
                 &temp_mem[0],
                 &loop_mem[0],
                 &stream_mem[0],
-                &preroll_mem[0],
-                &undo_mem[0]);
+                &preroll_mem[0]);
     engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0], &loop_reverb);
     engine.SetLongMem(&long_ring_mem[0], &long_scratch_mem[0]);
 
