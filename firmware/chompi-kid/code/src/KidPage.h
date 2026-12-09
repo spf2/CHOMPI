@@ -1175,34 +1175,48 @@ namespace chompi
             const float p_before = p;
             float oct_base = 60.f;
             // controls-43: on the chromatic keys a sound with a pitch moves
-            // a whole octave a click, one up and one down from its home
-            // (the autotune), so every key keeps its note. Holding knob 1
-            // still goes home.
+            // a whole octave a click, so every key keeps its note. Steve
+            // Dec 9 ("oh i want backwards on chromatic", "it's like
+            // mirroring the forward octaves right?"): six places, mirrored
+            // through zero, turning left from the top: up an octave, home,
+            // down an octave, then backwards down an octave, backwards
+            // home, backwards up an octave. As places o, right to left:
+            // forward octave k is o = k + 3 (4, 3, 2), backwards octave k
+            // is o = -k (1, 0, -1). An octave up stays out where it would
+            // pass the top (forward 4x in memory or 2x from the card,
+            // backwards 2x). Holding knob 1 still goes home, forwards.
             if(!engine_->GetPerKeyMode() && engine_->GetGuideBaseMidi(&oct_base))
             {
                 const float home = KidEngine::TunedSpeedForBase(oct_base);
                 const float sp = KidEngine::SpeedFromTunePath(p);
-                const int kmax = std::min(1, (int)floorf(log2f(top_sp / home) + 1e-3f));
-                int k; // the octave this click goes to; -2 = none
-                if(sp <= 0.f) // backwards (an older setting): up goes to the low octave
-                    k = dir > 0 ? -1 : -2;
-                else
+                const int kfwd = std::min(1, (int)floorf(log2f(top_sp / home) + 1e-3f));
+                const int krev = std::min(1, (int)floorf(log2f(KidEngine::kSpeedTopCard / home) + 1e-3f));
+                const int o_max = kfwd + 3, o_min = -krev;
+                // Where the knob is now, as a place (between two places
+                // when it's off the octaves). Slower than an octave down,
+                // either way, sits between 1 and 2, the slowest at 1.5.
+                float of = 1.5f;
+                if(fabsf(sp) > 1e-4f)
                 {
-                    const float kf = log2f(sp / home);
-                    k = dir > 0 ? (int)floorf(kf + 1e-3f) + 1 : (int)ceilf(kf - 1e-3f) - 1;
-                    if(k > kmax) k = kmax;
-                    if(k < -1) k = -1;
+                    const float kf = log2f(fabsf(sp) / home);
+                    const float slow = .5f * exp2f(kf + 1.f); // .5 at an octave down
+                    if(sp > 0.f)
+                        of = kf >= -1.f ? kf + 3.f : 1.5f + slow;
+                    else
+                        of = kf >= -1.f ? -kf : 1.5f - slow;
                 }
-                const float target = k == -2 ? p : KidEngine::TunePathFromSpeed(home * exp2f((float)k));
-                if(dir > 0 ? target <= p + 1e-3f : target >= p - 1e-3f)
+                int o = dir > 0 ? (int)floorf(of + 1e-3f) + 1 : (int)ceilf(of - 1e-3f) - 1;
+                if(o > o_max || o < o_min)
                 {
                     Nope(kPthKnob1, true); // at the end: nothing moves
                     return;
                 }
-                p = KidEngine::TunePathFromSpeed(home * exp2f((float)k));
+                const float to = o >= 2 ? home * exp2f((float)(o - 3)) : -home * exp2f((float)(-o));
+                p = KidEngine::TunePathFromSpeed(to);
                 tune_p_ = p;
                 enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
                 ApplyKnob(0);
+                engine_->SnapSpeed(); // a jump, not a slide (Steve Dec 9)
                 bend_knob_ = enc_values_[0];
                 return;
             }

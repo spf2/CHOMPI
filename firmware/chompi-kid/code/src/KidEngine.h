@@ -122,6 +122,7 @@ static constexpr int    kKidLoopLevels    = 9;
 // is no longer one buffer).
 static constexpr int    kKidLoopBuffers   = kKidLoopLevels + 1;
 static constexpr int    kKidLoopXfadeFrames = 480; // 10 ms fade when a layer goes on/off
+static constexpr int    kKidSnapXfadeFrames = 480; // 10 ms: a knob 1 octave jump (controls-43)
 static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
                                                    // mashing keys with two
                                                    // hands (10 fingers) stole
@@ -398,6 +399,11 @@ struct KidVoice
     float start_frame = 0.f, end_frame = 0.f;
     float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
     float glide = 1.f;      // theremin: frequency x this, easing to 1
+    // controls-43: a knob 1 jump crossfades from the old speed (a second
+    // read head that fades out) instead of sliding through the notes.
+    double xf_pos = 0.0;
+    float xf_speed = 0.f;
+    int xf_left = 0;        // frames of the crossfade left (0 = none)
     float hp_x = 0.f, hp_y = 0.f; // theremin: high-pass state
     float hp2_y = 0.f, hp_xr = 0.f, hp_yr = 0.f, hp2_yr = 0.f; // controls-35: 2nd pole, right
     float vib = 1.f;        // theremin: wobble, as a frequency ratio
@@ -660,6 +666,10 @@ public:
     // the same log curve runs on to 1.5 = 4x; the loop's knob stops at 1.
     static constexpr float kSpeedTopRam = 4.f;
     static constexpr float kSpeedTopCard = 2.f;
+    // controls-43 (Steve Dec 9: "we just want to swap quickly (avoiding
+    // any artifacts) not glide"): knob 1's octave clicks jump. Call after
+    // the knob is set; the voices crossfade from the old speed.
+    inline void SnapSpeed() { speed_snap_ = true; }
     static constexpr float kKnobTop = 1.5f;
     // The slow end (0.01x .. 0.5x), t = 0 at the slowest. Logarithmic,
     // so every knob click is the same pitch step (Steve Dec 3: "the knob
@@ -1513,7 +1523,26 @@ public:
             // quantized at the slow end). Same for the loop speed.
             const float coef = GlideCoef();
             const float knob_target = reverse_ ? -speed_ : speed_;
-            speed_glide_ += coef * (knob_target - speed_glide_);
+            if(speed_snap_)
+            {
+                // controls-43: a jump, not a slide (SnapSpeed). Each voice
+                // on the knob keeps a second read head at its old speed
+                // and fades it out over 10 ms while the new one fades in.
+                speed_snap_ = false;
+                for(size_t i = 0; i < kKidMaxPoly; i++)
+                {
+                    KidVoice& v = voices_[i];
+                    if(v.active && !v.sine && VoiceFollowsKnob(v))
+                    {
+                        v.xf_pos = v.pos;
+                        v.xf_speed = v.speed;
+                        v.xf_left = kKidSnapXfadeFrames;
+                    }
+                }
+                speed_glide_ = knob_target;
+            }
+            else
+                speed_glide_ += coef * (knob_target - speed_glide_);
             const float loop_target = loop_reverse_ ? -loop_speed_ : loop_speed_;
             loop_speed_glide_ += coef * (loop_target - loop_speed_glide_);
             const float knob_speed = speed_glide_;
@@ -6104,6 +6133,8 @@ public:
                 voice.env += coef * (voice.env_target - voice.env);
                 float s_l = 0.f, s_r = 0.f;
                 RenderVoiceSample(voice, &s_l, &s_r);
+                if(voice.xf_left > 0)
+                    SnapCrossfade(voice, &s_l, &s_r);
                 vl[i] += s_l * voice.env * slot_vol;
                 vr[i] += s_r * voice.env * slot_vol;
             }
@@ -6569,6 +6600,31 @@ private:
         }
     }
 
+    // controls-43: the old read head of a knob 1 jump, fading out under
+    // the new one (linear: both read the same sound at the same spot).
+    void SnapCrossfade(KidVoice& v, float* l, float* r)
+    {
+        const float g = (float)v.xf_left / (float)kKidSnapXfadeFrames; // the old's share
+        float ol = 0.f, or_ = 0.f;
+        if(v.xf_pos >= (double)v.start_frame && v.xf_pos <= (double)v.end_frame)
+        {
+            if(v.stream_ch >= 0)
+            {
+                int16_t a = 0, b = 0;
+                ReadStreamFrame(v.stream_ch, (size_t)v.xf_pos, &a, &b);
+                ol = (float)a * (1.f / 32768.f);
+                or_ = (float)b * (1.f / 32768.f);
+            }
+            else if(v.src != nullptr && !v.src->Empty() && v.src->gen == v.src_gen)
+                ReadSrcFrame(v.src, v.xf_pos, &ol, &or_);
+            ol *= v.sus_gain;
+            or_ *= v.sus_gain;
+        }
+        *l = *l * (1.f - g) + ol * g;
+        *r = *r * (1.f - g) + or_ * g;
+        v.xf_pos += v.xf_speed;
+        v.xf_left--;
+    }
     void RenderVoiceSample(KidVoice& voice, float* l, float* r)
     {
         if(voice.sine)
@@ -6941,6 +6997,7 @@ private:
         voice.fast_release = false;
         voice.src_gen = 0;
         voice.tail_frames = 0.f;
+        voice.xf_left = 0;
 
         // Resolve the source: the waiting temp overrides everything (both
         // modes — it's the sound just recorded, and it must be audible);
@@ -7992,6 +8049,7 @@ private:
     // knob (see Prepare). last_block_ = the audio block size, for the
     // glide time.
     float speed_glide_ = 1.f, loop_speed_glide_ = 1.f;
+    volatile bool speed_snap_ = false; // controls-43: the next knob change jumps
     size_t last_block_ = 24;
     float GlideCoef() const
     {

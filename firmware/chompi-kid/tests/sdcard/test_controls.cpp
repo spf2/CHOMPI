@@ -1110,16 +1110,28 @@ static void Autotune(){
     Check(fabsf(MiddleCPitch() - 72.f) < .01f && amber, "a second click up does nothing, and knob 1 blinks amber (an octave up at most)"); }
   Turn(0, -2); Wait(800);
   Check(fabsf(MiddleCPitch() - 48.f) < .01f, "two clicks down: an octave below home");
+  // controls-43 (Steve Dec 9: "oh i want backwards on chromatic"): left
+  // of an octave down, the octaves mirror backwards
+  Turn(0, -1); Wait(800);
+  Check(fabsf(MiddleCPitch() - 48.f) < .01f && eng->GetReverse(), "a third click down turns it backwards, still an octave below home");
+  Turn(0, -1); Wait(800);
+  Check(fabsf(MiddleCPitch() - 60.f) < .01f && eng->GetReverse(), "then backwards at home: the C key plays a C, backwards");
+  Turn(0, -1); Wait(800);
+  Check(fabsf(MiddleCPitch() - 72.f) < .01f && eng->GetReverse(), "then backwards an octave up (a D's home is under 1x, so it fits under 2x)");
   Turn(0, -1); Wait(20);
   { const bool amber = Amber(led_pth[KidPage::kPthKnob1]); Wait(800);
-    Check(fabsf(MiddleCPitch() - 48.f) < .01f && amber, "and no lower: amber again"); }
+    Check(fabsf(MiddleCPitch() - 72.f) < .01f && eng->GetReverse() && amber, "and no further: amber at the backwards end"); }
+  Turn(0, 2); Wait(800);
+  Check(fabsf(MiddleCPitch() - 48.f) < .01f && eng->GetReverse(), "back right: backwards an octave down");
+  Turn(0, 1); Wait(800);
+  Check(fabsf(MiddleCPitch() - 48.f) < .01f && !eng->GetReverse(), "then forwards an octave down");
   Turn(0, 2); Wait(300); // back up to the octave above
   KeepOver(5); Wait(2500); // controls-24: saved, or the next pick drops it
   Tap(CHOMPI); Tap(Key(3)); Wait(200);
   Tap(CHOMPI); Tap(Key(5)); Wait(200);
   Check(fabsf(page->enc_values_[0] - turned) < 1e-4f, "a kept sound keeps where he turned it");
   Hold(KNOB1_SW, 3100);
-  Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f, "a 1 s hold puts it back in tune");
+  Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f && !eng->GetReverse(), "a 1 s hold puts it back in tune, forwards");
   // the note guide: one key, on every turn
   { auto Col=[](int midi){ for(int sw=7; sw<=31; sw++) if(KidPage::key_map[sw]==midi) return (const float*)led_smt[KidPage::led_map[sw]]; return (const float*)nullptr; };
     auto IsGreen=[](const float* c){ return c && c[1] > .2f && c[0] < .05f && c[2] < c[1]*.5f; };
@@ -3184,7 +3196,20 @@ static void Octaves43(){
     Check(eng->TempLong() && pitched && home < 1.f && fabsf(eng->GetSpeedMagnitude() - 2.f * home) < .002f && !amber,
           "a long D (home under 1x) still goes up an octave from the card");
     Turn(0, 1); Wait(20);
-    Check(Amber(led_pth[KidPage::kPthKnob1]), "and no further"); }
+    Check(Amber(led_pth[KidPage::kPthKnob1]), "and no further");
+    // backwards mirrors it: a home under 1x has all six places
+    Wait(600); Turn(0, -2); Wait(400);
+    Check(fabsf(eng->GetSpeedMagnitude() - home / 2.f) < .002f && !eng->GetReverse(), "two clicks down: an octave below home");
+    Turn(0, -1); Wait(400);
+    Check(fabsf(eng->GetSpeedMagnitude() - home / 2.f) < .002f && eng->GetReverse(), "then backwards, an octave below");
+    Turn(0, -1); Wait(400);
+    Check(fabsf(eng->GetSpeedMagnitude() - home) < .002f && eng->GetReverse(), "backwards at home");
+    Turn(0, -1); Wait(20); const bool amb2 = Amber(led_pth[KidPage::kPthKnob1]); Wait(400);
+    printf("  long D backwards up an octave: %.4f\n", eng->GetSpeedMagnitude());
+    Check(fabsf(eng->GetSpeedMagnitude() - 2.f * home) < .002f && eng->GetReverse() && !amb2, "backwards an octave up, from the card too");
+    Turn(0, -1); Wait(20);
+    Check(Amber(led_pth[KidPage::kPthKnob1]), "and no further: amber at the backwards end");
+    Wait(600); }
   ClearWaiting(); Wait(600);
 }
 // controls-43: the live note (chromatic only).
@@ -3193,6 +3218,51 @@ static int RedKeys(){ int n = 0; for(int sw = 7; sw <= 31; sw++) if(RedOnly(led_
 // Blue flashes on one key over ms (counts blue-on edges).
 static int BlueFlashes(int midi, int ms){ const float* c = NoteLed(midi); int n = 0; bool was = false;
   for(int i = 0; i < ms; i += 10){ const bool b = Blue(c); if(b && !was) n++; was = b; Wait(10); } return n; }
+// controls-43 (Steve Dec 9: "we just want to swap quickly (avoiding any
+// artifacts) not glide"): octave clicks on chromatic keys jump, with a
+// 10 ms crossfade; per-key semitone clicks still slide.
+static float MaxJump(const std::vector<float>& v, size_t a, size_t b){ float m = 0; for(size_t i = a + 1; i < b && i < v.size(); i++) m = fmaxf(m, fabsf(v[i] - v[i-1])); return m; }
+static void OctaveSnap43(){
+  printf("--- controls-43: octave clicks jump (a 10 ms crossfade), no slide ---\n");
+  PowerOn(false);
+  Record(1300); // 220 Hz
+  int c4 = -1; for(int sw = 7; sw <= 31; sw++) if(KidPage::key_map[sw] == 60) c4 = sw;
+  std::vector<float> out; cap = &out;
+  Press((uint16_t)c4); Wait(400);
+  const float home = eng->GetSpeedMagnitude();
+  size_t t0 = out.size();
+  Turn(0, 1); Wait(1);
+  printf("  1 ms after an octave click: knob speed %.4f (target %.4f)\n", eng->speed_glide_, 2.f * home);
+  Check(fabsf(eng->speed_glide_ - 2.f * home) < 1e-4f, "an octave click jumps to the new speed at once (no slide through the notes)");
+  Wait(100);
+  const float before = MaxJump(out, t0 - 9600, t0), during = MaxJump(out, t0, t0 + 1440), after = MaxJump(out, t0 + 2400, out.size());
+  printf("  largest sample step: before %.4f, at the jump %.4f, after %.4f\n", before, during, after);
+  Check(during <= after * 1.1f + 1e-4f, "no click: the crossfade's steps are no bigger than the new pitch's own");
+  // the backwards flip, down from an octave below
+  Turn(0, -2); Wait(300);
+  Check(!eng->GetReverse() && fabsf(eng->GetSpeedMagnitude() - home / 2.f) < .001f, "(an octave below home)");
+  t0 = out.size();
+  Turn(0, -1); Wait(1);
+  Check(eng->speed_glide_ < 0.f && fabsf(eng->speed_glide_ + home / 2.f) < 1e-4f, "the backwards flip jumps too: no stop and wind back");
+  Wait(100);
+  { const float d = MaxJump(out, t0, t0 + 1440), a = MaxJump(out, t0 + 2400, out.size()), b = MaxJump(out, t0 - 9600, t0);
+    printf("  backwards flip: largest step before %.4f, at the flip %.4f, after %.4f\n", b, d, a);
+    Check(d <= fmaxf(a, b) * 1.1f + 1e-4f, "and no click at the flip"); }
+  Release((uint16_t)c4); Wait(300); cap = nullptr;
+  // an A (home over 1x): backwards stops at home, under 2x
+  Turn(0, -1); Wait(300);
+  Check(eng->GetReverse() && fabsf(eng->GetSpeedMagnitude() - home) < .001f, "an A: backwards at home");
+  Turn(0, -1); Wait(20);
+  Check(Amber(led_pth[KidPage::kPthKnob1]) && fabsf(eng->GetSpeedMagnitude() - home) < .001f, "and no octave up backwards (it would pass 2x): amber");
+  Wait(600);
+  ClearWaiting(); Wait(600);
+  // per-key semitones still slide
+  PowerOn(true);
+  Record(1300);
+  Turn(0, 1); Wait(1);
+  Check(fabsf(eng->speed_glide_ - eng->GetSpeedMagnitude()) > 1e-3f, "per-key: a semitone click still slides (about 40 ms)");
+  Wait(300);
+}
 static void LiveNote43(){
   printf("--- controls-43: the sung note lights its key red, then the take's note flashes blue ---\n");
   PowerOn(false);
@@ -3231,7 +3301,7 @@ static void LiveNote43(){
 }
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
-  if(getenv("ONLY8")){ Octaves43(); LiveNote43(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY8")){ Octaves43(); OctaveSnap43(); LiveNote43(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY7")){ Signals42(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY6")){ LoopPlayhead(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3274,6 +3344,7 @@ int main(){
   LoopPlayhead();
   Signals42();
   Octaves43();
+  OctaveSnap43();
   LiveNote43();
   HoldFull();
   ActiveKeyBlue();
