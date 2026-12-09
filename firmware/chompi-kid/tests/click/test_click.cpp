@@ -34,11 +34,14 @@ int main(){
   printf("retrigger: max jump %.5f, level after last retrigger %.4f\n", worst, Peak(rec.size()-2400,rec.size()));
   // 2a. a second key must not turn the first one down (Dec 3: the old
   // 1/sqrt(N) mix-bus gain ducked every held key when another went down).
-  // Two different pitches beat against each other, so over 200 ms the sum
+  // Two different pitches beat against each other, so over 400 ms the sum
   // peaks near the sum of the two levels: ~2x one key, not ~1.41x.
+  // Measured 400 to 800 ms after each key goes down, once the theremin's
+  // swell (80 to 200 ms since controls-35) has finished; it read at 50 to
+  // 200 ms before, inside the swell (Steve Dec 9: "Fix the test").
   { eng.QueueNoteOff(1); Run(4000);
-    size_t ta=rec.size(); eng.QueueNoteOn(3,60); Run(400); const float one=Peak(ta+2400,rec.size());
-    size_t tb=rec.size(); eng.QueueNoteOn(4,61); Run(400); const float two=Peak(tb+2400,rec.size());
+    size_t ta=rec.size(); eng.QueueNoteOn(3,60); Run(1600); const float one=Peak(ta+19200,rec.size());
+    size_t tb=rec.size(); eng.QueueNoteOn(4,61); Run(1600); const float two=Peak(tb+19200,rec.size());
     printf("second key: one key peak %.4f, two keys peak %.4f (ratio %.2f, %s)\n", one, two, two/one,
            two/one > 1.7f ? "PASS no ducking" : "FAIL first key was turned down");
     eng.QueueNoteOff(3); eng.QueueNoteOff(4); Run(4000); eng.QueueNoteOn(1,72); Run(400); }
