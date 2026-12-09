@@ -1157,27 +1157,27 @@ static void Autotune(){
     Release(KNOB1_SW); Wait(60);
     page->SetKeysSpeedKnob(k_on);
     // below the keyboard: a low C# (70 Hz) is tuned so middle C plays C2;
-    // it shows two octaves up, on C4, flashing slow (controls-41)
+    // it shows an octave up, on C3, flashing slow (controls-43)
     Hold(KNOB1_SW, 3100); Wait(1600);
     hz = 70.f; RecordWith(ToneAt, 1300);
     printf("  70 Hz: middle C sounds %.2f\n", MiddleCPitch());
     Turn(0, 1); Turn(0, -1); Wait(20);
     int on=0, off=0, flips=0; bool last=false;
-    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsWhite(Col(60)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
+    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsWhite(Col(48)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
     printf("  C2 (below the keys): on %d, off %d, flips %d in 0.8 s\n", on, off, flips);
     Check(fabsf(MiddleCPitch() - 36.f) < .05f, "a low hum is tuned two octaves below the keyboard's middle C");
-    Check(on > 5 && off > 5 && flips >= 1 && flips <= 3, "a note below the keyboard flashes slow on its key two octaves up");
+    Check(on > 5 && off > 5 && flips >= 1 && flips <= 3, "a note below the keyboard flashes slow on its key an octave up (C2 on C3)");
     // above: a high whistle (1200 Hz, about D6) tunes so middle C plays
-    // C6, above the keyboard: it shows a page down, on C4, flashing fast
+    // C6, above the keyboard: it shows an octave down, on C5, flashing fast
     Hold(KNOB1_SW, 3100); Wait(1600);
     hz = 1200.f; RecordWith(ToneAt, 1300);
     printf("  1200 Hz: middle C sounds %.2f\n", MiddleCPitch());
     Turn(0, 1); Turn(0, -1); Wait(20);
     on=0; off=0; flips=0; last=false;
-    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsWhite(Col(60)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
+    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsWhite(Col(72)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
     printf("  above the keys: on %d, off %d, flips %d in 0.8 s\n", on, off, flips);
     Check(fabsf(MiddleCPitch() - 84.f) < .05f, "a high whistle is tuned an octave above the keyboard's C");
-    Check(on > 5 && off > 5 && flips >= 5, "a note above the keyboard flashes fast on its key two octaves down");
+    Check(on > 5 && off > 5 && flips >= 5, "a note above the keyboard flashes fast on its key an octave down (C6 on C5)");
     ClearWaiting(); Wait(300); // throw the whistle away
     Hold(KNOB1_SW, 3100); Wait(1600); }
   // no pitch: 1x as before

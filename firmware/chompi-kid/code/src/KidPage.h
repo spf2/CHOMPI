@@ -3174,8 +3174,8 @@ namespace chompi
         // pitch (YIN) shifted by knob 1. Chromatic: the note at middle C,
         // so with the autotune that is the C key itself. Per-key: the note
         // the pad plays. A note above the keyboard (C3..C5) lights its key
-        // a page (two octaves) down, flashing fast; below, a page up,
-        // flashing slow (controls-41). No confident pitch, or an empty
+        // an octave down (or as many as it takes), flashing fast; below,
+        // up, flashing slow (LightNote). No confident pitch, or an empty
         // slot -> nothing lights (do not guess).
         // controls-43 (Dec 9, Steve: "leaning white. we had green/amber
         // when you could miss notes. now it seems (mostly?) irrelevant, so
@@ -3211,16 +3211,16 @@ namespace chompi
                 f -= KidEngine::PadShiftForBase(base_midi);
             LightNote((int)roundf(f), bright, bright, bright); // white
         }
-        // One note's key. The keyboard is a two-octave page (controls-41,
-        // Steve Dec 8: the octave fold used only half the keys): home is
-        // C3 to C5 (C5 is the top key at home); a note above shows on its
-        // key two octaves down (as many pages as it takes), flashing
-        // fast; below, two octaves up, flashing slow.
+        // One note's key. The keys are C3 to C5; a note above shows on its
+        // key the fewest octaves down that land on the keyboard (C#5 on
+        // C#4), flashing fast; below, the fewest octaves up, flashing slow
+        // (controls-43, Steve Dec 9: "Make it one octave", the same size
+        // as a knob 1 octave click; controls-41 moved it two octaves).
         void LightNote(int midi, float r, float g, float b)
         {
             uint32_t flash_ms = 0;
-            while(midi > kGuideHighMidi) { midi -= 24; flash_ms = kGuideFastFlashMs; }
-            while(midi < kGuideLowMidi)  { midi += 24; flash_ms = kGuideSlowFlashMs; }
+            while(midi > kGuideHighMidi) { midi -= 12; flash_ms = kGuideFastFlashMs; }
+            while(midi < kGuideLowMidi)  { midi += 12; flash_ms = kGuideSlowFlashMs; }
             if(flash_ms != 0 && (now_ / flash_ms) % 2 == 1)
                 r = g = b = 0.f; // the off half of the flash
             for(int sw = 7; sw <= 31; sw++)
