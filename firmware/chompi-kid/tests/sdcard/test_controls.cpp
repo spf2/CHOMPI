@@ -61,6 +61,11 @@ static bool IsKnobSw(uint16_t id){ return id==KNOB1_SW || id==KNOB2_SW || id==(u
 static void Press(uint16_t id){ page->OnButton(id, 1, false); if(IsKnobSw(id)) Wait(350); }
 static void Release(uint16_t id){ page->OnButton(id, 0, false); }
 static void Tap(uint16_t id){ Press(id); Wait(60); Release(id); Wait(60); }
+static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
+static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
+// controls-42: amber = your mistake, red alone = recording or a fault.
+static bool Amber(const float* c){ return c[0] > .9f && c[1] > .3f && c[1] < .6f && c[2] == 0.f; }
+static bool RedOnly(const float* c){ return c[0] > .5f && c[1] == 0.f && c[2] == 0.f; }
 static void Hold(uint16_t id, int ms){ Press(id); Wait(ms); Release(id); Wait(60); }
 static void Spin(int knob, int steps, int ms){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(ms); } }
 // Hold yellow, tap the white key of layer i (controls-23), let go.
@@ -584,21 +589,16 @@ static void Layers(){
   MuteAll();
   Check(!page->LoopCanGo(), "with every level off there's nothing to send");
   ToggleLayers({0});
-  // Nine levels at most: the two oldest merge, exactly as heard.
+  // Nine levels at most (controls-42): a 10th records nothing; yellow
+  // blinks amber twice and the loop is untouched.
   while(eng->GetLoopLayerCount() < 9){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
   Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopLayersOn() == 9, "the first loop + 8 layers");
-  { std::vector<int16_t> heard(eng->loop_.Length() * 2); eng->MixdownLoop(heard.data());
-    const int16_t* second = eng->GetLoopLevelMem(1);
-    Tap(LOOP); Wait(30);
-    std::vector<int16_t> after(eng->loop_.Length() * 2);
-    // what's heard below the new layer: everything but the new (silent) layer
-    float g[9]; eng->LayerTargets(g);
-    int maxd = 0;
-    for(size_t j = 0; j < after.size(); j++){ float v = 0; for(int i = 0; i < 8; i++) v += g[i] * eng->GetLoopLevelMem(i)[j];
-      maxd = std::max(maxd, abs((int)lroundf(v / .9f) - heard[j])); }
-    Wait(450); Tap(LOOP); Wait(100);
-    printf("  after the merge: largest change in what's heard %d (of 32768)\n", maxd);
-    Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopLevelMem(0) == second && maxd < 40, "a 9th layer merges the two oldest, sounding the same"); }
+  { const int16_t* first = eng->GetLoopLevelMem(0);
+    Press(LOOP); Wait(60); Release(LOOP); Wait(20);
+    const bool amber = Amber(led_pth[KidPage::kPthLoop]);
+    Wait(600);
+    Check(amber && eng->GetLoopLayerCount() == 9 && eng->GetLoopLevelMem(0) == first && !eng->IsLoopRecording() && eng->IsLoopPlaying(),
+          "a 10th layer records nothing: yellow blinks amber, the 9 stay as they were"); }
   // At empty, yellow starts a new loop and the old one is gone.
   MuteAll();
   Check(eng->IsLoopSilent(), "all muted");
@@ -724,9 +724,11 @@ static void Knobs(){
   // controls-41: with a sound on CHOMPI, empty keys glow faintly (save here).
   Check(e[0] == 0.f && e[2] <= .121f && f[2] > e[2] * 2.f, "lit means full: empty keys dark or a faint save glow, kept ones lit");
   Wait(5200);
-  Press(Key(12)); Wait(100);
-  { const float* c = led_smt[KidPage::led_map[Key(12)]];
-    Check(c[0] + c[1] + c[2] == 0.f, "per-key: an empty pad doesn't flash when tapped"); }
+  Press(Key(12));
+  { const float* c = led_smt[KidPage::led_map[Key(12)]]; int amber = 0, other = 0;
+    for(int i = 0; i < 100; i += 10){ Wait(10); if(Amber(c)) amber++; else if(!Dark(c)) other++; }
+    // controls-42: it says "nothing here" with amber, and nothing else.
+    Check(amber > 0 && other == 0, "per-key: an empty pad blinks amber when tapped, nothing else"); }
   bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f) any=true;
   Release(Key(12)); Wait(500);
   Check(!any, "per-key: an empty pad is silent");
@@ -779,8 +781,6 @@ static void Knobs(){
 extern bool g_fail_writes;
 static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
 static bool BlueSoon(const float* c){ for(int i = 0; i < 2100; i++){ if(Blue(c)) return true; Wait(1); } return false; }
-static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
-static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
 static bool DimGreen(const float* c){ return c[0] == 0.f && c[1] > .2f && c[1] < .5f && c[2] < c[1]; }
 static bool DimBlue(const float* c){ return c[0] == 0.f && c[2] > .2f && c[2] < .5f && c[1] < c[2]; }
 static bool FullGreen(const float* c){ return c[0] == 0.f && c[1] > .9f; }
@@ -911,8 +911,10 @@ static void KeepLights(){
   Record(1200);
   g_fail_writes = true;
   KeepOn(6); Wait(300);
-  const float* f = led_smt[KidPage::led_map[Key(6)]];
-  Check(f[0] > .5f && f[2] == 0.f && led_pth[KidPage::kPthChompi][0] > .5f, "a failed write turns the key and CHOMPI red, not solid blue");
+  { const float* f = led_smt[KidPage::led_map[Key(6)]]; int on = 0, off = 0;
+    for(int i = 0; i < 1400; i += 20){ Wait(20); if(RedOnly(f)) on++; else if(Dark(f)) off++; }
+    Check(on > 5 && off > 5 && eng->TempWaiting() && eng->GetTempOrigin() < 0,
+          "a failed write: the key blinks red slowly (a fault), and the take stays unsaved on CHOMPI"); }
   g_fail_writes = false; Wait(3000);
 }
 
@@ -2044,7 +2046,7 @@ static void LayerVol(){
   Tap(CHOMPI); Press(Key(4)); Wait(60); Release(Key(4)); Wait(800);
   Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerVol(0) - 1.3f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .02f,
         "a kept loop comes back with each layer's volume");
-  // A layer at no volume merges cleanly (the 9th layer folds the oldest two).
+  // A layer can go silent, and holding knob 6 puts it back.
   Press(PLAY); Wait(100); Press(LayerKey(1)); Wait(700); Release(LayerKey(1)); Release(PLAY); Wait(100);
   Press(KNOB6_SW); Wait(50); Turn(5, -100); Release(KNOB6_SW); Wait(100);
   Check(eng->GetLayerVol(1) < .005f && eng->GetLoopLayerGain(1) < .005f, "a layer can go silent");
@@ -2194,10 +2196,10 @@ static void LastSpare(){
   Check(eng->TempWaiting() && eng->GetTempOrigin() < 0 && !eng->SlotHasRecording(24), w);
   Send(); Press(Key(24));
   const float* k = led_smt[KidPage::led_map[Key(24)]];
-  int red = 0, dark = 0; for(int i = 0; i < 1600; i++){ Wait(1); if(!(i % 20)){ if(k[0] > .5f && k[2] == 0.f) red++; else if(Dark(k)) dark++; } }
+  int amber = 0, red = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 10)){ if(Amber(k)) amber++; else if(RedOnly(k)) red++; } }
   Release(Key(24)); Wait(1500);
-  snprintf(w, sizeof w, "%s: sending to the last dark key keeps nothing; it flashes red, fast", m);
-  Check(!eng->SlotHasRecording(24) && eng->TempWaiting() && red > 5 && dark > 5, w);
+  snprintf(w, sizeof w, "%s: sending to the last dark key keeps nothing; it blinks amber twice", m);
+  Check(!eng->SlotHasRecording(24) && eng->TempWaiting() && amber >= 6 && amber <= 24 && red == 0, w);
   KeepOver(5); Wait(2500);
   snprintf(w, sizeof w, "%s: a 2 s hold over a lit key still saves", m);
   Check(eng->GetTempOrigin() == 5, w);
@@ -3036,8 +3038,79 @@ static void LoopBreath(){
   printf("  kept: green %.2f to %.2f\n", lo2, hi2);
   Check(!eng->LoopUnkept() && lo2 > .15f, "kept on a key: steady again (only the beat pulse)");
 }
+
+// controls-42 (Dec 9): two failure signals. A quick amber double blink on
+// the pressed button = nothing happened (his mistake). A slow red blink for
+// ~2 s = something broke that isn't his fault.
+static int AmberBlinks(const float* c){ int edges = 0; bool was = false;
+  for(int i = 0; i < 500; i += 10){ Wait(10); const bool a = Amber(c); if(a && !was) edges++; was = a; } return edges; }
+static void Signals42(){
+  printf("--- controls-42: amber = nothing happened, slow red = a fault ---\n");
+  // Per-key, an empty pad: amber twice, then dark.
+  PowerOn(true);
+  { const float* k = led_smt[KidPage::led_map[Key(3)]];
+    Press(Key(3)); const int n = AmberBlinks(k); Release(Key(3)); Wait(100);
+    Check(n == 2 && Dark(k), "per-key: an empty pad blinks amber twice, then goes dark"); }
+  // A full pad plays as before: no amber.
+  Record(1200); KeepOn(0); Wait(2500);
+  { const float* k = led_smt[KidPage::led_map[Key(0)]];
+    Press(Key(0)); const int n = AmberBlinks(k); Release(Key(0)); Wait(100);
+    Check(n == 0, "a full pad plays, no amber"); }
+  // One sound: CHOMPI empty, then a dark key.
+  PowerOn(false);
+  { Send(); const float* k = led_smt[KidPage::led_map[Key(8)]];
+    Press(Key(8)); const int n = AmberBlinks(k); Release(Key(8)); Wait(3000);
+    Check(n == 2 && !eng->SlotHasRecording(8), "CHOMPI empty, then a dark key: amber twice, nothing saved"); }
+  // Blue with no loop.
+  { const float* b = led_pth[KidPage::kPthPlay];
+    Press(PLAY); Wait(60); Release(PLAY); const int n = AmberBlinks(b);
+    Check(n == 2 && eng->IsLoopEmpty(), "blue with no loop blinks amber twice"); }
+  // A long take the card can't hold: CHOMPI blinks red, slowly.
+  ArmHF(); Wait(500); in_amp=.3f; Wait(8500);
+  Check(eng->IsRecording() && eng->lt_spill_, "(a long take, on the card)");
+  g_fail_writes = true;
+  { const float* c = led_pth[KidPage::kPthChompi]; int on = 0, off = 0; bool failed = false, song = true;
+    for(int i = 0; i < 2400; i += 20){ Wait(20); uint32_t until = 0; bool sg = false;
+      if(eng->LongFailedRecently(daisy::System::GetNow(), &sg, &until)){ failed = true; song = sg;
+        if(RedOnly(c)) on++; else if(c[0] == 0.f) off++; } }
+    printf("  long take fault: CHOMPI red %d, off %d\n", on, off);
+    Check(failed && !song && on > 5 && off > 5 && !eng->IsRecording(), "a long take the card can't write: recording stops, CHOMPI blinks red slowly"); }
+  g_fail_writes = false; in_amp = 0; Wait(2500);
+  // A key whose sound file is gone: it blinks red when pressed.
+  PowerOn(true);
+  ArmHF(); Wait(500); in_amp=.3f; Wait(9000); Tap(CHOMPI); in_amp=0; Wait(800);
+  KeepOn(3); Wait(1500);
+  Check(eng->SlotLong(3) && FileExists("kid_04.wav"), "(a long sound kept on a key)");
+  ClearWaiting(); Wait(300);
+  f_unlink("kid_04.wav");
+  { const float* k = led_smt[KidPage::led_map[Key(3)]]; int on = 0, off = 0;
+    Press(Key(3)); for(int i = 0; i < 1400; i += 20){ Wait(20); if(RedOnly(k)) on++; else if(Dark(k)) off++; } Release(Key(3)); Wait(800);
+    printf("  missing file: key red %d, off %d\n", on, off);
+    Check(on > 5 && off > 5, "a key whose sound won't load blinks red slowly"); }
+  // No card at boot: every key blinks red where the smile would be.
+  memset(g_card.data(), 0, g_card.size());
+  f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
+  f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
+  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  hw.toggle = false; hw.batt_level = Hardware::HIGH;
+  page->Init(eng, &hw);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->SetLongMem(lring.data(), lscratch.data());
+  eng->SetCardOk(false);
+  eng->BeginSlotLoad();
+  { int all_red = 0, all_dark = 0, white = 0;
+    for(int t = 0; t < 2500; t += 20){ Wait(20); int r = 0, d = 0;
+      for(int sw = 7; sw <= 31; sw++){ const float* c = led_smt[KidPage::led_map[sw]]; if(RedOnly(c)) r++; else if(Dark(c)) d++; if(White(c)) white++; }
+      if(r == 25) all_red++; else if(d == 25) all_dark++; }
+    const float* e = led_pth[KidPage::kBootEyePthL];
+    printf("  no card: all keys red %d frames, all dark %d, white %d\n", all_red, all_dark, white);
+    Check(all_red > 5 && all_dark > 5 && white == 0, "no card at boot: every key blinks red in place of the smile");
+    Wait(100); (void)e; }
+  Check(!eng->CardOk(), "(the engine knows the card is bad)");
+}
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
+  if(getenv("ONLY7")){ Signals42(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY6")){ LoopPlayhead(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY4")){ Controls40(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3077,6 +3150,7 @@ int main(){
   Discard();
   SilentLoop();
   LoopPlayhead();
+  Signals42();
   HoldFull();
   ActiveKeyBlue();
   LoopOrSound();

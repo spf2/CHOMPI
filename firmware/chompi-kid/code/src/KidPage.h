@@ -463,13 +463,16 @@ namespace chompi
                                 return true;
                             }
                             // A dark key: CHOMPI's sound is kept there at
-                            // once. Nothing on CHOMPI: nothing happens.
+                            // once. Nothing on CHOMPI: nothing happens, and
+                            // the key blinks amber (controls-42).
                             if(!CanKeep())
+                            {
+                                Nope((int)led_map[buttonID], false);
                                 return true;
+                            }
                             if(LastDarkKey(slot))
                             {
-                                refuse_key_ = (int)buttonID;
-                                refuse_until_ = now + kRefuseMs;
+                                Nope((int)led_map[buttonID], false);
                                 return true;
                             }
                             SendToDarkKey(slot, (int)buttonID);
@@ -481,7 +484,10 @@ namespace chompi
                         if(engine_->SlotHasRecording(slot))
                         {
                             if(send_loop_ && !can_send)
+                            {
+                                Nope((int)led_map[buttonID], false);
                                 return true;
+                            }
                             // Over a sound (or, CHOMPI empty, clearing it):
                             // the key drains, then fills, while held.
                             store_pending_ = true;
@@ -494,14 +500,13 @@ namespace chompi
                             SendHoldColours(slot, send_old_, send_new_);
                             return true;
                         }
-                        if(!can_send)
-                            return true; // nothing on CHOMPI to send
-                        if(LastDarkKey(slot))
+                        if(!can_send || LastDarkKey(slot))
                         {
-                            // controls-25: one key always stays dark, so
-                            // CHOMPI can always be emptied. It flashes red.
-                            refuse_key_ = (int)buttonID;
-                            refuse_until_ = now + kRefuseMs;
+                            // Nothing to send, or controls-25: one key
+                            // always stays dark, so CHOMPI can always be
+                            // emptied. It blinks amber (controls-42; it
+                            // flashed red, which is recording's colour).
+                            Nope((int)led_map[buttonID], false);
                             return true;
                         }
                         SendToDarkKey(slot, (int)buttonID);
@@ -551,6 +556,15 @@ namespace chompi
                     // A kept loop, a long take on a key or on CHOMPI
                     // (controls-38) plays from the card.
                     const int stream_ch = engine_->ClaimNoteStream(midi);
+                    // controls-42: a long sound or loop on this key whose
+                    // file won't open is a fault (slow red); an empty pad
+                    // in per-key plays nothing (amber), unless the press
+                    // starts a loop.
+                    if(stream_ch < 0 && engine_->StreamOpenFailed())
+                        Fault((int)led_map[buttonID], false);
+                    else if(engine_->PadIsSilent(midi) && !engine_->IsLoopArmed()
+                            && !engine_->IsLoopRecording())
+                        Nope((int)led_map[buttonID], false);
                     engine_->QueueNoteOn((int)buttonID, midi, stream_ch);
                 }
                 else if(released)
@@ -622,8 +636,15 @@ namespace chompi
                     // layers, does nothing. A loop peeled to silence is no
                     // loop (controls-21).
                     const uint32_t tap_max = engine_->GetLoopLayerCount() > 0 ? kLayerShowMs : kTapMaxMs;
-                    if(!gesture && now - play_press_time_ < tap_max && !engine_->IsLoopSilent())
-                        engine_->ToggleLoopPlay();
+                    if(!gesture && now - play_press_time_ < tap_max)
+                    {
+                        // controls-42: no loop to play or stop (none, still
+                        // armed, or every layer off): blue blinks amber.
+                        if(engine_->IsLoopEmpty() || engine_->IsLoopSilent() || engine_->IsLoopArmed())
+                            Nope(kPthPlay, true);
+                        else
+                            engine_->ToggleLoopPlay();
+                    }
                 }
                 return true;
             }
@@ -1597,7 +1618,10 @@ namespace chompi
                 engine_->DropMutedLayers();
             yellow_layer_started_ = false;
             if(engine_->LoopLocked())
+            {
+                Nope(kPthLoop, true); // controls-42: busy saving or loading
                 return;
+            }
             const KidLoopState ls = engine_->GetLoopState();
             const bool heard = LoopCanGo();
             if(heard && engine_->IsLoopStopping())
@@ -1661,8 +1685,12 @@ namespace chompi
         {
             // controls-26: while the loop goes to or comes back from a key,
             // yellow waits (its layers are being written or read).
+            // controls-42: and says so, amber.
             if(engine_->LoopLocked())
+            {
+                Nope(kPthLoop, true);
                 return;
+            }
             switch(engine_->GetLoopState())
             {
                 // controls-34 (Steve: "yeah"): what yellow starts, the
@@ -1679,6 +1707,14 @@ namespace chompi
                     // playing loop takes a layer.
                     if(engine_->IsLoopSilent() || engine_->IsLoopStopping())
                         engine_->StartLoopRecord();
+                    else if(engine_->LoopLayersFull())
+                    {
+                        // controls-42 (Steve Dec 8: "adding another loop
+                        // should be a failure instead"): nine layers on is
+                        // the most. Yellow blinks amber; nothing records.
+                        Nope(kPthLoop, true);
+                        return;
+                    }
                     else
                         engine_->StartOverdub(true); // muted layers go once it's sure (LoopTap)
                     FocusLoop();
@@ -3385,6 +3421,85 @@ namespace chompi
             }
         }
 
+        // ---- controls-42: two failure signals (Dec 8, Steve: "ok blinking
+        // amber", "let's using blinking red for longer to indicate some
+        // kind of 500-like error that's not the users mistake") ----
+        // Amber double blink on what he pressed: that did nothing (an
+        // empty pad, nothing to save, the last dark key, a 10th layer,
+        // the loop busy). Slow red blink for kFaultMs on what's involved:
+        // something broke that isn't his fault (the card). Solid red is
+        // recording only.
+        struct Signal
+        {
+            int led = -1;
+            bool pth = false;
+            uint32_t start = 0;
+        };
+        Signal nope_, fault_;
+        static constexpr float kNopeR = 1.f, kNopeG = .45f, kNopeB = 0.f; // amber
+        static const uint32_t kNopeBlinkMs = 90;   // on, off, on, off: 360 ms
+        static const uint32_t kFaultOnMs = 400;    // red 400 ms, dark 200 ms, three times
+        static const uint32_t kFaultPeriodMs = 600; // (a 7 s take's last second flickers at 100 ms)
+        void Nope(int led, bool pth)
+        {
+            nope_.led = led;
+            nope_.pth = pth;
+            nope_.start = daisy::System::GetNow();
+        }
+        void Fault(int led, bool pth)
+        {
+            fault_.led = led;
+            fault_.pth = pth;
+            fault_.start = daisy::System::GetNow();
+        }
+        // Whether a fault ending at `until` is in a red part of its blink.
+        bool FaultOn(uint32_t until) const
+        {
+            const int32_t left = (int32_t)(until - now_);
+            const uint32_t el = left >= (int32_t)KidEngine::kFaultMs ? 0 : KidEngine::kFaultMs - (uint32_t)left;
+            return (el % kFaultPeriodMs) < kFaultOnMs;
+        }
+        void SetSignal(const Signal& g, float r, float gr, float b)
+        {
+            if(g.pth)
+                SetPthLedFloat(g.led, r, gr, b);
+            else
+                SetSmtLedFloat(g.led, r, gr, b);
+        }
+        uint32_t SignalAge(const Signal& g) const
+        {
+            const int32_t d = (int32_t)(now_ - g.start);
+            return d < 0 ? 0u : (uint32_t)d;
+        }
+        void DrawSignals()
+        {
+            bool song = false;
+            uint32_t until = 0;
+            if(engine_->LongFailedRecently(now_, &song, &until))
+            {
+                SetPthLedFloat(song ? kPthLoop : kPthChompi, FaultOn(until) ? 1.f : 0.f, 0.f, 0.f);
+            }
+            if(fault_.led >= 0)
+            {
+                const uint32_t el = SignalAge(fault_);
+                if(el >= KidEngine::kFaultMs)
+                    fault_.led = -1;
+                else
+                    SetSignal(fault_, (el % kFaultPeriodMs) < kFaultOnMs ? 1.f : 0.f, 0.f, 0.f);
+            }
+            if(nope_.led >= 0)
+            {
+                const uint32_t el = SignalAge(nope_);
+                if(el >= 4 * kNopeBlinkMs)
+                    nope_.led = -1;
+                else
+                {
+                    const float k = (el / kNopeBlinkMs) % 2 == 0 ? 1.f : 0.f;
+                    SetSignal(nope_, kNopeR * k, kNopeG * k, kNopeB * k);
+                }
+            }
+        }
+
         // Compose the frame, then ALWAYS send it. The boot phases (slot-load
         // bar, rainbow, smile) return early out of
         // ComposeLeds. Before Dec 3 that early return also skipped
@@ -3395,6 +3510,7 @@ namespace chompi
         void DrawLeds()
         {
             ComposeLeds();
+            DrawSignals();
             DrawBattWarning();
             fill_led_data();
         }
@@ -3613,6 +3729,17 @@ namespace chompi
                     }
                     SetPthLedFloat(kBootEyePthL, er * fade, eg * fade, eb * fade);
                     SetPthLedFloat(kBootEyePthR, er * fade, eg * fade, eb * fade);
+                    // controls-42: no card, or one that won't read. Every
+                    // key blinks red, slowly (a fault), in place of the
+                    // mouth: nothing will save. The eyes still show the
+                    // battery.
+                    if(!engine_->CardOk())
+                    {
+                        const float on = ((boot_el - smile_start) % kFaultPeriodMs) < kFaultOnMs ? fade : 0.f;
+                        for(int i = 0; i < 25; i++)
+                            SetSmtLedFloat(i, on, 0.f, 0.f);
+                        return;
+                    }
                     const uint32_t mouth = FaceMouth(BootBattLevel());
                     for(int sw = 7; sw <= 31; sw++)
                     {
@@ -3785,18 +3912,6 @@ namespace chompi
                 hold_loop = hold_chompi;
                 hold_chompi = -1.f;
             }
-            if(refuse_key_ >= 0)
-            {
-                if((int32_t)(refuse_until_ - now_) <= 0)
-                    refuse_key_ = -1;
-                else
-                {
-                    // Fast, like the note guide past the keyboard: "no".
-                    const bool on = ((refuse_until_ - now_) / kRefuseFlashMs) % 2 == 0;
-                    SetSmtLedFloat(led_map[refuse_key_], on ? 1.f : 0.f, 0.f, 0.f);
-                }
-            }
-
             // Keeping a sound (Dec 4, Steve: "the key should turn blue, like
             // the blue sample moved. both blink until write is done, then
             // key turn solid"): the key goes blue at once and blinks with
@@ -3859,8 +3974,9 @@ namespace chompi
                 if(res == KidEngine::StoreResult::FAIL
                    && res_slot >= 0 && res_slot < 25 && now_ < res_until)
                 {
-                    SetSmtLedFloat(led_map[slot_swid_[res_slot]], 1.f, 0.f, 0.f);
-                    store_failed = true;
+                    // controls-42: a fault blinks red, slowly.
+                    const float on = FaultOn(res_until) ? 1.f : 0.f;
+                    SetSmtLedFloat(led_map[slot_swid_[res_slot]], on, 0.f, 0.f);
                 }
             }
 
@@ -3889,7 +4005,8 @@ namespace chompi
             // kept) > loop picked (green) > off.
             // A failed settings save (kid_meta.dat) also shows solid red
             // for 3 s: otherwise it would be invisible until the next boot.
-            if(engine_->MetaSaveFailedRecently(now_))
+            uint32_t meta_until = 0;
+            if(engine_->MetaSaveFailedRecently(now_, &meta_until))
                 store_failed = true;
             // Recording: solid red, blinking fast in the last second
             // before the 7 s buffer is full. When it fills, the red goes
@@ -3924,8 +4041,8 @@ namespace chompi
                     f = 1.f;
                 SetPthLedFloat(kPthChompi, f, 0.f, 0.f);
             }
-            else if(store_failed)
-                SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+            else if(store_failed) // controls-42: the settings save, a fault
+                SetPthLedFloat(kPthChompi, FaultOn(meta_until) ? 1.f : 0.f, 0.f, 0.f);
             else if(travel_chompi >= 0.f)
             {
                 // The travelling blink: dark until it arrives, or bright
@@ -4389,14 +4506,12 @@ namespace chompi
         static const uint32_t kChompiRedMs = 400;     // a CHOMPI hold fades to red over the last 0.4 s before it records (controls-32)
         static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: one brings, two send, three arm hands-free (controls-33)
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds: CHOMPI then a key with a sound (clear, or keep over it)
-        static const uint32_t kRefuseMs = 600;        // the spare dark key flashes red this long (controls-25)
         static const uint32_t kTravelFirstMs = 150;   // controls-33: the travelling blink sits on its start this long...
         static const uint32_t kTravelStepMs = 30;     // ...then moves a white key each
         static const uint32_t kTravelArriveMs = 200;  // CHOMPI lit when it arrives
         static const uint32_t kPourMs = 300;          // a dark key fills as a sound is sent to it
         static constexpr float kBeatPulse = .25f;     // yellow's beat pulse: this much of each beat
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
-        static const uint32_t kRefuseFlashMs = 100;   // the spare key won't take a save: fast red (controls-25)
         static const uint32_t kLayerShowMs = 500;     // yellow and blue: shorter is a tap; from here blue's layer keys light, yellow's red fill starts, and the release does nothing
         static const uint32_t kSelectWindowMs = 3000; // CHOMPI tap -> key window (Steve Dec 5: 3 s, was 5 s)
         static constexpr float kFilterFloor = .01f;   // filter page knob minimum
@@ -4647,8 +4762,6 @@ namespace chompi
         float rewind_p0_ = 0.f;
         uint32_t rewind_start_ = 0;
         float rewind_old_[3] = {0.f, 0.f, 0.f}, rewind_new_[3] = {0.f, 0.f, 0.f};
-        int refuse_key_ = -1;          // the spare dark key, flashing red
-        uint32_t refuse_until_ = 0;
         bool loop_swallow_ = false;    // yellow pressed while sending: nothing
         uint32_t store_blink_until_ = 0;
         uint32_t store_blink_start_ = 0; // blink phase starts on (blue)

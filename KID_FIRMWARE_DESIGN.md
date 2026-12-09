@@ -3,8 +3,8 @@
 **For:** George, age 4: musically inclined, new to instruments, impatient.
 **Hardware:** CHOMPI sampler (Chase Bliss / CHOMPI Club), Daisy Seed (STM32H750, 64 MB SDRAM).
 **Source:** `CHOMPI-Club/CHOMPI` (MIT); this firmware lives in `firmware/chompi-kid`.
-**This document:** how the firmware works today, as of branch `chompi-kid-study-40` (build tag `controls-41`, Dec 7, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
-**Status:** `main` has PRs 3 to 8 (through controls-38). `chompi-kid-fades-39` (PR 9) adds controls-39 (fades on press and turn, 3 s knob resets with a fill light); `chompi-kid-study-40` is built on it and adds controls-40 (a CHOMPI hold stops a playing loop, the usability study's fixes, a smaller build) and controls-41 (one CHOMPI tap, then the key decides: save, bring or write over; two taps clear). Nothing past controls-30 has run on a device yet (no binary has been made from it).
+**This document:** how the firmware works today, as of branch `chompi-kid-signals-42` (build tag `controls-42`, Dec 9, 2026). Where it and the code disagree, the code wins and this document should be fixed. The decisions that led here, with Steve's words and dates, are in the History at the end.
+**Status:** `main` has PRs 3 to 10 (through controls-41). `chompi-kid-signals-42` adds controls-42: a quick amber double blink when a press does nothing and a slow red blink when something breaks (section 8). Nothing past controls-30 has run on a device yet (no binary has been made from it).
 **Goal (Steve):** easy enough to hand to a 4-year-old, while keeping the real functions: recording, editing sounds, and making loops. A Christmas present, with a plan to grow it later into levels he can work through.
 
 ---
@@ -69,7 +69,7 @@ CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or n
 
 ### One tap, then a key
 After one tap the keys with a sound light steady for 3 s (dim blue for a sound, dim green for a loop; the key whose sound is on CHOMPI full blue), and CHOMPI blinks crisp if it holds a sound. No key blinks in those 3 s: in per-key mode the take's pad holds steady at full. While CHOMPI holds a sound, the dark keys it could go to glow a faint steady blue (not the last dark key, which must stay empty); the glow ends with the 3 s. A key pressed in those 3 s lights at once: a lit key goes to its own colour at full until 0.5 s, when a hold starts to drain it. Then the key decides:
-- **A dark key:** CHOMPI's sound is kept there at once. The blink runs from CHOMPI into the key, which fills with blue over 0.3 s as CHOMPI dims (the pour), then blinks until the card write is done. With CHOMPI empty, nothing happens. **The last dark key** flashes red: one key always stays empty, so 24 of the 25 keys hold sounds.
+- **A dark key:** CHOMPI's sound is kept there at once. The blink runs from CHOMPI into the key, which fills with blue over 0.3 s as CHOMPI dims (the pour), then blinks until the card write is done. With CHOMPI empty, nothing happens and the key blinks amber twice. **The last dark key** blinks amber twice and keeps nothing: one key always stays empty, so 24 of the 25 keys hold sounds.
 - **A lit key, let go within 0.5 s:** its sound (with its trims, pitch, fades, volume and speed) comes to CHOMPI; a blue blink runs from the key along the white keys to CHOMPI. It happens on the release, since a hold means something else. The key keeps its original until something is written over it.
 - **A green (loop) key, let go within 0.5 s:** the loop goes back into the looper (section 6); the blink runs to yellow.
 - **A lit key, held 2 s:** CHOMPI's sound goes over it. From 0.5 s the key's colour drains, then CHOMPI's pours in. Let go after the drain starts and it runs back, twice as fast, with nothing written and nothing brought. With CHOMPI empty, the hold clears the key (it drains over the 1.5 s).
@@ -145,7 +145,7 @@ The looper holds one loop of up to 12 s, as up to 9 levels (the first take plus 
 - **Auto beat:** on the first take only, each note slides 75% of the way to the nearest half beat (5 ms crossfades; moves under 20 ms skipped; a note over one still ringing isn't moved). Yellow flashes bright green when it does. Hold blue + knob 1 sets how far, 0 (off, the take as played) to 100%: heard at once while the loop is still its first take; after the first layer it is the setting for the next loop. It is kept with the loop on its key.
 - **Metronome:** knob 1's light blinks red on the beat while a loop records. No sound.
 - **Layers:** tap yellow on a playing loop to record a layer at once; tap again to stop it. Two quick taps on a playing loop just start a layer and stop it (kept); they never clear a playing loop.
-- **Hold blue (the loop's mixer):** the white keys from the left show the levels (bright green on, dim muted). Tap one to mute or unmute it; hold one 0.6 s to pick it (it brightens, the others step back) for its own volume (knob 6) and effects (knob 4). A new layer drops the muted ones; with 9 full, the two oldest merge as heard. The knobs turned while blue is held set the loop (knob 1 beat, knob 6 volume, big knob fade), as in section 5. Holding yellow does nothing.
+- **Hold blue (the loop's mixer):** the white keys from the left show the levels (bright green on, dim muted). Tap one to mute or unmute it; hold one 0.6 s to pick it (it brightens, the others step back) for its own volume (knob 6) and effects (knob 4). A new layer drops the muted ones; with 9 full, yellow blinks amber twice and records nothing (controls-42). The knobs turned while blue is held set the loop (knob 1 beat, knob 6 volume, big knob fade), as in section 5. Holding yellow does nothing.
 - **Fresh loop:** blue stops the loop (a tape wind-down; blue again winds up). Yellow on a stopped loop waits 0.4 s for a second tap, then arms a fresh loop and the old one is gone (keep it on a key first). Muting every layer also lets yellow start fresh.
 - **Clear the loop:** stop it with blue (or while it winds down), then two quick yellow taps (within 0.4 s), as two CHOMPI taps empty CHOMPI. The loop and its layers are gone and no new loop arms; a key it was kept on keeps its copy. On a playing loop two quick taps are a layer, not a clear (Steve Dec 8: "Clear only when stopped").
 - **Send the loop to a key:** tap CHOMPI, then yellow: yellow blinks green and the window runs 3 s from the yellow tap; a dark key takes it at once, a lit key after a 2 s hold (it drains, then fills green). The loop stays on yellow, and CHOMPI's sound stays on CHOMPI. A layer recording when yellow is tapped is ended and kept first. With no loop to send, yellow just closes the window and does what a yellow tap does. Yellow again closes the send. The key gets `kid_NN.wav` (the mix as heard, effects rendered) and `kid_NN.lay` (every level, its mutes, volumes, effects, trim, beat, tempo, fade).
@@ -172,13 +172,18 @@ Five effects, in this order (a tap steps to the next): **echo** (ping-pong delay
 |---|---|
 | Blue | A sound (sample): on CHOMPI, on a key, the tape head on a sound. Faint and steady on a dark key after a CHOMPI tap: CHOMPI's sound can go here. |
 | Green | A loop: yellow, loop keys, layer keys, the tape head on the loop. |
-| Red | Recording (CHOMPI, yellow), or "no" (the last dark key). Yellow red and white by turns: the song is recording. |
+| Red | Solid: recording (CHOMPI, yellow). Yellow red and white by turns: the song is recording. Blinking slowly for ~2 s: something broke (below). |
 | White | Empty CHOMPI while a 2 s hold clears a key, a knob filling toward its reset and the reset flash, the waveform. |
 | Yellow | Trim brackets and knobs 2/3. |
-| Amber | Pitch between notes. |
+| Amber | Pitch between notes. A quick double blink on a button: that press did nothing (below). |
 
 - **Movement:** slow breathing = waiting for you (an unkept take on CHOMPI in blue, an unkept loop on yellow in green); crisp quick blink = do something now (CHOMPI while the keys are open after a tap, or a write in progress); keys never blink just because the keys are open; travelling blink = a sound moving; fill / drain = a key taking or losing a sound.
-- **Boot face:** after a chaotic rainbow on the white keys, a face shows the battery: smile with green eyes (fine), straight mouth with amber eyes (low), frown with blinking red eyes (empty, shutting down). Eyes breathe while charging. Any key ends it.
+- **Two failure signals** (controls-42, Steve Dec 8: "is there a visual language for a failed command", "ok blinking amber", "let's using blinking red for longer to indicate some kind of 500-like error that's not the users mistake", then "Yes, new PR"). Solid red still means recording, and only that.
+  - **Amber, a quick double blink on the button he pressed (90 ms on, off, on, off):** nothing happened, and it's about what he did. An empty per-key pad; CHOMPI tapped empty, then a dark key; blue with no loop, or a silent or armed one; a save onto the last dark key; yellow while a loop is saving or loading (blue still stops and starts it then, so it gets no amber); a 10th loop layer (nothing records, and the nine stay as they were).
+  - **Red, a slow blink for about 2 s (400 ms on, 200 off):** something broke that isn't his fault. A save to a key that fails (the key blinks; the take stays unsaved on CHOMPI, still breathing blue); a settings save that fails (CHOMPI blinks; the retries go on); a key whose sound won't load or stream (the key blinks); a long take or song the card can't write (CHOMPI, or yellow for a song).
+  - **No card, or one that won't read, at power-on:** every key blinks red slowly in place of the smile's mouth, while the eyes still show the battery. Nothing will save until the card is fixed.
+  - Unchanged: the battery face, and the white pulse when a knob has nothing to edit. The hands-free armed blink on CHOMPI is red too (250 ms on and off), quicker than the fault blink.
+- **Boot face:** after a chaotic rainbow on the white keys, a face shows the battery: smile with green eyes (fine), straight mouth with amber eyes (low), frown with blinking red eyes (empty, shutting down). Eyes breathe while charging. With no card, or one that won't read, every key blinks red slowly in place of the mouth (controls-42). Any key ends it.
 - **Dim levels:** every dim or partial brightness (resting keys, the save glow, breathing's lowest and highest points, unfocused CHOMPI and yellow, ring floors and so on) is a named constant in one block in `KidPage.h` ("Brightness levels"), each with a comment saying which state it is for, so they can be tuned on the device.
 - **Never exact silence:** a dither at about −94 dBFS keeps amps from muting, so the first note after a pause isn't clipped.
 
@@ -206,8 +211,8 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 - **Sounds:** 25 keys, 7 s each in RAM, plus the 7 s CHOMPI buffer and a pre-roll. Loop keys and long takes stream from the card (12 stream channels, 8192-frame chunks). Long takes and the song pass through a 4 s ring in SDRAM on the way to the card: a card that falls more than 4 s behind ends the take there.
 - **Loop:** 12 s, 9 levels plus a mix buffer.
 - **Voices:** 12.
-- **Code space (controls-41):** SRAM_EXEC 219,068 B of 232 KB (92.2%, about 18.4 KB left; undo's removal freed about 7 KB). The card, save, load and main-loop code is built for size; the audio path stays at -O3.
-- **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); the oldest layer's effects are lost when two oldest layers merge; warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
+- **Code space (controls-42):** SRAM_EXEC 219,740 B of 232 KB (92.5%, about 17.8 KB left; the two signals cost about 670 B). The card, save, load and main-loop code is built for size; the audio path stays at -O3.
+- **Known limits:** a streamed loop key pitched far up can outrun the card (judge on hardware); warble is random, so a loop's rendered mix doesn't wobble exactly as heard; a green-pad swap has a short gap while the loop loads; a long take's trim can't go below 1% of its length (0.6 s on a 60 s take); card speed while a long take or song writes and loops stream at the same time is untested; the note guide reaches only about an octave above the keyboard.
 - **Not in the firmware, on purpose:** MIDI, menus, presets, a sequencer, a scale lock, a factory sound kit.
 - **Parked ideas:** live note display while recording.
 
@@ -227,8 +232,14 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-## Change log, controls-41 back to controls-17 (Dec 4–7)
+## Change log, controls-42 back to controls-17 (Dec 4–9)
 
+- **controls-42** (Steve Dec 8: "i'd like everything that can reasonably have a visual reinforcement to have one", "adding another loop should be a failure instead", "ok blinking amber", "let's using blinking red for longer to indicate some kind of 500-like error that's not the users mistake", "Yes, new PR"; not yet tried on the device; code space 92.5%):
+  - **Amber double blink** where a press does nothing (the list in section 8). The last dark key's fast red flash is now amber.
+  - **A 10th loop layer records nothing** (amber on yellow). The two oldest no longer merge.
+  - **Slow red blink for ~2 s on a fault:** a key save (was 3 s solid red on the key and CHOMPI; the take now stays unsaved), a settings save, a sound that won't load or stream, a long take or song the card can't write (these two were silent).
+  - **Card check at power-on:** the card mount is checked (it wasn't); a bad card turns the smile's mouth into every key blinking red.
+  - **Fixed:** a long key whose file was missing read through an empty buffer before going silent.
 - **controls-41** (Steve Dec 7: "oh so we're close to where we started with long press to overwrite. that preserves single key tap on chompi, and frees up double tap to clear buffer and get back to theremin.", then "yes", "Add both" and "Yes, tidy it"; not yet tried on the device; code space 95.1%):
   - **One CHOMPI tap, then the key decides:** a dark key saves; a lit key let go within 0.5 s brings; a lit key held 2 s is written over (cleared with CHOMPI empty), the drain starting at 0.5 s. A bring now happens on the release, not the press.
   - **Two taps empty CHOMPI** (an unkept take is gone) once the third tap's 0.4 s window passes; three still arm hands-free, with CHOMPI untouched. Two-taps-to-send is gone; a dark key after one tap no longer empties CHOMPI.
