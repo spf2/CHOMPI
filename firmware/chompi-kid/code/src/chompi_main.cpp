@@ -167,7 +167,9 @@ __attribute__((optimize("Os"))) int main(void)
     System::Delay(100);
     fsi.Init(FatFSInterface::Config::MEDIA_SD);
     System::Delay(100);
-    f_mount(&fsi.GetSDFileSystem(), fsi.GetSDPath(), 1);
+    // controls-42: a card that won't mount (missing or unreadable) shows
+    // at boot in place of the smile (KidPage), not only at the first save.
+    const bool card_ok = f_mount(&fsi.GetSDFileSystem(), fsi.GetSDPath(), 1) == FR_OK;
 
     // Real battery reading for the boot smile's teeth (see BootBattCheck).
     hw.BootBattCheck();
@@ -189,6 +191,7 @@ __attribute__((optimize("Os"))) int main(void)
                 &preroll_mem[0]);
     engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0], &loop_reverb);
     engine.SetLongMem(&long_ring_mem[0], &long_scratch_mem[0]);
+    engine.SetCardOk(card_ok);
 
     now = daisy::System::GetNow();
     uit = now;

@@ -3066,9 +3066,20 @@ public:
     // second yellow tap may drop the new layer again); DropMutedLayers then
     // drops them, as here, once the layer is sure. With all levels in use
     // they go at once.
+    // controls-42 (Steve Dec 8: "adding another loop should be a failure
+    // instead"): nine layers on is the most; another records nothing
+    // (it used to merge the two oldest).
+    inline bool LoopLayersFull() const
+    {
+        int on = 0;
+        for(int i = 0; i < lvl_count_; i++)
+            if(lay_mask_ & (1u << i)) on++;
+        return on >= kKidLoopLevels;
+    }
     void StartOverdub(bool keep_muted = false)
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
+        if(LoopLayersFull()) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
         loop_changed_ = true; // a layer: no longer the loop on its key
         beat_orig_ = nullptr; // controls-40: a layer may need its buffer
@@ -3099,13 +3110,6 @@ public:
         }
         for(int i = lvl_count_; i < kKidLoopLevels; i++)
             freeb[nf++] = lvl_mem_[i];
-        if(nk >= kKidLoopLevels)
-        {
-            MergeOldestLayers(kept[0], kept[1]);
-            freeb[nf++] = kept[0];
-            for(int i = 0; i + 1 < nk; i++) kept[i] = kept[i + 1];
-            nk--;
-        }
         int16_t* nb = freeb[0];
         std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
         BufVol(nb) = 1.f;
@@ -3738,6 +3742,18 @@ private:
     }
     // The card let it down: a take keeps its first 7 s (in RAM); a song
     // is lost. Logged, and CHOMPI flashes red like a failed save.
+    uint32_t lt_fail_until_ = 0;
+    bool lt_fail_song_ = false;
+  public:
+    // A long take or song that couldn't write to the card, recently.
+    inline bool LongFailedRecently(uint32_t now, bool* song, uint32_t* until) const
+    {
+        if(lt_fail_until_ == 0 || (int32_t)(lt_fail_until_ - now) <= 0) return false;
+        *song = lt_fail_song_;
+        *until = lt_fail_until_;
+        return true;
+    }
+  private:
     KID_SMALL void LtFail()
     {
         const uint8_t mode = lt_mode_;
@@ -3747,6 +3763,9 @@ private:
         lt_open_ = false;
         f_unlink(kLtTmp);
         QueueLog(mode == 2 ? "song: card write failed\r\n" : "long take: card write failed\r\n");
+        // controls-42: a fault (yellow for the song, CHOMPI for a take).
+        lt_fail_until_ = daisy::System::GetNow() + kFaultMs;
+        lt_fail_song_ = mode == 2;
         lt_mode_ = 0;
         lt_spill_ = false;
         lt_end_ = false;
@@ -3855,11 +3874,15 @@ public:
                 continue;
             KidStreamChannel& ch = streams_[c];
             if(f_open(&ch.file, name, FA_READ) != FR_OK)
+            {
+                stream_open_failed_ = true; // controls-42: a fault, not a full set of channels
                 return -1;
+            }
             uint32_t data_bytes = 0;
             if(!ParseWavHeader(&ch.file, &data_bytes))
             {
                 f_close(&ch.file);
+                stream_open_failed_ = true;
                 return -1;
             }
             ch.data_start = f_tell(&ch.file);
@@ -3873,8 +3896,27 @@ public:
     }
     // controls-38: the stream a key press needs, if any: CHOMPI's long
     // sound, a long recorded key, or a kept loop (main loop only).
+    // controls-42: the last ClaimNoteStream couldn't open or read its
+    // file (a fault: the key blinks red), not just no free channel.
+    bool stream_open_failed_ = false;
+    inline bool StreamOpenFailed() const { return stream_open_failed_; }
+    // controls-42: the card didn't mount at boot (missing or unreadable).
+    bool card_ok_ = true;
+    inline void SetCardOk(bool ok) { card_ok_ = ok; }
+    inline bool CardOk() const { return card_ok_; }
+    // controls-42: a press on this key in per-key plays nothing (an empty
+    // pad with no waiting take on it), so the page can say so.
+    inline bool PadIsSilent(int midi) const
+    {
+        if(!per_key_mode_) return false;
+        const int slot = GetSlotForKey(midi);
+        const bool temp_key = temp_origin_ >= 0 ? slot == temp_origin_ : slot == temp_pad_;
+        if(temp_waiting_ && !temp_.Empty() && temp_origin_ < 0 && temp_key) return false;
+        return slot >= 0 && slot < (int)kKidNumSlots && !SlotHasRecording(slot);
+    }
     KID_SMALL int ClaimNoteStream(int midi)
     {
+        stream_open_failed_ = false;
         const int slot = GetSlotForKey(midi);
         const bool temp_key = !per_key_mode_
             || (temp_origin_ >= 0 ? slot == temp_origin_ : slot == temp_pad_);
@@ -4193,11 +4235,14 @@ public:
     StoreResult store_result_ = StoreResult::NONE;
     int store_result_slot_ = -1;
     uint32_t store_result_until_ = 0; // System::GetNow() ms
-    // How long the result shows: success 2 s, failure 3 s (longer, so a
-    // failed save is unmissable — the sample still plays from RAM, but it
-    // won't survive a power cycle).
+    // How long the result shows: success 2 s. A failure is a fault
+    // (controls-42, Steve Dec 8: "blinking red for longer to indicate
+    // some kind of 500-like error that's not the users mistake"): the
+    // page blinks the key red, slowly, for kFaultMs. The sample still
+    // plays from RAM, but it won't survive a power cycle.
     static constexpr uint32_t kStoreOkMs = 2000;
-    static constexpr uint32_t kStoreFailMs = 3000;
+    static constexpr uint32_t kFaultMs = 1800;
+    static constexpr uint32_t kStoreFailMs = kFaultMs;
     inline StoreResult GetStoreResult(int* slot, uint32_t* until) const
     {
         if(slot) *slot = store_result_slot_;
@@ -4207,6 +4252,10 @@ public:
     inline void SetStoreResult(StoreResult r, int slot, uint32_t until)
     {
         if(slot == loop_pad_) loop_pad_ = -1; // its key changed
+        // controls-42: a take that didn't reach the card isn't saved, so
+        // it goes on breathing on CHOMPI (the key keeps a RAM copy).
+        if(r == StoreResult::FAIL && slot >= 0 && slot == temp_origin_)
+            temp_origin_ = -1;
         store_result_ = r;
         store_result_slot_ = slot;
         store_result_until_ = until;
@@ -5241,7 +5290,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-41";
+    static constexpr const char* kKidFwTag = "controls-42";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -5312,6 +5361,11 @@ public:
     inline bool MetaSaveFailedRecently(uint32_t now) const
     {
         return meta_fail_until_ != 0 && (int32_t)(meta_fail_until_ - now) > 0;
+    }
+    inline bool MetaSaveFailedRecently(uint32_t now, uint32_t* until) const
+    {
+        *until = meta_fail_until_;
+        return MetaSaveFailedRecently(now);
     }
     inline uint32_t GetMetaSaveFailCount() const { return meta_fail_count_; }
     // The file object and the write buffer are members, not locals
@@ -5429,7 +5483,7 @@ public:
     bool MetaSaveFailed(const char* step, FRESULT fr)
     {
         meta_fail_count_++;
-        meta_fail_until_ = daisy::System::GetNow() + 3000;
+        meta_fail_until_ = daisy::System::GetNow() + kFaultMs;
         if(meta_fail_until_ == 0) meta_fail_until_ = 1;
         char line[96];
         snprintf(line, sizeof(line), "save (%s): FAILED at %s, code %d (#%lu)\r\n",
@@ -6943,7 +6997,7 @@ private:
                 voice.hp_x = voice.hp_y = voice.hp2_y = voice.hp_xr = voice.hp_yr = voice.hp2_yr = 0.f;
                 synth_last_hz_ = hz;
             }
-            else
+            else if(src != nullptr) // a long sound whose file failed has none
             {
                 const size_t len = src->Length();
                 voice.start_frame = meta->start_trim * (float)len;
