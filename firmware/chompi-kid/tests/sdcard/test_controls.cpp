@@ -371,6 +371,9 @@ static bool Blue(const float* c);
 // controls-32: an unsaved take breathes CHOMPI blue (2 s): blue within a breath.
 static bool BlueSoon(const float* c);
 static const float* NoteLed(int midi); static int RedKeys(); // controls-43
+// controls-43 (Steve Dec 9: "going back to plain white"): the note guide is one white key.
+static bool GuideWhite(const float* c){ return c && c[0] > .2f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; }
+static int WhiteKeys(){ int n = 0; for(int sw = 7; sw <= 31; sw++) if(GuideWhite(led_smt[KidPage::led_map[sw]])) n++; return n; }
 static float MiddleCPitch();
 static uint32_t nrng=7; static float nz_amp=0;
 static float DecayNoise(uint64_t){ nrng=nrng*1664525u+1013904223u; const float v=nz_amp*((float)(nrng>>8)/8388608.f-1.f); nz_amp*=.99997f; return v; }
@@ -741,8 +744,11 @@ static void Knobs(){
     for(int sl = 0; sl < 25; sl++){
       if(page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
       const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]];
-      if(c[0] + c[1] + c[2] > 0.f) lit_empty++; }
-    Check(lit_empty == 0, "per-key: turning knob 1 lights no empty pad (no pitch guide)"); }
+      if(c[0] + c[1] + c[2] > 0.f && !GuideWhite(c)) lit_empty++; }
+    // controls-43: the white note guide may sit on any key for a moment
+    Check(lit_empty == 0 && WhiteKeys() <= 1, "per-key: turning knob 1 lights no empty pad but the one white note guide");
+    Wait(1600);
+    Check(WhiteKeys() == 0, "per-key: and the guide fades"); }
   Turn(0, -4); Wait(300);
   Press(Key(0)); Wait(100);
   any=false; for(auto& v: eng->voices_) if(v.active) any=true;
@@ -1134,21 +1140,20 @@ static void Autotune(){
   Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f && !eng->GetReverse(), "a 1 s hold puts it back in tune, forwards");
   // the note guide: one key, on every turn
   { auto Col=[](int midi){ for(int sw=7; sw<=31; sw++) if(KidPage::key_map[sw]==midi) return (const float*)led_smt[KidPage::led_map[sw]]; return (const float*)nullptr; };
-    auto IsGreen=[](const float* c){ return c && c[1] > .2f && c[0] < .05f && c[2] < c[1]*.5f; };
-    auto IsAmber=[](const float* c){ return c && c[0] > .1f && c[1] > c[0]*.4f && c[1] < c[0]*.9f && c[2] < .05f; };
-    auto CountGuide=[&](){ int n=0; for(int m=48; m<=72; m++){ const float* c=Col(m); if(IsGreen(c)||IsAmber(c)) n++; } return n; };
+    auto IsWhite=[](const float* c){ return GuideWhite(c); };
+    auto CountGuide=[&](){ return WhiteKeys(); };
     Wait(1600);
     Check(CountGuide() == 0, "the guide fades after the hold");
     Turn(0, 1); Wait(100);
-    printf("  guide after an octave up: C5 green %d, keys lit %d\n", (int)IsGreen(Col(72)), CountGuide());
-    Check(IsGreen(Col(72)) && CountGuide() == 1, "a turn lights the one key it plays at middle C: an octave up, the top C, green");
+    printf("  guide after an octave up: C5 white %d, keys lit %d\n", (int)IsWhite(Col(72)), CountGuide());
+    Check(IsWhite(Col(72)) && CountGuide() == 1, "a turn lights the one key it plays at middle C: an octave up, the top C, white");
     Turn(0, -1); Wait(100);
-    Check(IsGreen(Col(60)) && CountGuide() == 1, "back home: the C key");
-    // a knob left between notes (an older card's bend): two keys amber
+    Check(IsWhite(Col(60)) && CountGuide() == 1, "back home: the C key");
+    // a knob left between notes (an older card's bend): the nearest key, white
     const float k_on = page->enc_values_[0];
-    page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(eng->GetSpeedMagnitude() * powf(2.f, .5f/12.f)));
+    page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(eng->GetSpeedMagnitude() * powf(2.f, .4f/12.f)));
     Press(KNOB1_SW); Wait(100);
-    Check(IsAmber(Col(60)) && IsAmber(Col(61)) && CountGuide() == 2, "between notes, the two nearest keys glow amber");
+    Check(IsWhite(Col(60)) && CountGuide() == 1 && !Amber(Col(61)), "between notes, only the nearest key lights, white (no amber)");
     Release(KNOB1_SW); Wait(60);
     page->SetKeysSpeedKnob(k_on);
     // below the keyboard: a low C# (70 Hz) is tuned so middle C plays C2;
@@ -1158,7 +1163,7 @@ static void Autotune(){
     printf("  70 Hz: middle C sounds %.2f\n", MiddleCPitch());
     Turn(0, 1); Turn(0, -1); Wait(20);
     int on=0, off=0, flips=0; bool last=false;
-    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsGreen(Col(60)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
+    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsWhite(Col(60)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
     printf("  C2 (below the keys): on %d, off %d, flips %d in 0.8 s\n", on, off, flips);
     Check(fabsf(MiddleCPitch() - 36.f) < .05f, "a low hum is tuned two octaves below the keyboard's middle C");
     Check(on > 5 && off > 5 && flips >= 1 && flips <= 3, "a note below the keyboard flashes slow on its key two octaves up");
@@ -1169,7 +1174,7 @@ static void Autotune(){
     printf("  1200 Hz: middle C sounds %.2f\n", MiddleCPitch());
     Turn(0, 1); Turn(0, -1); Wait(20);
     on=0; off=0; flips=0; last=false;
-    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsGreen(Col(60)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
+    for(int t=0; t<800; t++){ Wait(1); if(t%20) continue; const bool lit=IsWhite(Col(60)); if(lit) on++; else off++; if(t && lit!=last) flips++; last=lit; }
     printf("  above the keys: on %d, off %d, flips %d in 0.8 s\n", on, off, flips);
     Check(fabsf(MiddleCPitch() - 84.f) < .05f, "a high whistle is tuned an octave above the keyboard's C");
     Check(on > 5 && off > 5 && flips >= 5, "a note above the keyboard flashes fast on its key two octaves down");
@@ -1222,39 +1227,35 @@ static void Autotune(){
   Release(Key(0)); Wait(300);
   Hold(KNOB1_SW, 3100);
   Check(page->enc_values_[0] == page->TunedKeysKnob(), "per-key: a 1 s hold goes back to the in-tune note");
-  // per-key tuner: only the picked pad lights, on a turn
+  // per-key guide (controls-43, Steve Dec 9): the note the pad plays
+  // lights its key white over the pads, as on the chromatic keys
   { const float* pad = led_smt[KidPage::led_map[Key(0)]];
-    auto PadGreen=[&](){ return pad[1] > .2f && pad[0] < .05f && pad[2] < pad[1]*.5f; };
-    auto PadAmber=[&](){ return pad[0] > .2f && pad[1] > pad[0]*.4f && pad[1] < pad[0]*.9f && pad[2] < .05f; };
     Wait(1600);
     Turn(0, 4); Wait(100);
-    const bool green = PadGreen();
-    // a pad left between notes (an older card's bend): amber
+    const int note = (int)roundf(PadPitch());
+    const bool white = GuideWhite(NoteLed(note)) && WhiteKeys() == 1;
+    const bool pad_kept = !GuideWhite(pad) || note == KidPage::key_map[Key(0)];
+    // a pad left between notes (an older card's bend): the nearest key, white
     const float k_on = page->enc_values_[0];
-    page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(eng->GetSpeedMagnitude() * powf(2.f, .5f/12.f)));
+    page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(eng->GetSpeedMagnitude() * powf(2.f, .4f/12.f)));
     Press(KNOB1_SW); Wait(100);
-    const bool amber = PadAmber();
+    const bool near = GuideWhite(NoteLed(note)) && WhiteKeys() == 1;
     Release(KNOB1_SW); Wait(60);
     page->SetKeysSpeedKnob(k_on);
-    int others = 0;
-    for(int sl = 0; sl < 25; sl++){ if(sl == 0 || page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
-      const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]]; if(c[0] + c[1] + c[2] > 0.f) others++; }
     Wait(1600);
-    printf("  per-key tuner: green %d, amber %d, empty pads lit %d\n", (int)green, (int)amber, others);
-    Check(green && amber, "per-key: a knob 1 turn lights the picked pad green on a note, amber between");
-    Check(others == 0, "per-key: no empty pad lights");
-    Check(!PadGreen() && !PadAmber(), "per-key: it fades after the turn");
+    printf("  per-key guide: note %d white %d, between notes %d, pad kept %d\n", note, (int)white, (int)near, (int)pad_kept);
+    Check(white && pad_kept, "per-key: a knob 1 turn lights the note the pad plays, one key, white");
+    Check(near, "per-key: between notes, the nearest key, white");
+    Check(WhiteKeys() == 0, "per-key: it fades after the turn");
     // controls-41 (Steve Dec 8): every pitched take is in tune. A take 8
     // cents sharp plays exactly its note on its pad, green, untouched.
     hz = 221.f; RecordWith(ToneAt, 1300); hz = 220.f;
-    const int tp = page->TakePad();
-    const float* tpad = led_smt[KidPage::led_map[page->slot_swid_[tp]]];
     Press(KNOB1_SW); Wait(100);
-    const bool green8 = tpad[1] > .2f && tpad[0] < .05f;
+    const bool green8 = GuideWhite(NoteLed(57)) && WhiteKeys() == 1;
     Release(KNOB1_SW); Wait(60);
     float b8 = 0; eng->GetGuideBaseMidi(&b8);
-    printf("  8 cents sharp: heard %.3f, pad plays %.3f, green %d\n", b8, PadPitch(), (int)green8);
-    Check(b8 > 57.05f && fabsf(PadPitch() - 57.f) < .01f && green8, "per-key: a take a few cents off plays exactly its note, green");
+    printf("  8 cents sharp: heard %.3f, pad plays %.3f, A key white %d\n", b8, PadPitch(), (int)green8);
+    Check(b8 > 57.05f && fabsf(PadPitch() - 57.f) < .01f && green8, "per-key: a take a few cents off plays exactly its note, and the guide shows it");
     Turn(0, 1); Wait(100); Hold(KNOB1_SW, 3100);
     Check(fabsf(PadPitch() - 57.f) < .01f, "a knob 1 hold goes back to that note");
     ClearWaiting(); Wait(1600); }
@@ -1455,8 +1456,7 @@ static void Controls16(){
   printf("  off the grid, 8 slow clicks: %d on a note (middle C %.3f)\n", on, MiddleCPitch());
   Check(on==8, "slow clicks: every one is exactly on a note");
   { Turn(0,-1); Wait(20); // back onto the note it just passed
-    const int tp = page->TakePad(); const float* c = tp >= 0 ? led_smt[KidPage::led_map[page->slot_swid_[tp]]] : nullptr;
-    Check(OnNote() && c && c[1]>.2f && c[0]<.05f, "and its pad shows green"); }
+    Check(OnNote() && WhiteKeys() == 1, "and the guide lights its one key, white"); }
   Spin(0, 1, 300); Wait(300); // a quarter off a note
   Spin(0, -6, 8); Wait(300);
   printf("  after a fast spin down: middle C %.3f\n", MiddleCPitch());
