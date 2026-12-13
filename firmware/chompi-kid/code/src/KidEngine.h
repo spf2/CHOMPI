@@ -592,7 +592,7 @@ public:
         tempo_bpm_ = kKidTempoDefBpm;
         loop_tempo_bpm_ = kKidTempoDefBpm;
         temp_waiting_ = false;
-        temp_origin_ = -1;
+        temp_origin_ = -1; temp_edited_ = false;
         recording_ = false; record_source_ = KidRecordSource::MIC;
         loop_state_ = KidLoopState::EMPTY;
         loop_pos_ = 0.f;
@@ -1383,7 +1383,7 @@ public:
     {
         if(!temp_waiting_ || bake_kind_ == BakeKind::TEMP) return;
         temp_waiting_ = false;
-        temp_origin_ = -1;
+        temp_origin_ = -1; temp_edited_ = false;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
     }
     // Select a slot for playback. Discards a waiting temp recording (per brief).
@@ -1393,7 +1393,7 @@ public:
         selected_slot_ = slot;
         picked_ = true;
         temp_waiting_ = false;
-        temp_origin_ = -1;
+        temp_origin_ = -1; temp_edited_ = false;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
     }
     // The sound the knobs edit, or -1. Chromatic: the selected slot.
@@ -1413,6 +1413,12 @@ public:
     // The key whose sound was copied onto CHOMPI to edit, or -1 (a new
     // recording, or nothing on CHOMPI).
     inline int GetTempOrigin() const { return temp_waiting_ ? temp_origin_ : -1; }
+    // controls-46 (Dec 13, Steve: "Sounds right"): a sound brought from a
+    // key and then changed with a knob is an unsaved edit: CHOMPI breathes
+    // blue as for a fresh take, and a 2 s hold can write it over a key.
+    // Bringing, saving or a new take ends it.
+    inline bool TempEdited() const { return temp_waiting_ && temp_origin_ >= 0 && temp_edited_; }
+    inline void MarkTempEdited() { if(temp_waiting_ && temp_origin_ >= 0) temp_edited_ = true; }
     // CHOMPI, then a key with a sound (controls-24): copy that sound onto
     // CHOMPI with everything it keeps (trims, pitch, fades, volume, its
     // speed), so the knobs edit the copy and the key keeps the original
@@ -1447,7 +1453,7 @@ public:
         auto_trim_pending_ = false;
         selected_slot_ = slot;
         picked_ = true;
-        temp_origin_ = slot;
+        temp_origin_ = slot; temp_edited_ = false;
         temp_waiting_ = true;
         return true;
     }
@@ -1722,7 +1728,7 @@ public:
             preroll_.Clear();
             prerolling_ = false;
             temp_meta_ = KidSlotMeta(); temp_vol_set_ = false;
-            temp_origin_ = -1;
+            temp_origin_ = -1; temp_edited_ = false;
             record_source_ = source;
             rec_env_target_ = 1.f; // keep rec_env_: it is mid-recording
             LiveReset();
@@ -1743,7 +1749,7 @@ public:
             cut_voices_ = true; // see BeginPreroll: the mic hears the speaker
         temp_.Clear();
         temp_meta_ = KidSlotMeta(); temp_vol_set_ = false; // fresh temp: no boundaries, no trim
-        temp_origin_ = -1;
+        temp_origin_ = -1; temp_edited_ = false;
         record_source_ = source;
         // Fade in from 0 to full (avoids a click at the start): rec_env_
         // starts at 0 and slews up to rec_env_target_ = 1 in Process().
@@ -4008,7 +4014,7 @@ private:
         }
         temp_meta_ = KidSlotMeta();
         temp_vol_set_ = false;
-        temp_origin_ = -1;
+        temp_origin_ = -1; temp_edited_ = false;
         RunAutoTrim();
         if(mode == 1) { RunPitchDetect(); MarkTakeNote(); } // a song has many notes: no pitch
         const size_t len = temp_.Length();
@@ -4468,7 +4474,7 @@ public:
         // controls-42: a take that didn't reach the card isn't saved, so
         // it goes on breathing on CHOMPI (the key keeps a RAM copy).
         if(r == StoreResult::FAIL && slot >= 0 && slot == temp_origin_)
-            temp_origin_ = -1;
+            temp_origin_ = -1; temp_edited_ = false;
         store_result_ = r;
         store_result_slot_ = slot;
         store_result_until_ = until;
@@ -4552,7 +4558,7 @@ public:
             // CHOMPI after it's saved, now as a copy of this key, so he
             // can go on tweaking it and save again.
             temp_waiting_ = true;
-            temp_origin_ = slot;
+            temp_origin_ = slot; temp_edited_ = false;
             temp_meta_.volume = meta.volume;
             temp_vol_set_ = true;
             meta.settings = cur_settings_; // it keeps the speed/FX it had
@@ -4683,7 +4689,7 @@ public:
             {
                 temp_waiting_ = false;
                 temp_.Clear();
-                temp_origin_ = -1;
+                temp_origin_ = -1; temp_edited_ = false;
             }
             else if(strcmp(temp_file_, name) == 0)
                 strcpy(temp_file_, kOldFile);
@@ -8305,6 +8311,7 @@ private:
     volatile int temp_pad_ = -1;
     bool  temp_waiting_ = false;
     int   temp_origin_ = -1; // key copied onto CHOMPI to edit (controls-24)
+    bool  temp_edited_ = false; // controls-46: changed since brought or saved
     // controls-41: a key's old file, moved aside by a clear or overwrite.
     static constexpr const char* kOldFile = "kid_old.wav";
 

@@ -2506,8 +2506,7 @@ static void Controls41(){
     Wait(3000); const float* d2 = led_smt[KidPage::led_map[Key(9)]];
     Check(d2[0] + d2[1] + d2[2] == 0.f, "the pick window over, dark keys are dark again"); }
   Send(); Press(Key(2)); Wait(400);
-  { const float* k = led_smt[KidPage::led_map[Key(2)]];
-    Check(k[2] > .2f, "a lit key held under 0.5 s doesn't drain yet"); }
+  Check(!page->store_pending_, "controls-46: CHOMPI holds a kept, unchanged sound: a lit key press just brings");
   Release(Key(2)); Wait(500);
   Check(eng->GetTempOrigin() == 2 && eng->slots_[2].Length() == la, "and let go, it's a bring (nothing written)");
   // Three taps arm hands-free and leave CHOMPI as it was.
@@ -3033,6 +3032,7 @@ static void LongTake(){
         "kept with an effect, it's baked in as it's written, and the knob goes back to none");
   // The copy overwrites its own key: the old file is moved aside first.
   Tap(CHOMPI); Tap(Key(3)); Wait(300);
+  Turn(1, 3); Wait(100); // controls-46: an edit, so a hold can write it back
   KeepOver(3); Wait(4000);
   Check(eng->SlotLong(3) && FileExists("kid_04.wav") && FileExists("kid_old.wav"), "a long copy saved over its own key");
 }
@@ -3334,6 +3334,43 @@ static void LiveNote43(){
 // keys showing each layer's sound live.
 static float Frac(float x){ return x - floorf(x); }
 static float CircDist(float a, float b){ const float d = fabsf(Frac(a) - Frac(b)); return fminf(d, 1.f - d); }
+static void Controls46(){
+  printf("--- controls-46: holds over a lit key only write something new ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(2); Wait(500);
+  Record(1600); KeepOn(4); Wait(500);
+  const size_t l2 = eng->slots_[2].Length(), l4 = eng->slots_[4].Length();
+  Check(l2 > 0 && l4 > 0 && l2 != l4, "two kept sounds");
+  Check(!page->ChompiUnsaved(), "kept: CHOMPI doesn't breathe");
+  // A kept, unchanged sound on CHOMPI: a long press on a lit key brings.
+  KeepOver(2); Wait(500);
+  Check(eng->slots_[2].Length() == l2 && eng->GetTempOrigin() == 2 && !page->ChompiUnsaved(),
+        "a 2 s hold on a lit key, CHOMPI unchanged: it just brings, nothing written");
+  // An edit makes it breathe; then a 2 s hold writes it back.
+  Turn(2, -5); Wait(100);
+  Check(page->ChompiUnsaved() && eng->TempEdited(), "a knob turn on a brought sound: CHOMPI breathes");
+  { float lo = 1.f, hi = 0.f; const float* c = led_pth[KidPage::kPthChompi];
+    for(int i = 0; i < 2200; i++){ Wait(1); lo = fminf(lo, c[2]); hi = fmaxf(hi, c[2]); }
+    Check(hi - lo > .4f, "and the light really breathes"); }
+  Send(); Tap(Key(4)); Wait(500);
+  Check(eng->GetTempOrigin() == 4 && !page->ChompiUnsaved(), "a quick tap on another key brings it; the edit is gone");
+  Turn(2, -5); Wait(100);
+  Check(page->ChompiUnsaved(), "edit it");
+  KeepOver(4); Wait(1500);
+  Check(eng->GetTempOrigin() == 4 && !page->ChompiUnsaved() && FileExists("kid_old.wav"),
+        "a 2 s hold writes the edit back over its own key; CHOMPI stops breathing");
+  // A fresh take still writes over a lit key.
+  Record(1100);
+  Check(page->ChompiUnsaved(), "a fresh take breathes");
+  KeepOver(2); Wait(1500);
+  Check(eng->slots_[2].Length() != l2 && !page->ChompiUnsaved(), "a fresh take: a 2 s hold writes over a lit key");
+  // CHOMPI empty: the 2 s hold still clears (kept for now).
+  ClearWaiting();
+  Check(!eng->TempWaiting(), "CHOMPI emptied");
+  KeepOver(4); Wait(1500);
+  Check(!eng->SlotHasRecording(4), "CHOMPI empty: a 2 s hold on a lit key still clears it");
+}
+
 static void Layers45(){
   printf("--- controls-45: a layer's own bend, layer lights ---\n");
   PowerOn(false);
@@ -3508,6 +3545,7 @@ static void Bars44(){
 }
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
+  if(getenv("ONLY11")){ Controls46(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY10")){ Layers45(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY9")){ Bars44(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY8")){ Octaves43(); OctaveSnap43(); LiveNote43(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3521,6 +3559,7 @@ int main(){
   Song();
   Bars44();
   Layers45();
+  Controls46();
   TrimLights();
   PressLights();
   ResetLive();

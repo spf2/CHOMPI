@@ -457,6 +457,15 @@ namespace chompi
                             // says what. A lit key brings on a quick tap
                             // (KeyTap), so a 2 s hold can still write over
                             // it.
+                            // controls-46 (Steve: "Sounds right"): with a
+                            // kept, unchanged sound on CHOMPI, any press on a
+                            // lit key, short or long, just brings its sound:
+                            // looking for a sound can't write over one.
+                            if(engine_->SlotHasRecording(slot) && CanKeep() && !ChompiUnsaved())
+                            {
+                                KeyTap(slot, (int)buttonID);
+                                return true;
+                            }
                             if(engine_->SlotHasRecording(slot))
                             {
                                 // A lit key: let go quickly and its sound
@@ -901,6 +910,12 @@ namespace chompi
             }
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
+            // controls-46 (Steve: "Sounds right"): a turn on a sound
+            // brought from a key is an unsaved edit, so CHOMPI breathes.
+            if(!loop_picked_ && !loop_held_ && !yellow_holding_ && !yellow_knob_
+               && (encoderID <= 3 || (encoderID == 5 && KnobShift(5)))
+               && !(encoderID == 0 && KnobOneIsTempo()))
+                engine_->MarkTempEdited();
             if(encoderID == 0 && ((yellow_holding_ && !yellow_song_hold_) || yellow_knob_))
             {
                 // Hold yellow + turn knob 1 (controls-40, Dec 7, study;
@@ -1590,6 +1605,8 @@ namespace chompi
         }
         void ResetKnob(int k)
         {
+            if(!loop_picked_ && k != 4 && !(k == 0 && KnobOneIsTempo()))
+                engine_->MarkTempEdited(); // controls-46
             switch(k)
             {
                 case 0:
@@ -2524,6 +2541,12 @@ namespace chompi
         {
             return engine_->TempWaiting() && engine_->GetTempOrigin() < 0
                    && !engine_->IsRecording();
+        }
+        // controls-46: CHOMPI holds something new, a take or an edit, so
+        // it breathes and a 2 s hold over a lit key can write it there.
+        bool ChompiUnsaved() const
+        {
+            return TakeUnsaved() || engine_->TempEdited();
         }
         // How far a 2 s hold over a lit key is (0 to 1). After one CHOMPI
         // tap (controls-41) it starts once the press can't be a tap.
@@ -4274,7 +4297,7 @@ namespace chompi
                 // picked and the knobs edit it. controls-34: dim while the
                 // knobs are on the loop (yellow lit instead); CHOMPI never
                 // shows the loop now.
-                float lv = TakeUnsaved() ? UnsavedBreath() : 1.f;
+                float lv = ChompiUnsaved() ? UnsavedBreath() : 1.f;
                 if(loop_picked_)
                     lv *= kUnfocusedDim;
                 SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
