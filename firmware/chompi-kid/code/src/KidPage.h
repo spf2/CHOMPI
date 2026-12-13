@@ -597,6 +597,7 @@ namespace chompi
                         if(!layer_key_long_ && layer_key_idx_ < engine_->GetLoopLayerCount())
                         {
                             FocusLoop();
+                            EndBend(); // controls-47: another pick snaps the bend
                             sel_layer_ = sel_layer_ == layer_key_idx_ ? -1 : layer_key_idx_;
                             SyncVolumeKnob();
                         }
@@ -850,11 +851,6 @@ namespace chompi
                 else if(released)
                 {
                     KnobRelease(k, now);
-                    if(k == 4 && bending_)
-                    {
-                        bending_ = false; // controls-45: the let go snaps the bend
-                        engine_->SnapLayerBend(bend_layer_);
-                    }
                 }
                 return true;
             }
@@ -900,9 +896,7 @@ namespace chompi
             // knob press-and-turn while the loop plays (5ths and 4ths),
             // hold blue + knob 4 (one flip a hold).
             {
-                const bool steps = (encoderID == 4 && (loop_held_
-                                    || (KnobShift(4) && LoopHeard())))
-;
+                const bool steps = (encoderID == 4 && loop_held_ && !LayerPicked());
                 const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
                 if(!steps)
                     turns = (int16_t)(turns * mult);
@@ -1067,6 +1061,16 @@ namespace chompi
                 RecallTimingDisplay();
                 return true;
             }
+            if(encoderID == 5 && loop_held_ && LayerPicked())
+            {
+                // controls-47 (Steve Dec 13: "Drop both"): hold blue, tap a
+                // layer, turn black: that layer's volume (0 to 2x). It
+                // was press-and-turn on black.
+                engine_->SetLayerVol(sel_layer_, daisysp::fclamp(
+                    engine_->GetLayerVol(sel_layer_) + (float)turns * .01f, 0.f, 2.f));
+                loop_turned_ = true;
+                return true;
+            }
             if(encoderID == 5 && loop_held_)
             {
                 // Hold blue + turn knob 6: the loop's volume, any time
@@ -1077,8 +1081,6 @@ namespace chompi
                 {
                     loop_vol_ = daisysp::fclamp(loop_vol_ + (float)turns * .01f, 0.f, 1.f);
                     engine_->SetLoopVol(loop_vol_);
-                    if(last_vol_target_ == VolTarget::LOOP)
-                        enc_values_[5] = loop_vol_;
                 }
                 loop_turned_ = true;
                 return true;
@@ -1104,6 +1106,28 @@ namespace chompi
                                             + (float)turns * 0.01f);
                 return true;
             }
+            if(encoderID == 4 && loop_held_ && LayerPicked())
+            {
+                // controls-45, under held blue since controls-47 (Steve
+                // Dec 13: "Drop both"): hold blue, tap a layer, turn the
+                // big knob: that layer's speed bends against the loop,
+                // freely while turning, along the same curve as the loop's
+                // speed (backwards past the slow end). Letting go of blue
+                // (or picking another layer) snaps it to exactly 0.5x, 1x
+                // or 2x ("only exact"), so it lines up with the loop again.
+                if(!bending_)
+                {
+                    bending_ = true;
+                    bend_layer_ = sel_layer_;
+                    bend_pos_ = KidEngine::SignedSpeedToKnob(engine_->GetLayerBend(bend_layer_));
+                }
+                bend_pos_ = StepSpeedKnob(bend_pos_, turns);
+                bool rev = false;
+                const float m = KidEngine::KnobToSpeed(bend_pos_, &rev);
+                engine_->SetLayerBend(bend_layer_, rev ? -m : m);
+                loop_peeled_ = true;
+                return true;
+            }
             if(encoderID == 4 && loop_held_)
             {
                 // Hold blue + turn the big knob: the loop fade
@@ -1118,58 +1142,12 @@ namespace chompi
                 loop_peeled_ = true;
                 return true;
             }
-            if(encoderID == 4 && KnobShift(4) && loop_picked_ && sel_layer_ >= 0
-               && sel_layer_ < engine_->GetLoopLayerCount())
-            {
-                // controls-45 (Steve's plan, Dec 10): press and turn the
-                // big knob with a layer picked bends that layer's speed
-                // against the loop, freely while turning, along the same
-                // curve as the loop's speed (backwards past the slow end).
-                // The let go snaps it to exactly 0.5x, 1x or 2x
-                // ("only exact"), so it lines up with the loop again.
-                if(!bending_)
-                {
-                    bending_ = true;
-                    bend_layer_ = sel_layer_;
-                    bend_pos_ = KidEngine::SignedSpeedToKnob(engine_->GetLayerBend(bend_layer_));
-                }
-                bend_pos_ = StepSpeedKnob(bend_pos_, turns);
-                bool rev = false;
-                const float m = KidEngine::KnobToSpeed(bend_pos_, &rev);
-                engine_->SetLayerBend(bend_layer_, rev ? -m : m);
-                return true;
-            }
-            if(encoderID == 4 && KnobShift(4) && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
-            {
-                // Hold-and-rotate while the loop is paused: loop decay,
-                // continuous 0..100% (~1% per detent). Each cycle the
-                // loop's gain is multiplied by (1 - decay), so it fades
-                // out over cycles; 0 = off (plays forever, the default).
-                // While the loop is playing, hold-and-rotate is pitch
-                // quantize (below); while paused the knob is scrub, so
-                // the held turn is free for decay. The turn already
-                // cancelled the reset above.
-                engine_->SetLoopDecay(engine_->GetLoopDecay()
-                                      + (float)turns * .01f);
-                decay_show_until_ = daisy::System::GetNow() + kDecayShowMs;
-                return true;
-            }
             if(encoderID == 4 && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
             {
                 // Scrub while paused (like TAPE): the playhead follows the
                 // knob turns; the stored speed is untouched, so resuming
                 // plays at the old speed from the scrubbed position.
                 engine_->ScrubLoop((float)turns);
-                return true;
-            }
-            if(encoderID == 4 && KnobShift(4) && LoopHeard())
-            {
-                // Hold-and-rotate while the loop is playing: quantized
-                // loop speed steps (5ths / octaves), like TAPE
-                // quantizing the looper pitch. While paused the knob is
-                // scrub, not quantize. The turn already cancelled the
-                // reset above.
-                QuantizeLoopStep(turns);
                 return true;
             }
             if(encoderID == 5)
@@ -1185,7 +1163,7 @@ namespace chompi
                 const VolTarget target = GetVolTarget(&slot);
                 const float maxv = (target == VolTarget::SAMPLE
                                     || target == VolTarget::TEMP) ? 3.f
-                                   : (target == VolTarget::LAYER ? 2.f : 1.f);
+                                   : 1.f;
                 enc_values_[5] = daisysp::fclamp(
                     enc_values_[5] + (float)turns * .01f, 0.f, maxv);
                 ApplyKnob(5);
@@ -1394,36 +1372,6 @@ namespace chompi
             ApplyKnob(0);
             bend_knob_ = enc_values_[0];
         }
-        // One quantized loop-speed step (hold and turn the big knob while
-        // the loop plays). Accumulates turns; every 4 turns multiplies
-        // the loop speed by a 5th (x1.4983 up / x0.7492 down) or a 4th
-        // (x1.3348 up / x0.6674 down), alternating, so it lands on 5ths
-        // and octaves like TAPE's quantized pitch: up 1x -> 1.5x -> 2x,
-        // down 1x -> 0.75x -> 0.5x and on down. Clamped to 1/16x..2x; a
-        // step past the end is ignored (the chunk stays, so the next turn
-        // retries it). A reversed speed snaps forward on the first step.
-        // The knob position is synced to the new ratio so a plain turn
-        // carries on from there.
-        void QuantizeLoopStep(int16_t turns)
-        {
-            quant_chunk_ += (float)turns * .25f;
-            if(quant_chunk_ < 1.f && quant_chunk_ > -1.f)
-                return;
-            quant_chunk_ = roundf(quant_chunk_);
-            const float cur = engine_->GetLoopSpeedMagnitude();
-            float mul;
-            if(quant_fifth_)
-                mul = quant_chunk_ < 0 ? .667419927085f : 1.33483985417f;
-            else
-                mul = quant_chunk_ < 0 ? .749153538438f : 1.49830707688f;
-            const float next = cur * mul;
-            if(next > 2.f || next < .0625f)
-                return; // past the end: ignore (chunk stays, retried next turn)
-            quant_fifth_ = !quant_fifth_;
-            quant_chunk_ = 0.f;
-            engine_->SetLoopSpeedRatio(next);
-            enc_values_[4] = KidEngine::SpeedToKnob(next);
-        }
         // Knob 1's position for the keys' pitch, applied at once (no
         // landing on a note pending from an earlier turn).
         void SetKeysSpeedKnob(float v)
@@ -1556,15 +1504,8 @@ namespace chompi
                                 master_vol_ = enc_values_[5];
                                 engine_->SetMasterVol(master_vol_);
                                 break;
-                            case VolTarget::LOOP:
-                                loop_vol_ = enc_values_[5];
-                                engine_->SetLoopVol(loop_vol_);
-                                break;
                             case VolTarget::TEMP:
                                 engine_->SetTempVol(enc_values_[5]);
-                                break;
-                            case VolTarget::LAYER:
-                                engine_->SetLayerVol(slot, enc_values_[5]);
                                 break;
                             case VolTarget::SAMPLE:
                                 sample_vol_ = enc_values_[5];
@@ -1598,10 +1539,6 @@ namespace chompi
         {
             enc_values_[4] = .5f; // centre = 1x
             ApplyKnob(4);
-            // Reset the quantize alternation too, so the next
-            // hold-and-rotate step from 1x is a 5th.
-            quant_fifth_ = false;
-            quant_chunk_ = 0.f;
         }
         void ResetKnob(int k)
         {
@@ -1969,6 +1906,14 @@ namespace chompi
             }
             // The pick ends with a new layer, a new loop, or the knobs
             // going to something else.
+            // controls-47 (Steve Dec 13: "Drop both"): and with blue let
+            // go; the bend snaps then.
+            if(sel_layer_ >= 0 && !loop_held_)
+            {
+                EndBend();
+                sel_layer_ = -1;
+                SyncVolumeKnob();
+            }
             if(sel_layer_ >= 0
                && (!loop_picked_ || sel_layer_ >= engine_->GetLoopLayerCount()
                    || engine_->IsLoopRecording() || engine_->IsLoopEmpty()
@@ -2118,7 +2063,8 @@ namespace chompi
             // the layer ends, as a bake would stop the layer).
             // controls-36 (Steve: "Do that"): the loop is never baked. Its
             // layers each keep their own effects, played live; knob 4 edits
-            // the newest layer, or one long-pressed under held blue.
+            // the newest layer, or the one tapped while blue is held (controls-47:
+            // only while blue stays held).
             const bool fx_loop = loop_picked_
                 || (fx_loop_was_picked_ && engine_->GetLoopState() == KidLoopState::OVERDUBBING);
             if(!fx_loop_was_picked_ && fx_loop)
@@ -2544,6 +2490,20 @@ namespace chompi
         }
         // controls-46: CHOMPI holds something new, a take or an edit, so
         // it breathes and a 2 s hold over a lit key can write it there.
+        // controls-47: a layer tapped under held blue (the pick lasts
+        // while blue is held).
+        bool LayerPicked() const
+        {
+            return loop_held_ && loop_picked_ && sel_layer_ >= 0
+                   && sel_layer_ < engine_->GetLoopLayerCount();
+        }
+        // The bend's turn is over: it snaps to 0.5x, 1x or 2x.
+        void EndBend()
+        {
+            if(!bending_) return;
+            bending_ = false;
+            engine_->SnapLayerBend(bend_layer_);
+        }
         bool ChompiUnsaved() const
         {
             return TakeUnsaved() || engine_->TempEdited();
@@ -3006,17 +2966,14 @@ namespace chompi
         // master volume. There is no stored mode to get stuck in.
         // A sound waiting (CHOMPI blue): its own volume (Dec 4, Steve:
         // "that should apply to the current loop or sample").
-        enum class VolTarget { MASTER, LOOP, TEMP, SAMPLE, NONE, LAYER };
+        enum class VolTarget { MASTER, TEMP, SAMPLE, NONE };
         VolTarget GetVolTarget(int* slot_out) const
         {
             *slot_out = -1;
-            if(!KnobShift(5)) return VolTarget::MASTER;
-            if(loop_picked_ && sel_layer_ >= 0)
-            {
-                *slot_out = sel_layer_; // controls-35: one layer's volume
-                return VolTarget::LAYER;
-            }
-            if(loop_picked_) return VolTarget::LOOP;
+            // controls-47 (Steve Dec 13: "Drop both"): the loop's volume
+            // and a layer's are under held blue now; press-and-turn on
+            // black is just master while the loop has the knobs.
+            if(!KnobShift(5) || loop_picked_) return VolTarget::MASTER;
             if(engine_->TempWaiting()) return VolTarget::TEMP;
             return VolTarget::NONE; // controls-24: only what's on CHOMPI
         }
@@ -3039,14 +2996,8 @@ namespace chompi
                     case VolTarget::MASTER:
                         enc_values_[5] = master_vol_;
                         break;
-                    case VolTarget::LOOP:
-                        enc_values_[5] = loop_vol_;
-                        break;
                     case VolTarget::TEMP:
                         enc_values_[5] = engine_->GetTempVol();
-                        break;
-                    case VolTarget::LAYER:
-                        enc_values_[5] = engine_->GetLayerVol(slot);
                         break;
                     case VolTarget::SAMPLE:
                         // A stored slot's volume can be up to 3x
@@ -4396,12 +4347,7 @@ namespace chompi
             }
             else if(LoopKept())
             {
-                // Loop exists: dim green. While playing
-                // with decay on, the LED dims with the decay gain, so
-                // the loop visibly fades out cycle by cycle; paused
-                // shows the normal dim colour (the decay only advances
-                // while playing). At full gain this is the normal dim
-                // colour — no change when decay is off.
+                // Loop exists: dim green.
                 // controls-34: lit full while the knobs edit the loop (as
                 // CHOMPI is while they edit its sound), dim otherwise.
                 // controls-41 (Dec 8, Steve: "add it ... something that
@@ -4410,14 +4356,12 @@ namespace chompi
                 // pulse rides on top. Kept: steady.
                 const float base = (loop_picked_ ? kFocusedLoop : kUnfocusedLoop)
                                    * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
-                float dim = engine_->IsLoopPlaying()
-                                ? base * engine_->GetLoopDecayGain()
-                                : base;
+                float dim = base;
                 // controls-33 (Steve: 5): a heartbeat, a quick bright pulse
                 // on each beat of the playing loop, so its tempo shows.
                 float ph;
                 if(engine_->GetLoopBeatPhase(&ph) && ph < kBeatPulse)
-                    dim += (1.f - ph / kBeatPulse) * (1.f - base) * engine_->GetLoopDecayGain();
+                    dim += (1.f - ph / kBeatPulse) * (1.f - base);
                 SetPthLedFloat(kPthLoop, dim * kLoopR, dim * kLoopG, dim * kLoopB);
             }
 
@@ -4548,23 +4492,14 @@ namespace chompi
             // to its end, then snaps back: it follows the loop's own
             // position, so it glides faster at a faster speed, and in
             // reverse it runs right to left. Stopped or silent: both steady
-            // green. While adjusting the loop decay (hold-and-rotate while
-            // paused), the ring shows the decay amount instead: amber,
-            // brightness = decay (dim = off, full = 100%), for 1 s after
-            // the last turn.
+            // green.
             r = kLoopR; g = kLoopG; b = kLoopB;
-            if(now_ < decay_show_until_ && engine_->IsLoopPaused())
-            {
-                const float d = engine_->GetLoopDecay();
-                SetPthLedFloat(5, kRingFloor + (1.f - kRingFloor) * d, kRingFloor + .7f * d, 0.f);
-                SetPthLedFloat(6, kRingFloor + (1.f - kRingFloor) * d, kRingFloor + .7f * d, 0.f);
-            }
-            else if(LoopHeard())
+            if(LoopHeard())
             {
                 // controls-45 (Steve: "add it to the direction animation"):
                 // with a layer picked, the lights follow that layer, so a
                 // bent one shows its own speed and direction.
-                const float rt = (loop_picked_ && sel_layer_ >= 0)
+                const float rt = LayerPicked()
                                      ? engine_->GetLayerPosition(sel_layer_)
                                      : engine_->GetLoopPosition(); // 0..1
                 const float lt = 1.f - rt;
@@ -4591,14 +4526,7 @@ namespace chompi
             int vol_slot = -1;
             const VolTarget vol_target = GetVolTarget(&vol_slot);
             const float vol = daisysp::fclamp(enc_values_[5], 0.f, 1.f);
-            if(vol_target == VolTarget::LOOP || vol_target == VolTarget::LAYER)
-            {
-                const float pos = engine_->GetLoopPosition(); // 0..1
-                const float pulse = kVolPulseMid + kVolPulseSwing * cosf(6.2831853f * pos);
-                const float br = (kRingFloor + (1.f - kRingFloor) * vol) * pulse;
-                SetPthLedFloat(kPthVol, 0.f, br, 0.f); // green = loop
-            }
-            else if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP)
+            if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP)
             {
                 const float br = kRingFloor + (1.f - kRingFloor) * vol;
                 SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
@@ -4770,8 +4698,6 @@ namespace chompi
         // Knob rings
         static constexpr float kRingFloor = .15f;    // a knob ring with nothing to show, or at the bottom of its range (trim, synth, decay, effect amount, volume, beat off)
         static constexpr float kBeatRingMin = .05f;  // knob 1 showing auto beat strength: green at 1%
-        static constexpr float kVolPulseMid = .6f;   // knob 6 ring on a playing loop: centre of its once-a-loop pulse
-        static constexpr float kVolPulseSwing = .4f; // ...and how far it swings each way (.6 +- .4 = .2 to 1)
         // Boot
         static constexpr float kChargeBreathMin = .25f; // boot face eyes breathing while charging: dimmest point
         bool pad_paused_ = false; // controls-35: the loop was stopped from its pad
@@ -4808,7 +4734,6 @@ namespace chompi
         static const uint32_t kKeepSolidMs = 1500;    // keep: then solid blue this long
         static const uint32_t kPitchGuideHoldMs = 1000; // guide hold after knob 1
         static const uint32_t kPitchGuideFadeMs = 400;  // guide fade-out
-        static const uint32_t kDecayShowMs = 1000;      // ring shows decay after knob 5
         static const uint32_t kDisplayFadeMs = 400;     // timing-display fade-out
         // Rainbow dropped (Steve Dec 3: "we can also drop the rainbow. just
         // go to smile when it is ready"): both rainbow phases are 0 ms, so
@@ -5076,17 +5001,12 @@ namespace chompi
             return true;
         }
         KnobHold knob_hold_[6];
-        // Loop-speed quantize (QuantizeLoopStep): the chunk accumulates
-        // turns (0.25 per turn); the fifth flag is which interval the
-        // next step uses.
-        bool  quant_fifth_ = false;
         bool     autotune_pending_ = false; // new sound: tune knob 1 once its pitch is known
         // Knob 1 bend: the knob value the last turn left, and its
         // tuning-path position (if the knob changed some other way since,
         // the next turn starts from the knob).
         float    bend_knob_ = -1.f;
         float    tune_p_ = 0.f;
-        float quant_chunk_ = 0.f;
 
         bool key_down_[40] = {false};
         uint32_t key_watch_ms_ = 0;
@@ -5099,9 +5019,6 @@ namespace chompi
         uint32_t take_flash_at_ = 0;
         int take_flash_key_ = -1;
 
-        // Loop decay display: the knob-5 ring shows the decay amount
-        // until 1 s after the last hold-and-rotate turn while paused.
-        uint32_t decay_show_until_ = 0;
 
         // Boot animation: one-shot chaotic rainbow flashing across
         // the white keys, resolving into a white smile.

@@ -585,7 +585,6 @@ public:
         loop_speed_ = 1.f; loop_reverse_ = false; loop_speed_glide_ = 1.f;
         master_vol_ = .7f; master_vol_target_ = .7f;
         loop_vol_ = .8f; loop_vol_target_ = .8f;
-        loop_decay_ = 0.f; loop_decay_gain_ = 1.f;
         selected_slot_ = 0;
         picked_ = false;
         per_key_mode_ = false;
@@ -1268,14 +1267,6 @@ public:
     inline void SetMasterVol(float v) { master_vol_target_ = daisysp::fclamp(v, 0.f, 1.f) * kKidMasterGainCap; }
     inline void SetLoopVol(float v)   { loop_vol_target_ = daisysp::fclamp(v, 0.f, 1.f); }
     inline float GetLoopVolTarget() const { return loop_vol_target_; }
-    // Loop decay, 0..1 (default 0 = off). Set by holding knob 5 and
-    // turning it while the loop is paused; live — the next wrap uses
-    // the new amount. Session-only (resets to 0 on a new loop).
-    inline void SetLoopDecay(float d) { loop_decay_ = daisysp::fclamp(d, 0.f, 1.f); }
-    inline float GetLoopDecay() const { return loop_decay_; }
-    // The loop's current decayed gain (1.0 = full volume). Falls
-    // multiplicatively on each wrap while playing.
-    inline float GetLoopDecayGain() const { return loop_decay_gain_; }
 
     // ---- keyboard mode --------------------------------------------------------
     inline void SetPerKeyMode(bool per_key) { per_key_mode_ = per_key; }
@@ -2628,7 +2619,6 @@ public:
         // (A loop being written to a key is written from the mixdown
         // buffer, never a layer, so a new loop can't overwrite the file.)
         ResetLoopLevels(); // a new loop: the old one and its layers are gone
-        loop_decay_ = 0.f; loop_decay_gain_ = 1.f; // decay resets on a new loop
         loop_pos_ = 0.f;
         loop_start_frame_ = 0;
         loop_end_frame_ = 0;
@@ -3202,12 +3192,10 @@ public:
         loop_.mem = lvl_mem_[0];
         lay_overdub_ = nullptr;
         PostLayerPlan();
-        // Fresh loop plays at full speed (no stale wind-down) and full
-        // decay gain (a new loop starts loud).
+        // Fresh loop plays at full speed (no stale wind-down).
         loop_speed_eff_ = 1.f;
         loop_speed_target_ = 1.f;
         loop_pause_pending_ = false;
-        loop_decay_gain_ = 1.f;
         loop_scrub_ = 0.f;
         loop_scrub_turns_ = 0.f;
         // The loop's beat: the one auto loop found, else the knob tempo.
@@ -3801,7 +3789,6 @@ public:
         loop_state_ = KidLoopState::EMPTY;
         loop_.Clear();
         ResetLoopLevels();
-        loop_decay_ = 0.f; loop_decay_gain_ = 1.f;
         loop_pos_ = 0.f;
         loop_start_frame_ = 0;
         loop_end_frame_ = 0;
@@ -5431,7 +5418,6 @@ public:
         loop_speed_eff_ = 1.f;
         loop_speed_target_ = 1.f;
         loop_pause_pending_ = false;
-        loop_decay_gain_ = 1.f;
         loop_cycles_ = 0; // controls-45: a bent layer starts on its first pass
         loop_scrub_ = 0.f;
         loop_scrub_turns_ = 0.f;
@@ -6365,8 +6351,8 @@ public:
                         lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
                     }
                 }
-                loop_l[i] = l * loop_vol_ * loop_decay_gain_;
-                loop_r[i] = r * loop_vol_ * loop_decay_gain_;
+                loop_l[i] = l * loop_vol_;
+                loop_r[i] = r * loop_vol_;
             }
         }
 
@@ -6392,8 +6378,8 @@ public:
                 {
                     float l = 0.f, r = 0.f;
                     ReadLoopSample(loop_scrub_, &l, &r);
-                    loop_l[i] = l * loop_vol_ * loop_decay_gain_;
-                    loop_r[i] = r * loop_vol_ * loop_decay_gain_;
+                    loop_l[i] = l * loop_vol_;
+                    loop_r[i] = r * loop_vol_;
                 }
             }
         }
@@ -7379,10 +7365,6 @@ private:
             {
                 loop_pos_ = start + (loop_pos_ - end);
                 loop_cycles_++; // controls-45: the bent layers' clock
-                // One cycle done: decay the loop gain (playback only —
-                // scrubbing while paused does not decay).
-                if(IsLoopPlaying() && loop_decay_ > 0.f)
-                    loop_decay_gain_ *= (1.f - loop_decay_);
             }
             if(loop_pos_ < start) loop_pos_ = start;
         }
@@ -7392,9 +7374,6 @@ private:
             {
                 loop_pos_ = end - (start - loop_pos_);
                 loop_cycles_--;
-                // Reverse wrap is a cycle too.
-                if(IsLoopPlaying() && loop_decay_ > 0.f)
-                    loop_decay_gain_ *= (1.f - loop_decay_);
             }
             if(loop_pos_ >= end) loop_pos_ = end - 1.f;
         }
@@ -7600,7 +7579,7 @@ private:
         else
             lrev_tail_ -= (int32_t)size;
         lrev_on_ = true;
-        const float out = loop_vol_ * loop_decay_gain_;
+        const float out = loop_vol_;
         for(size_t i = 0; i < size; i++)
         {
             float sl = i < lsend_n_ ? lrsend_l_[i] : 0.f;
@@ -7635,7 +7614,7 @@ private:
         lbus_on_ = true;
         daisysp::fonepole(lbus_lvl_, lbus_target_, .002f);
         const float fb = lbus_lvl_ * .6f;
-        const float out = loop_vol_ * loop_decay_gain_ * .5f;
+        const float out = loop_vol_ * .5f;
         for(size_t i = 0; i < size; i++)
         {
             const float sl = i < lsend_n_ ? lsend_l_[i] : 0.f;
@@ -8294,15 +8273,6 @@ private:
     float master_vol_ = .7f, master_vol_target_ = .7f;
     uint32_t dith_ = 22222u; // keep-awake floor's noise
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
-    // Loop decay (main loop writes, ISR reads): each time the loop
-    // wraps, its playback gain is multiplied by (1 - loop_decay_), so
-    // the loop fades out over cycles — 0 = off (plays forever at full
-    // volume, the default), 1 = silent after one cycle. Continuous
-    // 0..1, set by holding knob 5 and turning it while paused.
-    // loop_decay_gain_ is the accumulated gain: 1.0 on a new loop and
-    // on jump-to-start; pausing/resuming does not reset it.
-    float loop_decay_ = 0.f;
-    float loop_decay_gain_ = 1.f;
     int   selected_slot_ = 0;
     volatile bool cut_voices_ = false; // main loop -> ISR: cut every note now
     bool  picked_ = false; // a sound was picked (CHOMPI + key) or stored
