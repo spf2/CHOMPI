@@ -293,6 +293,7 @@ namespace chompi
                 {
                     chompi_held_ = true;
                     chompi_hold_recorded_ = false;
+                    resume_loop_ = false;
                     chompi_press_time_ = now;
                     // controls-24: every CHOMPI hold records. Emptying
                     // CHOMPI is CHOMPI, then a tap on a dark key (Dec 4,
@@ -309,6 +310,16 @@ namespace chompi
                 else if(released)
                 {
                     chompi_held_ = false;
+                    // controls-46 (Steve: "Auto-resume"): a hold that
+                    // stopped a playing loop ends its take on the release
+                    // and the loop comes back by itself, from the top.
+                    if(resume_loop_)
+                    {
+                        resume_loop_ = false;
+                        if(engine_->IsRecording())
+                            engine_->StopTempRecord();
+                        engine_->ResumeLoopFromTop();
+                    }
                     if(engine_->IsRecording())
                     {
                         // Release stops a temp recording: the end of a
@@ -2023,6 +2034,7 @@ namespace chompi
                 if(LoopHeard())
                 {
                     engine_->QuickPauseLoop();
+                    resume_loop_ = true; // controls-46: back on the release
                     engine_->CancelPreroll();
                     engine_->StartTempRecord(hw_->jack_detect.Read()
                                                  ? KidRecordSource::LINE_IN
@@ -4914,6 +4926,7 @@ namespace chompi
 
         // CHOMPI: hold to record, taps to pick a key or arm hands-free.
         bool chompi_held_ = false;
+        bool resume_loop_ = false; // controls-46: the hold stopped a playing loop
         bool chompi_hold_recorded_ = false; // this hold already recorded
         bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;

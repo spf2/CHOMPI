@@ -1670,9 +1670,8 @@ static void LoopOrSound(){
   Check(YellowLow() < .25f, "and yellow dims");
   Turn(1,3); Wait(100);
   Check(page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::TEMP, "and the trim display shows it");
-  // controls-40: the take stopped the loop; blue brings it back.
-  Check(eng->IsLoopPaused(), "a CHOMPI hold over the loop stopped it");
-  Tap(PLAY); Wait(600);
+  // controls-46: the take stopped the loop, and letting go brought it back.
+  Check(eng->IsLoopPlaying() && LoopHeard(), "a CHOMPI hold over the loop: it plays again after the take");
   Wait(450); Tap(LOOP); Wait(500); Tap(LOOP); Wait(300);
   Check(eng->TempWaiting() && page->loop_picked_ && eng->GetLoopLayerCount() == 2, "a layer recorded: the knobs go to the loop; the sound isn't thrown away");
   const float ls0 = eng->GetLoopTrimStartFrac();
@@ -2551,10 +2550,21 @@ static void Controls40(){
   in_amp=.3f; Press(CHOMPI); Wait(1100);
   Check(eng->IsRecording() && eng->record_source_ == KidRecordSource::MIC, "a CHOMPI hold over the loop records the mic, not the loop");
   Check(eng->IsLoopPaused(), "and the loop has stopped");
-  Wait(300); Release(CHOMPI); in_amp=0; Wait(300);
-  Check(eng->TempWaiting() && eng->IsLoopPaused(), "the take waits; the loop stays stopped");
+  Wait(300);
+  { const double lp0 = eng->loop_pos_;
+    Release(CHOMPI); in_amp=0; Wait(5);
+    const double st = (double)eng->loop_start_frame_;
+    Check(eng->TempWaiting() && eng->IsLoopPlaying() && eng->loop_pos_ - st < 48000. * .02 && lp0 - st > 48000. * .05,
+          "controls-46: letting go keeps the take and the loop comes back, from the top"); }
+  Wait(300);
+  Check(eng->IsLoopPlaying() && LoopHeard() && eng->loop_speed_eff_ > .99f && !eng->loop_quick_stop_, "it plays on at full speed");
   Tap(PLAY); Wait(700);
-  Check(eng->IsLoopPlaying() && LoopHeard(), "blue brings the loop back");
+  Check(eng->IsLoopPaused() && eng->loop_speed_eff_ <= 0.f, "blue still stops it");
+  { const double lp1 = eng->loop_pos_;
+    Press(CHOMPI); Wait(1300); Release(CHOMPI); Wait(300);
+    Check(eng->IsLoopPaused() && eng->loop_pos_ == lp1, "a hold over a stopped loop leaves it stopped where it was"); }
+  Tap(PLAY); Wait(700);
+  Check(eng->IsLoopPlaying() && LoopHeard(), "blue brings it back");
   ArmHF(); Wait(100);
   Check(eng->IsHandsFreeArmed() && eng->preroll_source_ == KidRecordSource::RESAMPLE, "hands-free over a loop still resamples it (no mic)");
   Tap(CHOMPI); Wait(100);

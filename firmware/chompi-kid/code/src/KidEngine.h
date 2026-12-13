@@ -3586,6 +3586,27 @@ public:
         loop_pause_pending_ = true;
         loop_quick_stop_ = true;
     }
+    // controls-46 (Dec 13, Steve: "Auto-resume"): CHOMPI let go after a
+    // hold that stopped the loop: the loop comes back by itself, from the
+    // top (backwards: from the end), with the same 30 ms quick wind-up,
+    // so the new sound is ready to play into it on beat 1.
+    KID_SMALL void ResumeLoopFromTop()
+    {
+        if(loop_.Empty()) return;
+        if(loop_state_ == KidLoopState::PLAYING && loop_pause_pending_)
+        {
+            loop_pause_pending_ = false; // still winding down: back up
+            loop_speed_target_ = 1.f;
+            return;
+        }
+        if(loop_state_ != KidLoopState::PAUSED) return;
+        loop_pos_ = loop_speed_glide_ < 0.f ? (double)loop_end_frame_ - 1.0
+                                            : (double)loop_start_frame_;
+        loop_cycles_ = 0;
+        loop_quick_stop_ = true;
+        loop_speed_target_ = 1.f;
+        loop_state_ = KidLoopState::PLAYING;
+    }
     void ToggleLoopPlay()
     {
         if(loop_.Empty()) return;
@@ -6293,6 +6314,9 @@ public:
                 if(loop_speed_eff_ < loop_speed_target_)
                     loop_speed_eff_ = loop_speed_target_;
             }
+            // controls-46: a quick wind-up is quick once.
+            if(loop_quick_stop_ && !loop_pause_pending_ && loop_speed_eff_ >= loop_speed_target_)
+                loop_quick_stop_ = false;
             if(loop_pause_pending_ && loop_speed_eff_ <= 0.f)
             {
                 loop_pause_pending_ = false;
