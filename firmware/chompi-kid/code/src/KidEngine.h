@@ -340,7 +340,9 @@ struct KidLayerFileHeader
     uint8_t  fx_page[9];    // the page knob 4 last showed for it
     uint8_t  fx_amt[9][5];  // each page's amount x254 + 1 (0 = none),
                             // pages as kFxEcho.. (controls-37: five)
-    uint8_t  reserved64[10];
+    uint8_t  bend[9];       // controls-45: each level's bend (0 = 1x, 1 = 2x,
+                            // 2 = 0.5x, 3..5 the same backwards)
+    uint8_t  reserved1;
 };
 static_assert(sizeof(KidLayerFileHeader) == 128, "layer file header is 128 bytes");
 static constexpr size_t kKidLayerHdrV1 = 64; // version 1 files: the first 64
@@ -3227,24 +3229,18 @@ public:
     // any track to enable/disable"): each layer keeps only its own audio
     // and the ISR plays the sum of the layers that are on, so any layer
     // can be muted. A new layer records into a fresh, silent buffer.
-    // Layers turned off are dropped for good first. With all 9 in use,
-    // the two oldest merge into one (exactly as heard) to make room.
     // Main loop only.
-    // controls-34: keep_muted leaves the muted layers in place for now (a
-    // second yellow tap may drop the new layer again); DropMutedLayers then
-    // drops them, as here, once the layer is sure. With all levels in use
-    // they go at once.
     // controls-42 (Steve Dec 8: "adding another loop should be a failure
-    // instead"): nine layers on is the most; another records nothing
-    // (it used to merge the two oldest).
+    // instead"): nine layers is the most; another records nothing.
+    // controls-45 (Steve Dec 13: "that seems ok. we can add a delete
+    // gesture after it's identified as an annoyance"): a muted layer is
+    // only muted. It keeps its place until the loop is cleared, so nine
+    // layers, on or muted, are the most.
     inline bool LoopLayersFull() const
     {
-        int on = 0;
-        for(int i = 0; i < lvl_count_; i++)
-            if(lay_mask_ & (1u << i)) on++;
-        return on >= kKidLoopLevels;
+        return lvl_count_ >= kKidLoopLevels;
     }
-    void StartOverdub(bool keep_muted = false)
+    void StartOverdub()
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
         if(LoopLayersFull()) return;
@@ -3254,72 +3250,17 @@ public:
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
-        if(keep_muted && lvl_count_ < kKidLoopLevels)
-        {
-            int16_t* nb = lvl_mem_[lvl_count_]; // a free buffer
-            std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
-            BufVol(nb) = 1.f;
-            ResetBufFx(BufIdx(nb));
-            lay_mask_ = (uint16_t)(lay_mask_ | (1u << lvl_count_));
-            lvl_count_++;
-            lvl_on_++;
-            lay_overdub_ = nb;
-            PostLayerPlan();
-            BeginOverdubPlay();
-            return;
-        }
-        int16_t* kept[kKidLoopLevels];
-        int16_t* freeb[kKidLoopLevels];
-        int nk = 0, nf = 0;
-        for(int i = 0; i < lvl_count_; i++)
-        {
-            if(lay_mask_ & (1u << i)) kept[nk++] = lvl_mem_[i];
-            else freeb[nf++] = lvl_mem_[i];
-        }
-        for(int i = lvl_count_; i < kKidLoopLevels; i++)
-            freeb[nf++] = lvl_mem_[i];
-        int16_t* nb = freeb[0];
+        // controls-45: the muted layers stay, muted, below the new one.
+        int16_t* nb = lvl_mem_[lvl_count_]; // a free buffer
         std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
         BufVol(nb) = 1.f;
         ResetBufFx(BufIdx(nb));
-        int k = 0;
-        for(int i = 0; i < nk; i++) lvl_mem_[k++] = kept[i];
-        lvl_mem_[k++] = nb;
-        for(int i = 1; i < nf; i++) lvl_mem_[k++] = freeb[i];
-        lvl_count_ = nk + 1;
-        lay_mask_ = (uint16_t)((1u << lvl_count_) - 1u);
-        lvl_on_ = lvl_count_;
-        loop_.mem = lvl_mem_[0];
+        lay_mask_ = (uint16_t)(lay_mask_ | (1u << lvl_count_));
+        lvl_count_++;
+        lvl_on_++;
         lay_overdub_ = nb;
         PostLayerPlan();
         BeginOverdubPlay();
-    }
-    // Drop the muted layers for good, keeping the others in order (what
-    // StartOverdub has always done first).
-    void DropMutedLayers()
-    {
-        const uint16_t all = (uint16_t)((1u << lvl_count_) - 1u);
-        if(lvl_count_ == 0 || lay_mask_ == all || lay_mask_ == 0 || LoopLocked())
-            return;
-        int16_t* kept[kKidLoopLevels];
-        int16_t* freeb[kKidLoopLevels];
-        int nk = 0, nf = 0;
-        for(int i = 0; i < lvl_count_; i++)
-        {
-            if(lay_mask_ & (1u << i)) kept[nk++] = lvl_mem_[i];
-            else freeb[nf++] = lvl_mem_[i];
-        }
-        for(int i = lvl_count_; i < kKidLoopLevels; i++)
-            freeb[nf++] = lvl_mem_[i];
-        int k = 0;
-        for(int i = 0; i < nk; i++) lvl_mem_[k++] = kept[i];
-        for(int i = 0; i < nf; i++) lvl_mem_[k++] = freeb[i];
-        lvl_count_ = nk;
-        lay_mask_ = (uint16_t)((1u << nk) - 1u);
-        lvl_on_ = nk;
-        loop_.mem = lvl_mem_[0];
-        PostLayerPlan();
-        loop_peaks_dirty_ = true;
     }
     void BeginOverdubPlay()
     {
@@ -3427,12 +3368,29 @@ public:
         if(fx)
             for(int i = 0; i < lvl_count_; i++)
                 if(BufFxOn(BufIdx(lvl_mem_[i]))) g[i] = 0.f;
+        // controls-45: a bent layer goes in as it plays the loop's first
+        // pass (a half speed layer is heard over two passes; the key's
+        // sound keeps the first).
+        float br[kKidLoopLevels];
+        for(int i = 0; i < lvl_count_; i++) br[i] = bend_want_[BufIdx(lvl_mem_[i])];
+        const long s0 = (long)loop_start_frame_;
+        const long w = (long)loop_end_frame_ - s0;
         const size_t n = loop_.Length() * 2;
         for(size_t j = 0; j < n; j++)
         {
             float v = 0.f;
             for(int i = 0; i < lvl_count_; i++)
-                if(g[i] > 0.f) v += g[i] * (float)lvl_mem_[i][j];
+            {
+                if(g[i] <= 0.f) continue;
+                size_t src = j;
+                if(br[i] != 1.f && w > 0)
+                {
+                    long q = (long)floorf((float)((long)(j >> 1) - s0) * br[i]) % w;
+                    if(q < 0) q += w;
+                    src = (size_t)(s0 + q) * 2 + (j & 1);
+                }
+                v += g[i] * (float)lvl_mem_[i][src];
+            }
             dst[j] = (int16_t)daisysp::fclamp(v, -32768.f, 32767.f);
         }
     }
@@ -3689,6 +3647,72 @@ public:
     // controls-35 (Dec 5, Steve): one layer's own volume, 0..2 (knob 6,
     // pressed, with the layer picked by a long press under yellow).
     float GetLayerVol(int i) const { return (i >= 0 && i < lvl_count_) ? LvlVol(i) : 1.f; }
+    // ---- controls-45: one layer's bend (Steve's plan, Dec 10) ----
+    // A layer can play at its own speed against the loop: turned freely
+    // while the purple knob is pressed, then snapped on the let go to
+    // exactly 0.5x, 1x or 2x, forward or backwards ("only exact"), so it
+    // always lines up with the loop again.
+    int LayerBuf(int i) const { return (i >= 0 && i < lvl_count_) ? BufIdx(lvl_mem_[i]) : -1; }
+    float GetLayerBend(int i) const
+    {
+        const int b = LayerBuf(i);
+        return b < 0 ? 1.f : bend_want_[b];
+    }
+    bool LayerBent(int i) const { return GetLayerBend(i) != 1.f; }
+    KID_SMALL void SetLayerBend(int i, float r)
+    {
+        const int b = LayerBuf(i);
+        if(b < 0 || LoopLocked() || bend_snap_[b]) return;
+        const float m = daisysp::fclamp(fabsf(r), kSpeedMin, 2.f);
+        bend_want_[b] = r < 0.f ? -m : m;
+        loop_changed_ = true;
+    }
+    // The exact speed nearest the bend: 0.5x, 1x or 2x, same direction.
+    static float SnapBend(float r)
+    {
+        const float e = daisysp::fclamp(roundf(log2f(fmaxf(fabsf(r), 1e-3f))), -1.f, 1.f);
+        const float m = e < 0.f ? .5f : (e > 0.f ? 2.f : 1.f);
+        return r < 0.f ? -m : m;
+    }
+    void SnapLayerBend(int i) { BendTo(i, SnapBend(GetLayerBend(i))); }
+    void ResetLayerBend(int i) { BendTo(i, 1.f); }
+    KID_SMALL void ResetAllBends()
+    {
+        for(int i = 0; i < lvl_count_; i++)
+            if(LayerBent(i)) ResetLayerBend(i);
+    }
+    // Where the layer is in its own pass, 0..1 (the loop's place when it
+    // isn't bent): the purple knob's lights.
+    KID_SMALL float GetLayerPosition(int i) const
+    {
+        const int b = LayerBuf(i);
+        if(b < 0 || loop_end_frame_ <= loop_start_frame_
+           || (bend_rate_[b] == 1.f && bend_off_[b] == 0.0))
+            return GetLoopPosition();
+        const double w = (double)(loop_end_frame_ - loop_start_frame_);
+        double p = LoopClock() * (double)bend_rate_[b] + bend_off_[b];
+        p -= floor(p / w) * w;
+        return daisysp::fclamp((float)(p / w), 0.f, 1.f);
+    }
+    // How loud the layer is playing right now, 0..1 (its key's light). The
+    // ISR keeps each layer's peak; each read lets it fall back.
+    float GetLayerLevel(int i)
+    {
+        const int b = LayerBuf(i);
+        if(b < 0) return 0.f;
+        const float v = buf_peak_[b];
+        buf_peak_[b] = v * .8f;
+        return daisysp::fclamp(v * (1.f / 32768.f), 0.f, 1.f);
+    }
+    KID_SMALL void BendTo(int i, float r)
+    {
+        const int b = LayerBuf(i);
+        if(b < 0 || LoopLocked()) return;
+        bend_want_[b] = r;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        bend_snap_[b] = 1; // the ISR dips it out, locks it at r, dips it back
+        loop_changed_ = true;
+    }
     void SetLayerVol(int i, float v)
     {
         if(i < 0 || i >= lvl_count_ || LoopLocked()) return;
@@ -5016,9 +5040,22 @@ public:
             h.layer_vol[i] = (uint8_t)(1.5f + 100.f * LvlVol(i));
             const LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
             h.fx_page[i] = x.page;
+            h.bend[i] = BendCode(bend_want_[BufIdx(lvl_mem_[i])]);
             for(int p = 0; p < kFxPages; p++)
                 h.fx_amt[i][p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
         }
+    }
+    KID_SMALL static uint8_t BendCode(float r)
+    {
+        const float m = SnapBend(r);
+        const float a = fabsf(m);
+        const uint8_t c = a > 1.5f ? 1 : (a < .75f ? 2 : 0);
+        return (uint8_t)(m < 0.f ? c + 3 : c);
+    }
+    static float BendFromCode(uint8_t c)
+    {
+        static const float k[6] = {1.f, 2.f, .5f, -1.f, -2.f, -.5f};
+        return c < 6 ? k[c] : 1.f;
     }
     static void LayName(char* out, int slot)
     {
@@ -5368,6 +5405,7 @@ public:
         loop_speed_target_ = 1.f;
         loop_pause_pending_ = false;
         loop_decay_gain_ = 1.f;
+        loop_cycles_ = 0; // controls-45: a bent layer starts on its first pass
         loop_scrub_ = 0.f;
         loop_scrub_turns_ = 0.f;
         close_pending_ = false;
@@ -5378,6 +5416,13 @@ public:
             LvlVol(i) = h.layer_vol[i] ? (float)(h.layer_vol[i] - 1) * .01f : 1.f;
             LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
             x.page = (uint8_t)(h.fx_page[i] % kFxPages); // a version 1 file: zeros, none
+            {
+                const int b = BufIdx(lvl_mem_[i]);
+                bend_rate_[b] = bend_want_[b] = BendFromCode(h.bend[i]);
+                bend_off_[b] = 0.0;
+                bend_snap_[b] = 0;
+                bend_dip_[b] = 1.f;
+            }
             for(int p = 0; p < kFxPages; p++)
                 x.amt[p] = x.cur[p] = h.fx_amt[i][p] ? (float)(h.fx_amt[i][p] - 1) * (1.f / 254.f)
                                                      : FxNeutral(p);
@@ -7268,6 +7313,25 @@ private:
     }
 
     // ---- looper helpers --------------------------------------------------------
+    // controls-45: the loop's clock in frames, counting whole cycles, so a
+    // bent layer knows where it is: it plays at u x its speed (plus the
+    // offset its bend left), wrapped into the loop.
+    double LoopClock() const
+    {
+        return (loop_pos_ - (double)loop_start_frame_)
+               + (double)loop_cycles_ * (double)(loop_end_frame_ - loop_start_frame_);
+    }
+    void BentFrame(double p, size_t* i0, size_t* i1, float* fr) const
+    {
+        const double w = (double)(loop_end_frame_ - loop_start_frame_);
+        p -= floor(p / w) * w;
+        const double fp = (double)loop_start_frame_ + p;
+        size_t i = (size_t)fp;
+        if(i >= loop_end_frame_) i = loop_end_frame_ - 1;
+        *i0 = i;
+        *fr = (float)(fp - (double)i);
+        *i1 = (i + 1 < loop_end_frame_) ? i + 1 : loop_start_frame_;
+    }
     __attribute__((noinline))
     void ReadLoopSample(float spd, float* l, float* r)
     {
@@ -7284,6 +7348,7 @@ private:
             if(loop_pos_ >= end)
             {
                 loop_pos_ = start + (loop_pos_ - end);
+                loop_cycles_++; // controls-45: the bent layers' clock
                 // One cycle done: decay the loop gain (playback only —
                 // scrubbing while paused does not decay).
                 if(IsLoopPlaying() && loop_decay_ > 0.f)
@@ -7296,6 +7361,7 @@ private:
             if(loop_pos_ < start)
             {
                 loop_pos_ = end - (start - loop_pos_);
+                loop_cycles_--;
                 // Reverse wrap is a cycle too.
                 if(IsLoopPlaying() && loop_decay_ > 0.f)
                     loop_decay_gain_ *= (1.f - loop_decay_);
@@ -7312,6 +7378,7 @@ private:
         float nl = 0.f, nr = 0.f, el = 0.f, er = 0.f, rl = 0.f, rr = 0.f;
         const int n = isr_count_;
         const float step = 1.f / (float)kKidLoopXfadeFrames;
+        double u = -1.0; // controls-45: the loop's clock, when a layer is bent
         for(int k = 0; k < n; k++)
         {
             float g = isr_gain_[k];
@@ -7321,11 +7388,37 @@ private:
                 g = (g < t) ? std::min(t, g + step) : std::max(t, g - step);
                 isr_gain_[k] = g;
             }
+            // controls-45: a bend snapping to its exact speed dips the
+            // layer out and back in (10 ms each way), so the jump to its
+            // locked place never clicks.
+            const int b = isr_bi_[k];
+            float& dip = bend_dip_[b];
+            if(bend_snap_[b])
+            {
+                dip -= step;
+                if(dip <= 0.f)
+                {
+                    dip = 0.f;
+                    bend_rate_[b] = bend_want_[b];
+                    bend_off_[b] = 0.0;
+                    bend_snap_[b] = 0;
+                }
+            }
+            else if(dip < 1.f)
+                dip = std::min(1.f, dip + step);
+            g *= dip;
             if(g == 0.f) continue;
             const int16_t* m = isr_mem_[k];
-            if(m == merge_skip_mem_ && ipos < merge_upto_) continue; // folded into the next
-            float sl = (float)m[ipos * 2] * (1.f - frac) + (float)m[inext * 2] * frac;
-            float sr = (float)m[ipos * 2 + 1] * (1.f - frac) + (float)m[inext * 2 + 1] * frac;
+            size_t i0 = ipos, i1 = inext;
+            float fr = frac;
+            if(bend_rate_[b] != 1.f || bend_off_[b] != 0.0)
+            {
+                if(u < 0.0) u = LoopClock();
+                BentFrame(u * (double)bend_rate_[b] + bend_off_[b], &i0, &i1, &fr);
+            }
+            if(m == merge_skip_mem_ && i0 < merge_upto_) continue; // folded into the next
+            float sl = (float)m[i0 * 2] * (1.f - fr) + (float)m[i1 * 2] * fr;
+            float sr = (float)m[i0 * 2 + 1] * (1.f - fr) + (float)m[i1 * 2 + 1] * fr;
             const LayerFxRt& f = isr_fx_[k];
             if(f.on)
             {
@@ -7350,6 +7443,9 @@ private:
             }
             nl += g * sl;
             nr += g * sr;
+            // controls-45: how loud it is right now, for its key's light.
+            const float pk = g * (fabsf(sl) + fabsf(sr)) * .5f;
+            if(pk > buf_peak_[b]) buf_peak_[b] = pk;
         }
         nl *= (1.f / 32768.f);
         nr *= (1.f / 32768.f);
@@ -7428,9 +7524,20 @@ private:
     {
         lsend_n_ = 0;
         float mx = 0.f, mr = 0.f;
+        double u = -1.0;
         for(int k = 0; k < isr_count_; k++)
         {
             const int b = BufIdx(isr_mem_[k]);
+            isr_bi_[k] = b;
+            // controls-45: a bend being turned moves on from where the
+            // layer is, so it never jumps (the offset keeps its place).
+            if(!bend_snap_[b] && bend_rate_[b] != bend_want_[b])
+            {
+                if(u < 0.0) u = LoopClock();
+                const float w = bend_want_[b];
+                bend_off_[b] += u * (double)(bend_rate_[b] - w);
+                bend_rate_[b] = w;
+            }
             LayerFx& x = lfx_[b];
             for(int p = 0; p < kFxPages; p++) daisysp::fonepole(x.cur[p], x.amt[p], .002f);
             LayerFxParams(isr_fx_[k], x.cur, x.amt, &lfilt_[b], &lwarb_[b]);
@@ -8054,6 +8161,12 @@ private:
         for(int p = 0; p < kFxPages; p++) x.amt[p] = x.cur[p] = FxNeutral(p);
         x.page = 0;
         fx_gen_++;
+        // controls-45: and plays with the loop, unbent.
+        bend_rate_[b] = bend_want_[b] = 1.f;
+        bend_off_[b] = 0.0;
+        bend_snap_[b] = 0;
+        bend_dip_[b] = 1.f;
+        buf_peak_[b] = 0.f;
     }
     KID_SMALL bool BufFxOn(int b) const
     {
@@ -8070,6 +8183,7 @@ private:
             ResetBufFx(i);
         }
         loop_beat_found_ = false;
+        loop_cycles_ = 0;
         lvl_count_ = 0;
         lvl_on_ = 0;
         lay_mask_ = 0;
@@ -8301,6 +8415,18 @@ private:
     // What the ISR plays this block, per playing layer (and the mixdown's
     // one layer): bit 0 lo-fi, 1 filter, 2 warble, 3 echo send.
     LayerFxRt isr_fx_[kKidLoopLevels];
+    int isr_bi_[kKidLoopLevels] = {}; // each playing layer's buffer (PrepLayerFx)
+    // controls-45: each buffer's bend. want is set by the main loop; the
+    // ISR plays rate (moving the offset as want changes, so a turned bend
+    // never jumps), and on a snap dips the layer out, takes want with no
+    // offset (locked to the loop again), and dips back in.
+    float bend_rate_[kKidLoopLevels + 1] = {};
+    volatile float bend_want_[kKidLoopLevels + 1] = {};
+    double bend_off_[kKidLoopLevels + 1] = {};
+    volatile uint8_t bend_snap_[kKidLoopLevels + 1] = {};
+    float bend_dip_[kKidLoopLevels + 1] = {};
+    volatile float buf_peak_[kKidLoopLevels + 1] = {}; // live level (int16 scale)
+    int32_t loop_cycles_ = 0;
     int      fx_layer_ = -1;   // the layer the knob edits (-1 = the newest)
     uint32_t fx_gen_ = 0;      // the layers' effects were replaced
     // The loop's one echo: each layer sends into it as much as its echo is

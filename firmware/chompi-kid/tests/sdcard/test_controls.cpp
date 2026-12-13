@@ -71,8 +71,9 @@ static void Hold(uint16_t id, int ms){ Press(id); Wait(ms); Release(id); Wait(60
 static void Spin(int knob, int steps, int ms){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(ms); } }
 // Hold yellow, tap the white key of layer i (controls-23), let go.
 static uint16_t LayerKey(int i){ return (uint16_t)page->white_swid_[i]; }
-static void ToggleLayers(std::initializer_list<int> ls){ Press(PLAY); Wait(100); for(int i: ls) Tap(LayerKey(i)); Release(PLAY); Wait(60); }
-static void MuteAll(){ Press(PLAY); Wait(100); for(int i=0;i<eng->GetLoopLayerCount();i++) if(eng->GetLoopLayerOn(i)) Tap(LayerKey(i)); Release(PLAY); Wait(60); }
+static void MuteKey(int i){ Press(LayerKey(i)); Wait(700); Release(LayerKey(i)); Wait(30); } // controls-45: a long press mutes
+static void ToggleLayers(std::initializer_list<int> ls){ Press(PLAY); Wait(100); for(int i: ls) MuteKey(i); Release(PLAY); Wait(60); }
+static void MuteAll(){ Press(PLAY); Wait(100); for(int i=0;i<eng->GetLoopLayerCount();i++) if(eng->GetLoopLayerOn(i)) MuteKey(i); Release(PLAY); Wait(60); }
 static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(30); } }
 // Option B: CHOMPI, then hold a key 1 s keeps the waiting sound there.
 static void Send(){ Wait(450); Tap(CHOMPI); } // controls-41: one tap, then a dark key saves / a lit key held 2 s takes it
@@ -514,7 +515,9 @@ static void HeldKey(){
   Check(bad==0, "and never plays its attack again");
 }
 
-static int GreenKeys(int* dim){ int green=0, other=0, d=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[1] > .5f && c[0] == 0.f) green++; else if(c[1] > 0.f && c[0] == 0.f && c[2] < c[1]) d++; else if(c[0]+c[1]+c[2] > 0.f) other++; } if(dim) *dim = d; return other ? -1 : green; }
+// controls-45: the layer keys under held blue. A playing layer is white,
+// the picked one green (both lit), a muted one amber (*dim). -1: something else.
+static int GreenKeys(int* dim){ int on=0, other=0, d=0; for(int i=0;i<15;i++){ const float* c = led_smt[KidPage::led_map[page->white_swid_[i]]]; if(c[0]+c[1]+c[2] <= 0.f) continue; if(fabsf(c[0]-c[1]) < 1e-4f && fabsf(c[1]-c[2]) < 1e-4f) on++; else if(c[0] == 0.f && c[1] > c[2]) on++; else if(c[0] > c[1] && c[1] > 0.f && c[2] == 0.f) d++; else other++; } if(dim) *dim = d; return other ? -1 : on; }
 static float LayerLevel(){ out_peak=0; Wait(1500); return out_peak; }
 static void Layers(){
   printf("--- loop layers: hold yellow, tap a layer's key ---\n");
@@ -527,14 +530,14 @@ static void Layers(){
   for(int i = 1; i < 4; i++) Check(eng->GetLoopLevelMem(i) != eng->GetLoopLevelMem(0), "each layer has its own buffer");
   Press(PLAY); Wait(600);
   { int dim=0; const int g = GreenKeys(&dim);
-    Check(g == 4 && dim == 0, "holding blue shows one green key per layer: 4"); }
+    Check(g == 4 && dim == 0, "holding blue shows one lit key per layer: 4"); }
   // Mute a middle layer: any layer, not just the newest.
   { const float before = page->enc_values_[4];
-    Tap(LayerKey(1)); Wait(40);
-    Check(eng->GetLoopLayersOn() == 3 && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(3), "tapping layer 2's key mutes just that layer");
+    MuteKey(1);
+    Check(eng->GetLoopLayersOn() == 3 && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(3), "a long press on layer 2's key mutes just that layer");
     Check(page->enc_values_[4] == before, "and plays nothing"); }
   { int dim=0; const int g = GreenKeys(&dim);
-    Check(g == 3 && dim == 1, "a muted layer's key goes dim green, so it can be found again"); }
+    Check(g == 3 && dim == 1, "a muted layer's key goes steady amber, so it can be found again"); }
   Turn(4, -10); Wait(40);
   Check(eng->GetLoopLayersOn() == 3, "the big knob no longer peels layers (it's the loop fade now)");
   Turn(4, 10); Wait(40);
@@ -549,12 +552,15 @@ static void Layers(){
   Check(eng->IsLoopSilent() && !LoopHeard(), "every layer off: silence");
   ToggleLayers({0, 1, 2, 3});
   Check(eng->GetLoopLayersOn() == 4 && LoopHeard(), "tapping them back brings them all back");
-  // A new layer drops the ones turned off, for good.
+  // controls-45: a new layer keeps the muted ones, muted.
   ToggleLayers({2});
-  Tap(LOOP); Wait(500); // controls-34: once no second tap can come
-  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->GetLoopLayerCount() == 4 && eng->GetLoopLayersOn() == 4, "a new layer drops the ones turned off, for good");
-  ToggleLayers({3});
+  Tap(LOOP); Wait(500);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->GetLoopLayerCount() == 5 && eng->GetLoopLayersOn() == 4
+        && !eng->GetLoopLayerOn(2), "a new layer keeps the muted one, still muted");
+  ToggleLayers({4});
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayersOn() == 3, "a layer key while layering ends the layer, then mutes it");
+  ToggleLayers({2, 4});
+  Check(eng->GetLoopLayersOn() == 5, "and both come back with a long press");
   // Holding yellow alone does nothing.
   { const int n = eng->GetLoopLayerCount(), on = eng->GetLoopLayersOn();
     Hold(LOOP, 900); // controls-41: 1 s records the song
@@ -586,7 +592,7 @@ static void Layers(){
     Check(eng->IsLoopPaused() && fabsf(eng->GetLoopPosition() - p) < 1e-4f, "holding blue does nothing (no rewind)"); }
   Tap(PLAY); Wait(800);
   // Keeping the loop saves what's heard: the first loop alone.
-  ToggleLayers({1, 2});
+  ToggleLayers({1, 2, 3, 4});
   Check(eng->GetLoopLayersOn() == 1 && eng->GetLoopLayerOn(0), "muted to the first loop");
   KeepLoopOn(5); Wait(3000);
   { bool same = eng->GetSlotSource(5) == KidSlotSource::LOOP && eng->store_src_ == &eng->loop_store_view_;
@@ -599,7 +605,7 @@ static void Layers(){
   // Nine levels at most (controls-42): a 10th records nothing; yellow
   // blinks amber twice and the loop is untouched.
   while(eng->GetLoopLayerCount() < 9){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
-  Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopLayersOn() == 9, "the first loop + 8 layers");
+  Check(eng->GetLoopLayerCount() == 9, "the first loop + 8 layers (muted ones count)");
   { const int16_t* first = eng->GetLoopLevelMem(0);
     Press(LOOP); Wait(60); Release(LOOP); Wait(20);
     const bool amber = Amber(led_pth[KidPage::kPthLoop]);
@@ -803,14 +809,14 @@ static void LayersAfterChompi(){
   Press(PLAY); Wait(200);
   { int dim=0; Check(GreenKeys(&dim) == 0, "under half a second: no layer keys yet (still a tap)"); }
   Wait(400);
-  { int dim=0; Check(GreenKeys(&dim) == 1 && dim == 0, "holding blue: the first loop lights one green key"); }
+  { int dim=0; Check(GreenKeys(&dim) == 1 && dim == 0, "holding blue: the first loop lights one key"); }
   Release(PLAY); Wait(100);
   Check(eng->GetLoopLayerCount() == 1 && eng->GetLoopState() == KidLoopState::PLAYING, "letting go once the keys lit starts no layer");
   Tap(CHOMPI); Wait(200);
   Press(PLAY); Wait(600);
-  { int dim=0; Check(GreenKeys(&dim) == 1 && dim == 0, "after a CHOMPI tap: the green key still shows"); }
-  Tap(LayerKey(0)); Wait(40);
-  Check(eng->IsLoopSilent(), "and tapping it mutes the loop");
+  { int dim=0; Check(GreenKeys(&dim) == 1 && dim == 0, "after a CHOMPI tap: the key still shows"); }
+  MuteKey(0);
+  Check(eng->IsLoopSilent(), "and a long press on it mutes the loop");
   Release(PLAY); Wait(100);
   Check(!page->loop_picked_ && eng->GetLoopState() == KidLoopState::PLAYING, "letting go doesn't pick the loop or start a layer");
   Tap(CHOMPI); Wait(200); Tap(LOOP); Wait(100);
@@ -1851,7 +1857,7 @@ static void LoopFade(){
     Check(isr, "and the audio follows (the layer plan has the new gains)"); }
   { const float* a = led_smt[KidPage::led_map[page->white_swid_[0]]];
     const float* b = led_smt[KidPage::led_map[page->white_swid_[3]]];
-    Check(a[1] > 0.f && a[1] < b[1] - .2f && a[0] == 0.f, "the layer keys light at once, the first loop's dimmer than the newest");
+    Check(a[1] > 0.f && b[1] > 0.f && a[0] == a[1] && b[0] == b[1], "the layer keys light at once (white, playing)");
     const float* c = led_smt[KidPage::led_map[page->white_swid_[4]]];
     Check(c[0] + c[1] + c[2] == 0.f, "and no key past the layers"); }
   Release(PLAY); Wait(60);
@@ -2045,18 +2051,27 @@ static void LayerVol(){
   Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2, "(a loop and one layer)");
   Press(PLAY); Wait(100);
+  // controls-45 (Steve Dec 10: "switch short and long wrt mute and
+  // select"): a quick tap picks, a long press mutes.
   Press(LayerKey(1)); Wait(30);
-  Check(eng->GetLoopLayerOn(1), "a quick tap waits for its release");
+  Check(page->sel_layer_ < 0 && eng->GetLoopLayerOn(1), "a quick tap waits for its release");
   Release(LayerKey(1)); Wait(20);
-  Check(!eng->GetLoopLayerOn(1), "then mutes the layer, as before");
+  Check(page->sel_layer_ == 1 && eng->GetLoopLayerOn(1), "then picks the layer and mutes nothing");
   Tap(LayerKey(1)); Wait(20);
-  Check(eng->GetLoopLayerOn(1), "and another tap brings it back");
-  Press(LayerKey(0)); Wait(700);
-  Check(page->sel_layer_ == 0 && eng->GetLoopLayerOn(0) && eng->GetLoopLayerOn(1), "a long press picks the layer and mutes nothing");
+  Check(page->sel_layer_ < 0, "tapping the picked layer again lets it go");
+  Press(LayerKey(1)); Wait(700);
+  Check(!eng->GetLoopLayerOn(1) && page->sel_layer_ < 0, "a long press mutes it and picks nothing");
+  Wait(100);
+  { const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]];
+    Check(c1[0] > c1[1] && c1[1] > 0.f && c1[2] == 0.f, "the muted layer's key is amber"); }
+  Release(LayerKey(1)); Wait(20);
+  Check(!eng->GetLoopLayerOn(1), "letting go leaves it muted");
+  Press(LayerKey(1)); Wait(700); Release(LayerKey(1)); Wait(20);
+  Check(eng->GetLoopLayerOn(1), "another long press brings it back");
+  Tap(LayerKey(0)); Wait(100);
+  Check(page->sel_layer_ == 0 && eng->GetLoopLayerOn(0) && eng->GetLoopLayerOn(1), "a tap picks the first loop");
   { const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]]; const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]];
-    Check(c0[1] > .99f && c1[1] < .45f && c1[1] > 0.f, "the picked layer is bright green, the other steps back"); }
-  Release(LayerKey(0)); Wait(20);
-  Check(eng->GetLoopLayerOn(0) && page->sel_layer_ == 0, "letting go mutes nothing either");
+    Check(c0[0] == 0.f && c0[1] > c0[2] && c0[1] > 0.f && c1[0] == c1[1] && c1[1] > 0.f, "the picked layer is green, the other white"); }
   Release(PLAY); Wait(100);
   Check(page->loop_picked_, "the knobs are on the loop");
   const float lv = eng->GetLoopVolTarget();
@@ -2077,7 +2092,7 @@ static void LayerVol(){
   Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerVol(0) - 1.3f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .02f,
         "a kept loop comes back with each layer's volume");
   // A layer can go silent, and holding knob 6 puts it back.
-  Press(PLAY); Wait(100); Press(LayerKey(1)); Wait(700); Release(LayerKey(1)); Release(PLAY); Wait(100);
+  Press(PLAY); Wait(100); Tap(LayerKey(1)); Release(PLAY); Wait(100);
   Press(KNOB6_SW); Wait(50); Turn(5, -100); Release(KNOB6_SW); Wait(100);
   Check(eng->GetLayerVol(1) < .005f && eng->GetLoopLayerGain(1) < .005f, "a layer can go silent");
   Press(KNOB6_SW); Wait(3300); Release(KNOB6_SW); Wait(100);
@@ -2104,8 +2119,8 @@ static void LayerFx(){
   Check(eng->lbus_target_ == 0.f, "a muted layer sends nothing to the echo");
   ToggleLayers({1}); Wait(200);
   // A long press picks the first loop: knob 4 is on it now.
-  Press(PLAY); Wait(100); Press(LayerKey(0)); Wait(700); Release(LayerKey(0)); Release(PLAY); Wait(100);
-  Check(page->sel_layer_ == 0 && fabsf(page->fx_amount_pos_[0]) < 1e-4f && page->fx_page_ == 0, "a long-pressed layer: knob 4 shows its own effects (none)");
+  Press(PLAY); Wait(100); Tap(LayerKey(0)); Release(PLAY); Wait(100);
+  Check(page->sel_layer_ == 0 && fabsf(page->fx_amount_pos_[0]) < 1e-4f && page->fx_page_ == 0, "a picked layer: knob 4 shows its own effects (none)");
   for(int t = 0; t < kFxLofi; t++){ Tap(KNOB4_SW); Wait(50); }
   Wait(50);
   Turn(3, 40); Wait(1500);
@@ -2813,7 +2828,7 @@ static void LoopSend(){
   SendLoop(); Wait(200); Tap(LOOP); Wait(100);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1 && page->now_ >= page->select_armed_until_,
         "yellow again closes the send, no layer");
-  // A muted layer goes out with the loop, and goes once a new layer is sure.
+  // A muted layer goes out with the loop, and stays muted under a new layer (controls-45).
   Wait(450); Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(450);
   ToggleLayers({1});
   Check(eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "a layer, muted");
@@ -2824,12 +2839,12 @@ static void LoopSend(){
   Tap(LOOP); Wait(100);
   Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopState() == KidLoopState::OVERDUBBING, "one tap: a layer starts over it at once");
   Wait(400);
-  Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLayerOn(0) && eng->GetLoopLayerOn(1), "a moment later the muted layer is gone, as before");
+  Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopLayerOn(0) && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(2), "a moment later the muted layer is still there, muted");
   Tap(LOOP); Wait(450);
   // Stopped: CHOMPI, yellow sends it.
   Tap(PLAY); Wait(1500);
   SendLoop(); Wait(10);
-  Check(eng->IsLoopPaused() && eng->GetLoopLayerCount() == 2 && page->send_loop_ && page->now_ < page->select_armed_until_,
+  Check(eng->IsLoopPaused() && eng->GetLoopLayerCount() == 3 && page->send_loop_ && page->now_ < page->select_armed_until_,
         "stopped: CHOMPI, yellow opens the send and keeps the loop");
   Tap(Key(16)); Wait(3000);
   Check(eng->GetSlotSource(16) == KidSlotSource::LOOP, "and a dark key takes it");
@@ -3304,6 +3319,102 @@ static void LiveNote43(){
   hz = 220.f;
 }
 
+// controls-45 (Steve's plan, Dec 10 and 13): each layer's own bend on the
+// big knob, snapped to exactly 0.5x, 1x or 2x either way, and the layer
+// keys showing each layer's sound live.
+static float Frac(float x){ return x - floorf(x); }
+static float CircDist(float a, float b){ const float d = fabsf(Frac(a) - Frac(b)); return fminf(d, 1.f - d); }
+static void Layers45(){
+  printf("--- controls-45: a layer's own bend, layer lights ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 2 && eng->IsLoopPlaying(), "(a loop and one layer)");
+  // Nothing picked: press and turn is the whole loop's, as before.
+  { const float v0 = page->enc_values_[4];
+    Press(KNOB5_SW); Turn(4, 4); Wait(50); Release(KNOB5_SW); Wait(100);
+    Check(!eng->LayerBent(0) && !eng->LayerBent(1) && page->enc_values_[4] != v0,
+          "nothing picked: press and turn steps the whole loop's speed, no layer bends");
+    Hold(KNOB5_SW, 3100); Wait(100);
+    Check(fabsf(page->enc_values_[4] - .5f) < 1e-4f, "(holding the big knob: the loop back to 1x)"); }
+  // Pick the layer, bend it.
+  Press(PLAY); Wait(100); Tap(LayerKey(1)); Release(PLAY); Wait(100);
+  Check(page->sel_layer_ == 1, "(the layer picked with a tap)");
+  { const float lv = page->enc_values_[4];
+    Press(KNOB5_SW); Turn(4, 20); Wait(50);
+    const float mid = eng->GetLayerBend(1);
+    Check(mid > 1.05f && mid < 1.4f && !eng->LayerBent(0) && page->enc_values_[4] == lv,
+          "press and turn with a layer picked bends that layer freely, the loop's speed untouched");
+    Turn(4, 80); Wait(50);
+    Release(KNOB5_SW); Wait(100);
+    const int b = eng->LayerBuf(1);
+    Check(eng->GetLayerBend(1) == 2.f && eng->bend_rate_[b] == 2.f && eng->bend_off_[b] == 0.0 && eng->bend_dip_[b] == 1.f,
+          "the let go snaps it to exactly 2x, locked to the loop"); }
+  { bool lock = true; int n = 0;
+    for(int t = 0; t < 30; t++){ Wait(37); const float lp = eng->GetLoopPosition(), yp = eng->GetLayerPosition(1);
+      if(lp < .02f || lp > .98f) continue; n++; if(CircDist(yp, 2.f * lp) > .01f) lock = false; }
+    Check(n > 10 && lock, "the 2x layer plays twice a pass, lined up with the loop"); }
+  Check(LoopHeard(), "(and it's heard)");
+  // The big knob's lights follow the picked layer.
+  { bool follows = false;
+    for(int t = 0; t < 40 && !follows; t++){ Wait(16); const float yp = eng->GetLayerPosition(1), lp = eng->GetLoopPosition();
+      if(yp > .25f && yp < .75f && CircDist(yp, lp) > .2f) follows = fabsf(led_pth[6][1] - yp) < .1f; }
+    Check(follows, "the big knob's lights follow the picked layer, not the loop"); }
+  // Backwards: turn down past the slow end.
+  Press(KNOB5_SW); Turn(4, -500); Wait(50); Release(KNOB5_SW); Wait(100);
+  Check(eng->GetLayerBend(1) == -2.f, "turned past the slow end, it snaps to 2x backwards");
+  { bool lock = true; int n = 0;
+    for(int t = 0; t < 30; t++){ Wait(37); const float lp = eng->GetLoopPosition(), yp = eng->GetLayerPosition(1);
+      if(lp < .02f || lp > .98f) continue; n++; if(CircDist(yp, -2.f * lp) > .01f) lock = false; }
+    Check(n > 10 && lock, "and plays backwards, mirrored"); }
+  // Unbend: with the layer picked, holding the big knob puts just it back.
+  Turn(4, 6); Wait(50); // the loop's own speed (plain turn)
+  Check(eng->GetLayerBend(1) == -2.f, "a plain turn is the loop's speed, the bend stays");
+  { const float sp = page->enc_values_[4];
+    Hold(KNOB5_SW, 3100); Wait(100);
+    Check(eng->GetLayerBend(1) == 1.f && page->enc_values_[4] == sp, "holding the big knob, layer picked: just that layer back to 1x");
+    const int b = eng->LayerBuf(1);
+    Check(eng->bend_rate_[b] == 1.f && eng->bend_off_[b] == 0.0, "(locked to the loop again)"); }
+  // Unbend everything: nothing picked.
+  Press(KNOB5_SW); Turn(4, 100); Wait(50); Release(KNOB5_SW); Wait(100);
+  Check(eng->GetLayerBend(1) == 2.f, "(bent again)");
+  Press(PLAY); Wait(100); Tap(LayerKey(1)); Release(PLAY); Wait(100);
+  Check(page->sel_layer_ < 0, "(a tap on the picked layer lets it go)");
+  Hold(KNOB5_SW, 3100); Wait(100);
+  Check(eng->GetLayerBend(1) == 1.f && fabsf(page->enc_values_[4] - .5f) < 1e-4f, "nothing picked: the hold resets the loop's speed and every bend");
+  // Half speed, kept on a key and brought back.
+  Press(PLAY); Wait(100); Tap(LayerKey(1)); Release(PLAY); Wait(100);
+  Press(KNOB5_SW); Turn(4, -30); Wait(50); Release(KNOB5_SW); Wait(100);
+  Check(eng->GetLayerBend(1) == .5f, "a little down snaps to exactly 0.5x");
+  { // The mix the key keeps: the bent layer as it plays the first pass.
+    ToggleLayers({0});
+    float g[9]; eng->LayerTargets(g);
+    const size_t len = eng->loop_.Length(), a = eng->loop_start_frame_, w = eng->loop_end_frame_ - a;
+    std::vector<int16_t> mix(len * 2); eng->MixdownLoop(mix.data());
+    const int16_t* m1 = eng->GetLoopLevelMem(1);
+    bool ok = true;
+    for(size_t f = a; f < a + w && ok; f += 101){ const size_t src = a + ((f - a) / 2) % w;
+      ok = abs((int)mix[f * 2] - (int)lrintf(g[1] * m1[src * 2])) <= 1; }
+    Check(ok, "the key's mix has the 0.5x layer as heard on the first pass");
+    ToggleLayers({0}); }
+  KeepLoopOn(4); Wait(3000);
+  Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "(kept on a key)");
+  Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 3 && !eng->LayerBent(2) && eng->GetLayerBend(1) == .5f, "a new layer starts unbent");
+  Tap(CHOMPI); Press(Key(4)); Wait(60); Release(Key(4)); Wait(800);
+  Check(eng->GetLoopLayerCount() == 2 && eng->GetLayerBend(1) == .5f && !eng->LayerBent(0), "a kept loop comes back with its layer's bend");
+  // Live layer lights: white following the sound, never dark.
+  { Press(PLAY); Wait(700);
+    float lo = 9.f, hi = 0.f; bool white = true;
+    for(int t = 0; t < 120; t++){ Wait(16); const float* c = led_smt[KidPage::led_map[LayerKey(0)]];
+      if(!(c[0] == c[1] && c[1] == c[2])) white = false; lo = fminf(lo, c[1]); hi = fmaxf(hi, c[1]); }
+    Release(PLAY); Wait(60);
+    printf("  layer key: %.2f .. %.2f\n", lo, hi);
+    Check(white && lo >= .14f && hi > lo + .2f, "a playing layer's key is white, brighter as it gets louder, never dark"); }
+}
+
+
 // controls-44 (Dec 10, Steve's plan): fixed-bar loops, the bar count on
 // blue + knob 1 while the loop is stopped, the last saved key winks.
 static bool GreenKey(uint16_t sw){ const float* c = led_smt[KidPage::led_map[sw]]; return c[1] > .5f && c[0] < .2f; }
@@ -3387,6 +3498,7 @@ static void Bars44(){
 }
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
+  if(getenv("ONLY10")){ Layers45(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY9")){ Bars44(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY8")){ Octaves43(); OctaveSnap43(); LiveNote43(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY7")){ Signals42(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3398,6 +3510,7 @@ int main(){
   LongTake();
   Song();
   Bars44();
+  Layers45();
   TrimLights();
   PressLights();
   ResetLive();
