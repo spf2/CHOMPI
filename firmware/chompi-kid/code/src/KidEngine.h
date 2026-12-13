@@ -1781,6 +1781,7 @@ public:
     void PollAutoTrim()
     {
         PollLiveNote();
+        PollLoopAutoClose(); // controls-44
         if(lt_mode_ != 0) auto_trim_pending_ = false; // controls-38: LtLand does it
         // (Two audio blocks after the close, so the ISR has let go of the
         // buffers the last loop used: auto beat may write one of them.)
@@ -2682,6 +2683,59 @@ public:
         }
         size_t bf = 0, L = 0;
         ChooseLoopLength(len, &L, &bf);
+        CloseLoopAt(len, L, bf);
+    }
+    // controls-44 (Dec 10, Steve's plan: "Fixed-bar loops: default 2 bars,
+    // first take auto-closes, close tap still ends early"): the first take
+    // closes by itself at the bar count, 4 beats a bar at the knob tempo
+    // (fewer whole bars if that won't fit). Main loop: asked a little
+    // before the end, so the recorder stops right on it.
+    KID_SMALL void PollLoopAutoClose()
+    {
+        if(loop_state_ != KidLoopState::RECORDING || close_pending_) return;
+        size_t bf = 0;
+        const size_t L = AutoCloseFrames(&bf);
+        const size_t len = loop_.Length();
+        if(L == 0 || len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
+        // The beat is the knob's. Auto beat runs only if the presses kept
+        // to it (a steady beat at it, its half or its double).
+        const float P = FindLoopPulse(len);
+        bool on_beat = false;
+        if(P > 0.f)
+        {
+            const float r = P / (float)bf;
+            for(float k : {.25f, .5f, 1.f, 2.f})
+                if(fabsf(r / k - 1.f) < .06f) on_beat = true;
+        }
+        close_beat_found_ = on_beat;
+        CloseLoopAt(len, L, bf);
+        auto_close_count_++;
+    }
+    // The fixed-bar length at the knob tempo, in frames (and its beat).
+    size_t AutoCloseFrames(size_t* bf_out = nullptr) const
+    {
+        const size_t bf = BeatFrames(tempo_bpm_);
+        if(bf_out) *bf_out = bf;
+        if(bf == 0) return 0;
+        size_t beats = (size_t)loop_bars_ * 4;
+        if(beats * bf > loop_.capacity_frames)
+            beats = BarBeatsFloor(loop_.capacity_frames / bf);
+        return beats * bf;
+    }
+    // controls-44: 1, 2 or 4 bars for the next loop (hold blue + knob 1
+    // while the loop is stopped). Not kept over a power off: 2 again.
+    void SetLoopBars(int n) { loop_bars_ = n <= 1 ? 1 : (n >= 4 ? 4 : 2); }
+    inline int GetLoopBars() const { return loop_bars_; }
+    // controls-44 (Steve: "last SAVED key"): the key a sound or loop was
+    // last saved to, -1 if none (or it was cleared). Kept over a power off.
+    inline int GetLastSavedSlot() const
+    {
+        return (last_saved_slot_ >= 0 && SlotHasRecording(last_saved_slot_)) ? last_saved_slot_ : -1;
+    }
+    inline uint32_t GetAutoCloseCount() const { return auto_close_count_; }
+    // A close at L frames on a beat of bf (the tap's, or the bar count's).
+    __attribute__((noinline)) void CloseLoopAt(size_t len, size_t L, size_t bf)
+    {
         if(bf == 0) bf = 1;
         if(L > loop_.capacity_frames)
             L = (close_beat_found_ ? BarBeatsFloor(loop_.capacity_frames / bf)
@@ -2782,7 +2836,7 @@ public:
     // presses land to its grid (anchored on the first press); of the good
     // fits the LONGEST beat wins (a beat's halves fit too), then the beat
     // is fine-tuned to the presses by least squares.
-    float FindLoopPulse(size_t len)
+    __attribute__((noinline)) float FindLoopPulse(size_t len)
     {
         const int n = onset_count_;
         if(n < 2) return 0.f;
@@ -4416,6 +4470,7 @@ public:
             MoveSlotAside(slot);
             dst.Clear();
             meta = KidSlotMeta();
+            if(last_saved_slot_ == slot) last_saved_slot_ = -1;
             // A waiting sound stays waiting, so it can go on this key.
             save_reason_ = "clear";
             const bool saved = SaveSlotMetaOrRetry();
@@ -4994,6 +5049,7 @@ public:
         }
         lay_store_ = false;
         save_reason_ = "store";
+        last_saved_slot_ = store_slot_; // controls-44: winks, kept in kid_meta
         const bool saved = SaveSlotMetaOrRetry();
         SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, store_slot_,
                        daisy::System::GetNow() + (saved ? kStoreOkMs : kStoreFailMs));
@@ -5505,6 +5561,9 @@ public:
         memcpy(mf.magic, "KIDM", 4);
         mf.version = 6;
         mf.reserved[0] = mf.reserved[1] = mf.reserved[2] = 0;
+        // controls-44: the last saved key, + 1 (0 = none). Older files
+        // wrote 0 here, so they load as none.
+        mf.reserved[0] = (uint8_t)(last_saved_slot_ + 1);
         for(size_t s = 0; s < kKidNumSlots; s++)
         {
             KidSlotMetaFile& d = mf.slots[s];
@@ -5672,6 +5731,8 @@ public:
             return MetaLoadResult(name, "no valid header; size, bytes read", fsize, (long)br, false);
         }
         const uint8_t version = hdr[4];
+        last_saved_slot_ = (int)hdr[5] - 1;
+        if(last_saved_slot_ >= (int)kKidNumSlots) last_saved_slot_ = -1;
         if(version < 1 || version > 6)
         {
             f_close(&f);
@@ -8057,6 +8118,10 @@ private:
     }
     float tempo_bpm_ = kKidTempoDefBpm;
     float loop_tempo_bpm_ = kKidTempoDefBpm;
+    int last_saved_slot_ = -1;      // controls-44: the key saved last, -1 none
+    int loop_bars_ = 2;             // controls-44: the next loop's bar count
+    uint32_t auto_close_count_ = 0; // first takes the bar count closed
+    static constexpr float kAutoCloseLeadSec = .05f;
     int   fx_page_ = 0;
     float fx_amount_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
     bool  fx_active_ = false; // an effect was audible (tails to clear)

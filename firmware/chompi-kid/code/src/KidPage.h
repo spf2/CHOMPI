@@ -609,7 +609,8 @@ namespace chompi
                 // blue is the loop's mixer, as holding yellow was: the
                 // layer keys light, a layer key taps to mute or long-
                 // presses to pick, and knobs turned while it's held set
-                // the loop (big knob fade, knob 6 volume, knob 1 beat).
+                // the loop (big knob fade, knob 6 volume; knob 1 bars while
+                // stopped, controls-44).
                 // The tap acts on the release, so a hold never stops the
                 // loop first.
                 if(pressed)
@@ -623,12 +624,15 @@ namespace chompi
                     loop_turned_ = false;
                     loop_peeled_ = false;
                     peel_acc_ = 0;
+                    bars_acc_ = 0;
+                    bars_show_until_ = 0;
+                    bars_turned_ = false;
                 }
                 else if(released)
                 {
                     play_held_ = false;
                     loop_held_ = false;
-                    const bool gesture = loop_peeled_ || loop_turned_;
+                    const bool gesture = loop_peeled_ || loop_turned_ || bars_turned_;
                     loop_peeled_ = false;
                     loop_turned_ = false;
                     // A tap plays / pauses. A hold that turned a knob or
@@ -662,6 +666,7 @@ namespace chompi
                     yellow_press_time_ = now;
                     yellow_holding_ = true;
                     yellow_song_hold_ = false;
+                    yellow_knob_ = false;
                     if(now < select_armed_until_ && send_loop_)
                     {
                         select_armed_until_ = 0;
@@ -690,6 +695,7 @@ namespace chompi
                 else if(released)
                 {
                     yellow_holding_ = false;
+                    yellow_knob_ = false;
                     if(yellow_song_hold_)
                     {
                         // The hold started the song; letting go keeps it
@@ -872,15 +878,45 @@ namespace chompi
             }
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
-            if(encoderID == 0 && loop_held_)
+            if(encoderID == 0 && ((yellow_holding_ && !yellow_song_hold_) || yellow_knob_))
             {
-                // Hold blue + turn knob 1 (controls-40, Dec 7, study):
-                // the loop's auto beat strength, 0 (off) to 100%. Heard at
-                // once until the first layer starts; saved with the loop.
-                // Knob 1's light shows it (green, dark red at off).
+                // Hold yellow + turn knob 1 (controls-40, Dec 7, study;
+                // on yellow since controls-44, Steve's plan: "auto-beat
+                // strength stays on hold yellow + knob 1"): the loop's
+                // auto beat strength, 0 (off) to 100%. Heard at once until
+                // the first layer starts; saved with the loop. Knob 1's
+                // light shows it (green, dark red at off). The turn is the
+                // gesture: the song doesn't start and the release does
+                // nothing.
                 engine_->SetBeatStrength(engine_->GetBeatStrength() + (float)turns * .01f);
                 beat_show_until_ = daisy::System::GetNow() + kBeatShowMs;
-                loop_peeled_ = true; // the turn was the gesture: no tap
+                yellow_knob_ = true;
+                yellow_holding_ = false;
+                loop_swallow_ = true;
+                return true;
+            }
+            if(encoderID == 0 && loop_held_)
+            {
+                // Hold blue + turn knob 1 (controls-44, Dec 10, Steve:
+                // "only available when loop is paused"): the next loop's
+                // bars, 1, 2 or 4, a few clicks a step. That many keys from
+                // the left light green. Not with a loop playing, armed or
+                // recording: knob 1 rests then.
+                bars_turned_ = true; // the turn was the gesture: no tap
+                if(!LoopStopped())
+                {
+                    RestingTurn();
+                    return true;
+                }
+                bars_acc_ += turns;
+                bars_show_until_ = daisy::System::GetNow() + kBeatShowMs;
+                if(bars_acc_ >= kBarsClicks || bars_acc_ <= -kBarsClicks)
+                {
+                    const int n = engine_->GetLoopBars();
+                    if(bars_acc_ > 0) engine_->SetLoopBars(n == 1 ? 2 : 4);
+                    else engine_->SetLoopBars(n == 4 ? 2 : 1);
+                    bars_acc_ = 0;
+                }
                 return true;
             }
             if(encoderID == 0)
@@ -3370,6 +3406,25 @@ namespace chompi
         // first loop leftmost (Dec 4, Steve: "1, for 1 loop, 2 for 2 ...
         // green for loops"). Controls-23: tap one to turn it off or on;
         // on = bright green, off = dim green, so it can be found again.
+        // controls-44: the next loop's bar count, 1, 2 or 4 white keys
+        // from the left, green.
+        void DrawLoopBars()
+        {
+            const int n = engine_->GetLoopBars();
+            for(int i = 0; i < n; i++)
+                if(white_swid_[i] != 0)
+                    SetSmtLedFloat(led_map[white_swid_[i]], kLoopR, kLoopG, kLoopB);
+        }
+        // controls-44 (Dec 10, Steve: "last SAVED key", a brief off, 100
+        // ms every 2 s; Dec 13: "Pick window only"): in the pick window,
+        // either mode, the key saved last blinks off.
+        void WinkLastSaved()
+        {
+            if(now_ % kWinkEveryMs >= kWinkOffMs) return;
+            const int slot = engine_->GetLastSavedSlot();
+            if(slot >= 0 && slot < 25 && slot_swid_[slot] != 0)
+                SetSmtLedFloat(led_map[slot_swid_[slot]], 0.f, 0.f, 0.f);
+        }
         void DrawLoopLayers()
         {
             const int n = engine_->GetLoopLayerCount();
@@ -3850,11 +3905,16 @@ namespace chompi
             // Hold blue (+ turn the big knob): the white keys show the
             // loop's levels from the left, first loop then layers. Bright
             // = on, dim = turned off, dark = none.
-            const bool show_layers = loop_held_ && engine_->GetLoopLayerCount() > 0
+            // controls-44: hold blue + knob 1 with the loop stopped, the
+            // next loop's bars: that many keys from the left, green.
+            const bool show_bars = loop_held_ && LoopStopped() && now_ < bars_show_until_;
+            if(show_bars)
+                DrawLoopBars();
+            const bool show_layers = !show_bars && loop_held_ && engine_->GetLoopLayerCount() > 0
                 && (loop_peeled_ || now_ - loop_press_time_ >= kLayerShowMs);
             if(show_layers)
                 DrawLoopLayers();
-            if(per_key && !armed && !show_layers)
+            if(per_key && !armed && !show_layers && !show_bars)
             {
                 for(int slot = 0; slot < 25; slot++)
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
@@ -3878,7 +3938,7 @@ namespace chompi
                     SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
                 DrawTakePad(UnsavedBreath()); // in step with CHOMPI
             }
-            if(!armed && !show_layers)
+            if(!armed && !show_layers && !show_bars)
                 DrawTimingDisplay();
             if(armed)
             {
@@ -3923,6 +3983,7 @@ namespace chompi
                     DrawTakePad(SendBlinkOn() ? 1.f : 0.f);
                 else
                     DrawTakePad(UnsavedBreath());
+                WinkLastSaved();
             }
             // Pressed keys: blue while armed, white otherwise.
             // Per-key: a pad without a sound never lights, even pressed
@@ -4782,6 +4843,14 @@ namespace chompi
         bool prev_temp_recording_ = false; // for the new-sample reset
         bool yellow_holding_ = false;     // yellow is down (controls-41: a 1 s hold records the song)
         bool yellow_song_hold_ = false;   // ...and the hold has started the song
+        bool yellow_knob_ = false;        // controls-44: knob 1 turned in this yellow hold (beat)
+        bool bars_turned_ = false;        // controls-44: knob 1 turned in this blue hold
+        int bars_acc_ = 0;                // controls-44: knob 1 clicks toward the next bar count
+        uint32_t bars_show_until_ = 0;    // controls-44: the bar count shows on the keys
+        static const int kBarsClicks = 3;
+        static const uint32_t kWinkEveryMs = 2000, kWinkOffMs = 100; // controls-44
+        // controls-44: no loop, or one paused (not armed, recording or playing).
+        bool LoopStopped() const { return engine_->IsLoopEmpty() || engine_->IsLoopPaused(); }
         static const uint32_t kSongHoldMs = 1000;
         uint32_t song_seen_ = 0;          // songs landed on CHOMPI, seen
 
