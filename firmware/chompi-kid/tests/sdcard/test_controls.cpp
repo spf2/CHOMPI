@@ -212,6 +212,7 @@ static void Discard(){
   // One tap picks a key for 3 s, and the keys with sounds light the
   // moment CHOMPI goes down (Dec 4, Steve: "should light up instantly").
   Wait(500);
+  while(daisy::System::GetNow() % 2000 != 300) Wait(1); // controls-44: clear of key 3's wink
   const float* kk3 = led_smt[KidPage::led_map[Key(3)]];
   const bool dark_before = kk3[0] + kk3[1] + kk3[2] == 0.f;
   Press(CHOMPI); Wait(20);
@@ -220,7 +221,8 @@ static void Discard(){
   const bool early = page->select_armed_until_ > daisy::System::GetNow();
   Wait(20); const bool lit_after_tap = kk3[0] + kk3[1] + kk3[2] > .2f;
   int flips = 0; bool was = true, chompi_lit = false;
-  for(int i = 0; i < 1000; i++){ Wait(1); const bool on = kk3[0]+kk3[1]+kk3[2] > 0.f; if(on != was) flips++; was = on; if(c[0]+c[1]+c[2] > 0.f) chompi_lit = true; }
+  // (controls-44: key 3, saved last, may wink off 100 ms in each 2 s.)
+  for(int i = 0; i < 1000; i++){ Wait(1); const bool wink = daisy::System::GetNow() % 2000 < 110; const bool on = wink || kk3[0]+kk3[1]+kk3[2] > 0.f; if(on != was) flips++; was = on; if(c[0]+c[1]+c[2] > 0.f) chompi_lit = true; }
   Check(dark_before && lit_on_press && lit_after_tap, "keys with sounds light the moment CHOMPI goes down, and stay lit after the tap");
   // controls-41 (Dec 7, Steve: "we don't want keys blinking for no
   // reason like that"): the keys stay steady.
@@ -2602,14 +2604,16 @@ static void Controls40(){
   const size_t len = SloppyLoop();
   const std::vector<int16_t> straight(eng->loop_.mem, eng->loop_.mem + len * 2);
   Check(eng->GetAutoBeatCount() > 0 && fabsf(eng->GetBeatStrength() - .75f) < 1e-4f, "a sloppy take is put on the beat at 75%");
-  Press(PLAY); Wait(100); Turn(0, -100); Wait(100);
-  Check(eng->GetBeatStrength() == 0.f, "hold blue + knob 1 down: auto beat off");
+  // controls-44: on yellow (it was blue + knob 1 until controls-43).
+  Press(LOOP); Wait(100); Turn(0, -100); Wait(100);
+  Check(eng->GetBeatStrength() == 0.f && !eng->IsSongBusy(), "hold yellow + knob 1 down: auto beat off, and the long hold starts no song");
   Wait(200);
   Check(!SameAs(eng->loop_.mem, straight), "the take plays as it was played");
-  Turn(0, 75); Wait(200); Release(PLAY); Wait(200);
-  Check(fabsf(eng->GetBeatStrength() - .75f) < .011f && SameAs(eng->loop_.mem, straight) && eng->IsLoopPlaying(),
-        "back up to 75%: straightened again; the hold didn't tap blue");
-  Press(PLAY); Wait(100); Turn(0, -100); Wait(100); Release(PLAY); Wait(300);
+  Turn(0, 75); Wait(200); Release(LOOP); Wait(200);
+  Check(fabsf(eng->GetBeatStrength() - .75f) < .011f && SameAs(eng->loop_.mem, straight) && eng->IsLoopPlaying()
+        && eng->GetLoopLayerCount() == 1 && !eng->IsLoopRecording(),
+        "back up to 75%: straightened again; letting go of yellow didn't tap it");
+  Press(LOOP); Wait(100); Turn(0, -100); Wait(100); Release(LOOP); Wait(300);
   KeepLoopOn(5); Wait(3500);
   { static FIL f; static KidLayerFileHeader h __attribute__((aligned(32))); UINT br = 0;
     const FRESULT fo = f_open(&f, "kid_06.lay", FA_READ); FRESULT fr = FR_OK; if(fo == FR_OK){ fr = f_read(&f, &h, sizeof h, &br); f_close(&f); }
@@ -3299,8 +3303,91 @@ static void LiveNote43(){
   Wait(700); Check(page->take_flash_key_ < 0, "per-key: no flash when the take ends");
   hz = 220.f;
 }
+
+// controls-44 (Dec 10, Steve's plan): fixed-bar loops, the bar count on
+// blue + knob 1 while the loop is stopped, the last saved key winks.
+static bool GreenKey(uint16_t sw){ const float* c = led_smt[KidPage::led_map[sw]]; return c[1] > .5f && c[0] < .2f; }
+static void Bars44(){
+  printf("--- controls-44: fixed-bar loops, bar count, last saved key ---\n");
+  PowerOn(false);
+  const size_t beat = eng->BeatFrames(100.f);
+  // Played on the beat at 100 BPM and never closed: 2 bars, then it closes.
+  Tap(LOOP); Wait(200);
+  for(int i = 0; i < 8; i++){ Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); Wait(560); }
+  Wait(1500);
+  Check(eng->IsLoopPlaying() && eng->GetAutoCloseCount() == 1 && eng->loop_.Length() == 8 * beat,
+        "a first take nobody closes closes itself at 2 bars (8 beats)");
+  Check(eng->loop_beat_found_ && eng->loop_bf_ == beat, "played on the knob's beat: the loop's beat is the knob's, for auto beat");
+  // Playing: blue + knob 1 does nothing, and blue's release doesn't stop the loop.
+  Press(PLAY); Wait(100); Turn(0, 6); Wait(100);
+  const bool shown_playing = GreenKey(LayerKey(0)) && GreenKey(LayerKey(1)) && GreenKey(LayerKey(2));
+  Release(PLAY); Wait(100);
+  Check(eng->GetLoopBars() == 2 && eng->IsLoopPlaying() && !shown_playing, "playing: blue + knob 1 leaves the bars, and the loop plays on");
+  // Stopped: blue + knob 1 sets 1, 2 or 4; that many keys from the left are green.
+  Tap(PLAY); Wait(1500);
+  Check(eng->IsLoopPaused(), "blue stops it");
+  Press(PLAY); Wait(100); Turn(0, -3); Wait(50);
+  const bool one = eng->GetLoopBars() == 1 && GreenKey(LayerKey(0)) && !GreenKey(LayerKey(1));
+  Turn(0, 3); Turn(0, 3); Wait(50);
+  const bool four = eng->GetLoopBars() == 4 && GreenKey(LayerKey(3)) && !GreenKey(LayerKey(4));
+  Turn(0, 30); Wait(50);
+  const bool top = eng->GetLoopBars() == 4;
+  Turn(0, -6); Wait(50);
+  Release(PLAY); Wait(200);
+  Check(one && four && top, "stopped: blue + knob 1 down to 1 bar (1 key green), up to 4 (4 keys), no further");
+  Check(eng->GetLoopBars() == 1 && eng->IsLoopPaused(), "back to 1; letting go of blue doesn't start the loop");
+  // The next loop is 1 bar.
+  Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
+  Check(eng->IsLoopEmpty(), "two yellow taps clear the stopped loop");
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(40); Release(Key(7)); Wait(3500);
+  Check(eng->IsLoopPlaying() && eng->loop_.Length() == 4 * beat && eng->GetAutoCloseCount() == 2,
+        "the next loop closes itself at 1 bar");
+  Check(!eng->loop_beat_found_, "one note has no beat: no auto beat");
+  // The close tap still ends a take early.
+  Tap(PLAY); Wait(1500); Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
+  eng->SetLoopBars(4);
+  Tap(LOOP); Wait(200);
+  for(int i = 0; i < 4; i++){ Press(Key(7)); Wait(40); Release(Key(7)); Wait(560); }
+  Tap(LOOP); Wait(2000);
+  Check(eng->IsLoopPlaying() && eng->GetAutoCloseCount() == 2 && eng->loop_.Length() < 16 * beat,
+        "yellow still closes a take before its bars");
+  // Slow and long: as many whole bars as fit.
+  eng->SetTempoBpm(60.f);
+  Check(eng->AutoCloseFrames() <= eng->loop_.capacity_frames && eng->AutoCloseFrames() % (4 * eng->BeatFrames(60.f)) == 0
+        && eng->AutoCloseFrames() > 0, "4 bars at 60 BPM that won't fit: the whole bars that do");
+  eng->SetTempoBpm(100.f);
+
+  // The last saved key winks off in the pick window (Steve: "Pick window only").
+  PowerOn(false);
+  Record(1300); KeepOn(3);
+  Record(1300); KeepOn(9);
+  Check(eng->GetLastSavedSlot() == 9, "the key saved last is remembered");
+  const float* k9 = led_smt[KidPage::led_map[Key(9)]];
+  const float* k3 = led_smt[KidPage::led_map[Key(3)]];
+  auto offs = [&](const float* k, int ms){ int off = 0; for(int i = 0; i < ms; i++){ Wait(1); if(Dark(k)) off++; } return off; };
+  ClearWaiting();
+  Wait(450); Tap(CHOMPI);
+  const int pick9 = offs(k9, 2100);
+  Check(pick9 >= 80 && pick9 <= 130, "pick window: the last saved key blinks off about 100 ms in 2 s");
+  Wait(1500);
+  Tap(CHOMPI); { const int o3 = offs(k3, 2100); Check(o3 == 0, "pick window: the other keys stay steady"); }
+  Wait(3500);
+  Reboot(false);
+  Check(eng->GetLastSavedSlot() == 9, "remembered over a power off");
+  // Per-key at rest: the pads stay steady (only the pick window winks).
+  Reboot(true);
+  { const int o9 = offs(led_smt[KidPage::led_map[Key(9)]], 2100); Check(o9 == 0, "per-key pads at rest: no wink"); }
+  Wait(450); Tap(CHOMPI);
+  { const int o9 = offs(led_smt[KidPage::led_map[Key(9)]], 2100); Check(o9 >= 80 && o9 <= 130, "per-key pick window: it winks"); }
+  Wait(3500);
+  // Cleared: no key is the last saved.
+  Reboot(false);
+  Send(); Hold(Key(9), 2200); Wait(1500);
+  Check(!eng->SlotHasRecording(9) && eng->GetLastSavedSlot() == -1, "clearing that key: nothing winks");
+}
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
+  if(getenv("ONLY9")){ Bars44(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY8")){ Octaves43(); OctaveSnap43(); LiveNote43(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY7")){ Signals42(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY6")){ LoopPlayhead(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3310,6 +3397,7 @@ int main(){
   if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); YellowClear(); PressClick(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   LongTake();
   Song();
+  Bars44();
   TrimLights();
   PressLights();
   ResetLive();
