@@ -293,6 +293,7 @@ namespace chompi
                 {
                     chompi_held_ = true;
                     chompi_hold_recorded_ = false;
+                    resume_loop_ = false;
                     chompi_press_time_ = now;
                     // controls-24: every CHOMPI hold records. Emptying
                     // CHOMPI is CHOMPI, then a tap on a dark key (Dec 4,
@@ -309,6 +310,16 @@ namespace chompi
                 else if(released)
                 {
                     chompi_held_ = false;
+                    // controls-46 (Steve: "Auto-resume"): a hold that
+                    // stopped a playing loop ends its take on the release
+                    // and the loop comes back by itself, from the top.
+                    if(resume_loop_)
+                    {
+                        resume_loop_ = false;
+                        if(engine_->IsRecording())
+                            engine_->StopTempRecord();
+                        engine_->ResumeLoopFromTop();
+                    }
                     if(engine_->IsRecording())
                     {
                         // Release stops a temp recording: the end of a
@@ -401,18 +412,19 @@ namespace chompi
                 if(pressed)
                 {
                     key_down_[buttonID] = true;
-                    // Hold blue + tap a white key (controls-23): that
-                    // loop layer off or back on, the first loop on the
-                    // leftmost key. Plays nothing.
+                    // Hold blue + a white key (controls-23): that loop
+                    // layer, the first loop on the leftmost key. Plays
+                    // nothing.
                     if(loop_held_)
                     {
                         const int w = white_key_num[buttonID] - 1;
                         if(w >= 0 && w < engine_->GetLoopLayerCount())
                         {
-                            // controls-35 (Dec 5, Steve: "long press
-                            // selects"): a quick tap mutes or unmutes it
-                            // (on the release); a long press picks it for
-                            // knob 6 and mutes nothing.
+                            // controls-45 (Steve Dec 10: "let's do switch
+                            // short and long wrt mute and select"): a quick
+                            // tap picks it for knobs 5 and 6 (on the
+                            // release; tapping the picked one again lets it
+                            // go); a long press (0.6 s) mutes or unmutes it.
                             loop_peeled_ = true; // yellow's release: no tap
                             layer_key_ = (int)buttonID;
                             layer_key_idx_ = w;
@@ -445,6 +457,15 @@ namespace chompi
                             // says what. A lit key brings on a quick tap
                             // (KeyTap), so a 2 s hold can still write over
                             // it.
+                            // controls-46 (Steve: "Sounds right"): with a
+                            // kept, unchanged sound on CHOMPI, any press on a
+                            // lit key, short or long, just brings its sound:
+                            // looking for a sound can't write over one.
+                            if(engine_->SlotHasRecording(slot) && CanKeep() && !ChompiUnsaved())
+                            {
+                                KeyTap(slot, (int)buttonID);
+                                return true;
+                            }
                             if(engine_->SlotHasRecording(slot))
                             {
                                 // A lit key: let go quickly and its sound
@@ -573,8 +594,13 @@ namespace chompi
                     if(layer_key_ == (int)buttonID)
                     {
                         layer_key_ = -1;
-                        if(!layer_key_long_)
-                            engine_->ToggleLoopLayer(layer_key_idx_);
+                        if(!layer_key_long_ && layer_key_idx_ < engine_->GetLoopLayerCount())
+                        {
+                            FocusLoop();
+                            EndBend(); // controls-47: another pick snaps the bend
+                            sel_layer_ = sel_layer_ == layer_key_idx_ ? -1 : layer_key_idx_;
+                            SyncVolumeKnob();
+                        }
                         return true;
                     }
                     engine_->QueueNoteOff((int)buttonID);
@@ -823,7 +849,9 @@ namespace chompi
                 if(pressed)
                     KnobPress(k, now);
                 else if(released)
+                {
                     KnobRelease(k, now);
+                }
                 return true;
             }
 
@@ -863,21 +891,20 @@ namespace chompi
             }
             // Speed sensitive (controls-15, Dec 4, Steve: "can the
             // knob(s) be speed sensitive?"): a fast spin moves up to 4x as
-            // far per click. Not for the gestures that count clicks as
-            // steps: hold blue + big knob (peel a layer a click), big
-            // knob press-and-turn while the loop plays (5ths and 4ths),
-            // hold blue + knob 4 (one flip a hold).
+            // far per click. (controls-48: no stepped knob gesture is left.)
             {
-                const bool steps = (encoderID == 4 && (loop_held_
-                                    || (KnobShift(4) && LoopHeard())))
-;
                 const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
-                if(!steps)
-                    turns = (int16_t)(turns * mult);
-                knob_mult_ = steps ? 1 : mult;
+                turns = (int16_t)(turns * mult);
+                knob_mult_ = mult;
             }
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
+            // controls-46 (Steve: "Sounds right"): a turn on a sound
+            // brought from a key is an unsaved edit, so CHOMPI breathes.
+            if(!loop_picked_ && !loop_held_ && !yellow_holding_ && !yellow_knob_
+               && (encoderID <= 3 || (encoderID == 5 && KnobShift(5)))
+               && !(encoderID == 0 && KnobOneIsTempo()))
+                engine_->MarkTempEdited();
             if(encoderID == 0 && ((yellow_holding_ && !yellow_song_hold_) || yellow_knob_))
             {
                 // Hold yellow + turn knob 1 (controls-40, Dec 7, study;
@@ -1029,6 +1056,16 @@ namespace chompi
                 RecallTimingDisplay();
                 return true;
             }
+            if(encoderID == 5 && loop_held_ && LayerPicked())
+            {
+                // controls-47 (Steve Dec 13: "Drop both"): hold blue, tap a
+                // layer, turn black: that layer's volume. It
+                // was press-and-turn on black.
+                // controls-48: the layer's level as heard, 0 to full.
+                engine_->SetLayerMix(sel_layer_, engine_->GetLayerMix(sel_layer_) + (float)turns * .01f);
+                loop_turned_ = true;
+                return true;
+            }
             if(encoderID == 5 && loop_held_)
             {
                 // Hold blue + turn knob 6: the loop's volume, any time
@@ -1039,8 +1076,6 @@ namespace chompi
                 {
                     loop_vol_ = daisysp::fclamp(loop_vol_ + (float)turns * .01f, 0.f, 1.f);
                     engine_->SetLoopVol(loop_vol_);
-                    if(last_vol_target_ == VolTarget::LOOP)
-                        enc_values_[5] = loop_vol_;
                 }
                 loop_turned_ = true;
                 return true;
@@ -1066,33 +1101,38 @@ namespace chompi
                                             + (float)turns * 0.01f);
                 return true;
             }
-            if(encoderID == 4 && loop_held_)
+            if(encoderID == 4 && loop_held_ && LayerPicked())
             {
-                // Hold blue + turn the big knob: the loop fade
-                // (controls-29, Steve Dec 5, TAPE's fading loops). Right
-                // = more fade (older layers quieter, overdub passes fade
-                // away), left = less, down to none. ~1% per detent. The
-                // layer keys light at once and dim with their gain, and
-                // the turn is the gesture (no tap, pick or layer on
-                // release). (It peeled layers until controls-23.)
-                engine_->SetLayerFade(engine_->GetLayerFade()
-                                      - (float)turns * .01f);
+                // controls-45, under held blue since controls-47 (Steve
+                // Dec 13: "Drop both"): hold blue, tap a layer, turn the
+                // big knob: that layer's speed bends against the loop,
+                // freely while turning, along the same curve as the loop's
+                // speed (backwards past the slow end). Letting go of blue
+                // (or picking another layer) snaps it to exactly 0.5x, 1x
+                // or 2x ("only exact"), so it lines up with the loop again.
+                if(!bending_)
+                {
+                    bending_ = true;
+                    bend_layer_ = sel_layer_;
+                    bend_pos_ = KidEngine::SignedSpeedToKnob(engine_->GetLayerBend(bend_layer_));
+                }
+                bend_pos_ = StepSpeedKnob(bend_pos_, turns);
+                bool rev = false;
+                const float m = KidEngine::KnobToSpeed(bend_pos_, &rev);
+                engine_->SetLayerBend(bend_layer_, rev ? -m : m);
                 loop_peeled_ = true;
                 return true;
             }
-            if(encoderID == 4 && KnobShift(4) && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
+            if(encoderID == 4 && loop_held_)
             {
-                // Hold-and-rotate while the loop is paused: loop decay,
-                // continuous 0..100% (~1% per detent). Each cycle the
-                // loop's gain is multiplied by (1 - decay), so it fades
-                // out over cycles; 0 = off (plays forever, the default).
-                // While the loop is playing, hold-and-rotate is pitch
-                // quantize (below); while paused the knob is scrub, so
-                // the held turn is free for decay. The turn already
-                // cancelled the reset above.
-                engine_->SetLoopDecay(engine_->GetLoopDecay()
-                                      + (float)turns * .01f);
-                decay_show_until_ = daisy::System::GetNow() + kDecayShowMs;
+                // Hold blue + turn the big knob, nothing picked: rests.
+                // (It was the loop fade, controls-29; since controls-48 the
+                // fade is the layers' age, Steve Dec 13: "Build it, drop
+                // the knob". It peeled layers until controls-23.) The turn
+                // still counts as the gesture, so blue's release does
+                // nothing.
+                RestingTurn();
+                loop_peeled_ = true;
                 return true;
             }
             if(encoderID == 4 && engine_->IsLoopPaused() && !engine_->IsLoopSilent())
@@ -1101,16 +1141,6 @@ namespace chompi
                 // knob turns; the stored speed is untouched, so resuming
                 // plays at the old speed from the scrubbed position.
                 engine_->ScrubLoop((float)turns);
-                return true;
-            }
-            if(encoderID == 4 && KnobShift(4) && LoopHeard())
-            {
-                // Hold-and-rotate while the loop is playing: quantized
-                // loop speed steps (5ths / octaves), like TAPE
-                // quantizing the looper pitch. While paused the knob is
-                // scrub, not quantize. The turn already cancelled the
-                // reset above.
-                QuantizeLoopStep(turns);
                 return true;
             }
             if(encoderID == 5)
@@ -1126,7 +1156,7 @@ namespace chompi
                 const VolTarget target = GetVolTarget(&slot);
                 const float maxv = (target == VolTarget::SAMPLE
                                     || target == VolTarget::TEMP) ? 3.f
-                                   : (target == VolTarget::LAYER ? 2.f : 1.f);
+                                   : 1.f;
                 enc_values_[5] = daisysp::fclamp(
                     enc_values_[5] + (float)turns * .01f, 0.f, maxv);
                 ApplyKnob(5);
@@ -1335,36 +1365,6 @@ namespace chompi
             ApplyKnob(0);
             bend_knob_ = enc_values_[0];
         }
-        // One quantized loop-speed step (hold and turn the big knob while
-        // the loop plays). Accumulates turns; every 4 turns multiplies
-        // the loop speed by a 5th (x1.4983 up / x0.7492 down) or a 4th
-        // (x1.3348 up / x0.6674 down), alternating, so it lands on 5ths
-        // and octaves like TAPE's quantized pitch: up 1x -> 1.5x -> 2x,
-        // down 1x -> 0.75x -> 0.5x and on down. Clamped to 1/16x..2x; a
-        // step past the end is ignored (the chunk stays, so the next turn
-        // retries it). A reversed speed snaps forward on the first step.
-        // The knob position is synced to the new ratio so a plain turn
-        // carries on from there.
-        void QuantizeLoopStep(int16_t turns)
-        {
-            quant_chunk_ += (float)turns * .25f;
-            if(quant_chunk_ < 1.f && quant_chunk_ > -1.f)
-                return;
-            quant_chunk_ = roundf(quant_chunk_);
-            const float cur = engine_->GetLoopSpeedMagnitude();
-            float mul;
-            if(quant_fifth_)
-                mul = quant_chunk_ < 0 ? .667419927085f : 1.33483985417f;
-            else
-                mul = quant_chunk_ < 0 ? .749153538438f : 1.49830707688f;
-            const float next = cur * mul;
-            if(next > 2.f || next < .0625f)
-                return; // past the end: ignore (chunk stays, retried next turn)
-            quant_fifth_ = !quant_fifth_;
-            quant_chunk_ = 0.f;
-            engine_->SetLoopSpeedRatio(next);
-            enc_values_[4] = KidEngine::SpeedToKnob(next);
-        }
         // Knob 1's position for the keys' pitch, applied at once (no
         // landing on a note pending from an earlier turn).
         void SetKeysSpeedKnob(float v)
@@ -1497,15 +1497,8 @@ namespace chompi
                                 master_vol_ = enc_values_[5];
                                 engine_->SetMasterVol(master_vol_);
                                 break;
-                            case VolTarget::LOOP:
-                                loop_vol_ = enc_values_[5];
-                                engine_->SetLoopVol(loop_vol_);
-                                break;
                             case VolTarget::TEMP:
                                 engine_->SetTempVol(enc_values_[5]);
-                                break;
-                            case VolTarget::LAYER:
-                                engine_->SetLayerVol(slot, enc_values_[5]);
                                 break;
                             case VolTarget::SAMPLE:
                                 sample_vol_ = enc_values_[5];
@@ -1533,8 +1526,17 @@ namespace chompi
         // values persist via the debounced saves (trim / envelope /
         // volume). Reset-all needs no gesture — a power cycle already
         // resets everything (deterministic boot).
+        // The big knob back to 1x, the loop's speed only (a new or
+        // reopened loop keeps its layers' bends).
+        void ResetLoopSpeed()
+        {
+            enc_values_[4] = .5f; // centre = 1x
+            ApplyKnob(4);
+        }
         void ResetKnob(int k)
         {
+            if(!loop_picked_ && k != 4 && !(k == 0 && KnobOneIsTempo()))
+                engine_->MarkTempEdited(); // controls-46
             switch(k)
             {
                 case 0:
@@ -1653,12 +1655,16 @@ namespace chompi
                     break;
                 }
                 case 4:
-                    enc_values_[4] = .5f; // centre = 1x
-                    ApplyKnob(4);
-                    // Reset the quantize alternation too, so the next
-                    // hold-and-rotate step from 1x is a 5th.
-                    quant_fifth_ = false;
-                    quant_chunk_ = 0.f;
+                    // controls-45 (Steve Dec 10: "agree about fix for
+                    // everything"): with a layer picked, just its bend
+                    // goes; with none, the loop's speed and every bend.
+                    if(loop_picked_ && sel_layer_ >= 0)
+                    {
+                        engine_->ResetLayerBend(sel_layer_);
+                        break;
+                    }
+                    engine_->ResetAllBends();
+                    ResetLoopSpeed();
                     break;
                 case 5:
                 {
@@ -1716,8 +1722,6 @@ namespace chompi
             }
             yellow_taps_ = 0;
             yellow_deferred_ = false;
-            if(yellow_layer_started_)
-                engine_->DropMutedLayers();
             yellow_layer_started_ = false;
             if(engine_->LoopLocked())
             {
@@ -1809,16 +1813,9 @@ namespace chompi
                     // playing loop takes a layer.
                     if(engine_->IsLoopSilent() || engine_->IsLoopStopping())
                         engine_->StartLoopRecord();
-                    else if(engine_->LoopLayersFull())
-                    {
-                        // controls-42 (Steve Dec 8: "adding another loop
-                        // should be a failure instead"): nine layers on is
-                        // the most. Yellow blinks amber; nothing records.
-                        Nope(kPthLoop, true);
-                        return;
-                    }
                     else
-                        engine_->StartOverdub(true); // muted layers go once it's sure (LoopTap)
+                        engine_->StartOverdub(); // controls-45: muted layers stay, muted;
+                                                 // controls-48: a full loop drops its oldest
                     FocusLoop();
                     break;
                 case KidLoopState::OVERDUBBING: engine_->StopOverdub(); FocusLoop(); break; // like TAPE: yellow turns layering off
@@ -1886,17 +1883,23 @@ namespace chompi
                 if(!engine_->IsSongBusy())
                     SongHold();
             }
-            // ---- controls-35: a long press on a layer key picks it ----
+            // ---- controls-45: a long press on a layer key mutes it ----
             if(layer_key_ >= 0 && !layer_key_long_ && now - layer_key_time_ >= kLayerPickMs
                && layer_key_idx_ < engine_->GetLoopLayerCount())
             {
                 layer_key_long_ = true;
-                FocusLoop();
-                sel_layer_ = layer_key_idx_;
-                SyncVolumeKnob();
+                engine_->ToggleLoopLayer(layer_key_idx_);
             }
             // The pick ends with a new layer, a new loop, or the knobs
             // going to something else.
+            // controls-47 (Steve Dec 13: "Drop both"): and with blue let
+            // go; the bend snaps then.
+            if(sel_layer_ >= 0 && !loop_held_)
+            {
+                EndBend();
+                sel_layer_ = -1;
+                SyncVolumeKnob();
+            }
             if(sel_layer_ >= 0
                && (!loop_picked_ || sel_layer_ >= engine_->GetLoopLayerCount()
                    || engine_->IsLoopRecording() || engine_->IsLoopEmpty()
@@ -1907,13 +1910,11 @@ namespace chompi
             }
 
             // ---- a layer started by a yellow tap, no second tap came ----
-            // Now it's sure: the muted layers go, as they always did when
-            // a layer started (controls-34 keeps them until here).
+            // (controls-45: the muted layers stay; they used to go here.)
             if(yellow_layer_started_ && now - last_yellow_tap_ > kDoubleTapMs)
             {
                 yellow_layer_started_ = false;
                 yellow_taps_ = 0;
-                engine_->DropMutedLayers();
             }
             // ---- a yellow tap on a stopped loop, no second tap came ----
             if(yellow_deferred_ && now - last_yellow_tap_ > kDoubleTapMs)
@@ -1981,6 +1982,7 @@ namespace chompi
                 if(LoopHeard())
                 {
                     engine_->QuickPauseLoop();
+                    resume_loop_ = true; // controls-46: back on the release
                     engine_->CancelPreroll();
                     engine_->StartTempRecord(hw_->jack_detect.Read()
                                                  ? KidRecordSource::LINE_IN
@@ -2047,7 +2049,8 @@ namespace chompi
             // the layer ends, as a bake would stop the layer).
             // controls-36 (Steve: "Do that"): the loop is never baked. Its
             // layers each keep their own effects, played live; knob 4 edits
-            // the newest layer, or one long-pressed under held blue.
+            // the newest layer, or the one tapped while blue is held (controls-47:
+            // only while blue stays held).
             const bool fx_loop = loop_picked_
                 || (fx_loop_was_picked_ && engine_->GetLoopState() == KidLoopState::OVERDUBBING);
             if(!fx_loop_was_picked_ && fx_loop)
@@ -2077,7 +2080,7 @@ namespace chompi
             {
                 sel_layer_ = -1; // another loop: no layer picked
                 seen_reopen_count_ = engine_->LoopReopenCount();
-                ResetKnob(4); // loop speed 1x, as for a new loop
+                ResetLoopSpeed(); // loop speed 1x, as for a new loop
                 loop_vol_ = engine_->GetLoopVolTarget();
                 // controls-35: a green pad's swap keeps the pads in view
                 // (no trim display over them); the knobs are on it all
@@ -2471,6 +2474,26 @@ namespace chompi
             return engine_->TempWaiting() && engine_->GetTempOrigin() < 0
                    && !engine_->IsRecording();
         }
+        // controls-46: CHOMPI holds something new, a take or an edit, so
+        // it breathes and a 2 s hold over a lit key can write it there.
+        // controls-47: a layer tapped under held blue (the pick lasts
+        // while blue is held).
+        bool LayerPicked() const
+        {
+            return loop_held_ && loop_picked_ && sel_layer_ >= 0
+                   && sel_layer_ < engine_->GetLoopLayerCount();
+        }
+        // The bend's turn is over: it snaps to 0.5x, 1x or 2x.
+        void EndBend()
+        {
+            if(!bending_) return;
+            bending_ = false;
+            engine_->SnapLayerBend(bend_layer_);
+        }
+        bool ChompiUnsaved() const
+        {
+            return TakeUnsaved() || engine_->TempEdited();
+        }
         // How far a 2 s hold over a lit key is (0 to 1). After one CHOMPI
         // tap (controls-41) it starts once the press can't be a tap.
         float StoreHoldP(uint32_t now) const
@@ -2669,7 +2692,7 @@ namespace chompi
         // it is left alone.)
         void ResetForNewLoop()
         {
-            ResetKnob(4); // loop speed 1x
+            ResetLoopSpeed(); // loop speed 1x
             loop_vol_ = .8f;
             engine_->SetLoopVol(loop_vol_);
             ResetCommonForNewRecording();
@@ -2929,17 +2952,14 @@ namespace chompi
         // master volume. There is no stored mode to get stuck in.
         // A sound waiting (CHOMPI blue): its own volume (Dec 4, Steve:
         // "that should apply to the current loop or sample").
-        enum class VolTarget { MASTER, LOOP, TEMP, SAMPLE, NONE, LAYER };
+        enum class VolTarget { MASTER, TEMP, SAMPLE, NONE };
         VolTarget GetVolTarget(int* slot_out) const
         {
             *slot_out = -1;
-            if(!KnobShift(5)) return VolTarget::MASTER;
-            if(loop_picked_ && sel_layer_ >= 0)
-            {
-                *slot_out = sel_layer_; // controls-35: one layer's volume
-                return VolTarget::LAYER;
-            }
-            if(loop_picked_) return VolTarget::LOOP;
+            // controls-47 (Steve Dec 13: "Drop both"): the loop's volume
+            // and a layer's are under held blue now; press-and-turn on
+            // black is just master while the loop has the knobs.
+            if(!KnobShift(5) || loop_picked_) return VolTarget::MASTER;
             if(engine_->TempWaiting()) return VolTarget::TEMP;
             return VolTarget::NONE; // controls-24: only what's on CHOMPI
         }
@@ -2962,14 +2982,8 @@ namespace chompi
                     case VolTarget::MASTER:
                         enc_values_[5] = master_vol_;
                         break;
-                    case VolTarget::LOOP:
-                        enc_values_[5] = loop_vol_;
-                        break;
                     case VolTarget::TEMP:
                         enc_values_[5] = engine_->GetTempVol();
-                        break;
-                    case VolTarget::LAYER:
-                        enc_values_[5] = engine_->GetLayerVol(slot);
                         break;
                     case VolTarget::SAMPLE:
                         // A stored slot's volume can be up to 3x
@@ -3427,21 +3441,26 @@ namespace chompi
         }
         void DrawLoopLayers()
         {
+            // controls-45 (Steve Dec 13: "yeah that works"): each layer's
+            // key shows its sound live. The picked one is green, a playing
+            // one white, both following how loud it is right now (never
+            // darker than a floor, so a quiet moment doesn't read as
+            // muted), and a muted one steady amber.
             const int n = engine_->GetLoopLayerCount();
             for(int i = 0; i < n && i < 15; i++)
             {
                 const int sw = white_swid_[i];
                 if(sw == 0) continue;
-                // controls-29: an on layer dims with the gain it plays
-                // at (the loop fade), staying brighter than an off one.
-                float k = engine_->GetLoopLayerOn(i)
-                                    ? kLayerOnMin + (1.f - kLayerOnMin) * daisysp::fclamp(engine_->GetLoopLayerGain(i), 0.f, 1.f)
-                                    : kLayerOffDim;
-                // controls-35: the picked layer is bright, the others
-                // step back.
-                if(sel_layer_ >= 0)
-                    k = i == sel_layer_ ? 1.f : std::min(k, kLayerStepBack);
-                SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
+                const float lv = engine_->GetLayerLevel(i);
+                const float k = kLayerLvlFloor
+                                + (1.f - kLayerLvlFloor) * std::min(1.f, sqrtf(lv) * kLayerLvlGain);
+                if(i == sel_layer_)
+                    SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
+                else if(!engine_->GetLoopLayerOn(i))
+                    SetSmtLedFloat(led_map[sw], kNopeR * kLayerMutedDim, kNopeG * kLayerMutedDim,
+                                   kNopeB * kLayerMutedDim);
+                else
+                    SetSmtLedFloat(led_map[sw], k, k, k);
             }
         }
         void DrawTimingDisplay()
@@ -3999,6 +4018,10 @@ namespace chompi
                 // stays dark while still held.
                 if(!key_down_[sw] || sw == gesture_key_)
                     continue;
+                // controls-45: a layer key held under blue keeps showing
+                // its layer, so the long press's mute is seen at once.
+                if(sw == layer_key_)
+                    continue;
                 if(armed)
                     SetSmtLedFloat(led_map[sw], kPressR, kPressG, kPressB);
                 else
@@ -4211,7 +4234,7 @@ namespace chompi
                 // picked and the knobs edit it. controls-34: dim while the
                 // knobs are on the loop (yellow lit instead); CHOMPI never
                 // shows the loop now.
-                float lv = TakeUnsaved() ? UnsavedBreath() : 1.f;
+                float lv = ChompiUnsaved() ? UnsavedBreath() : 1.f;
                 if(loop_picked_)
                     lv *= kUnfocusedDim;
                 SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
@@ -4310,12 +4333,7 @@ namespace chompi
             }
             else if(LoopKept())
             {
-                // Loop exists: dim green. While playing
-                // with decay on, the LED dims with the decay gain, so
-                // the loop visibly fades out cycle by cycle; paused
-                // shows the normal dim colour (the decay only advances
-                // while playing). At full gain this is the normal dim
-                // colour — no change when decay is off.
+                // Loop exists: dim green.
                 // controls-34: lit full while the knobs edit the loop (as
                 // CHOMPI is while they edit its sound), dim otherwise.
                 // controls-41 (Dec 8, Steve: "add it ... something that
@@ -4324,14 +4342,12 @@ namespace chompi
                 // pulse rides on top. Kept: steady.
                 const float base = (loop_picked_ ? kFocusedLoop : kUnfocusedLoop)
                                    * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
-                float dim = engine_->IsLoopPlaying()
-                                ? base * engine_->GetLoopDecayGain()
-                                : base;
+                float dim = base;
                 // controls-33 (Steve: 5): a heartbeat, a quick bright pulse
                 // on each beat of the playing loop, so its tempo shows.
                 float ph;
                 if(engine_->GetLoopBeatPhase(&ph) && ph < kBeatPulse)
-                    dim += (1.f - ph / kBeatPulse) * (1.f - base) * engine_->GetLoopDecayGain();
+                    dim += (1.f - ph / kBeatPulse) * (1.f - base);
                 SetPthLedFloat(kPthLoop, dim * kLoopR, dim * kLoopG, dim * kLoopB);
             }
 
@@ -4462,20 +4478,16 @@ namespace chompi
             // to its end, then snaps back: it follows the loop's own
             // position, so it glides faster at a faster speed, and in
             // reverse it runs right to left. Stopped or silent: both steady
-            // green. While adjusting the loop decay (hold-and-rotate while
-            // paused), the ring shows the decay amount instead: amber,
-            // brightness = decay (dim = off, full = 100%), for 1 s after
-            // the last turn.
+            // green.
             r = kLoopR; g = kLoopG; b = kLoopB;
-            if(now_ < decay_show_until_ && engine_->IsLoopPaused())
+            if(LoopHeard())
             {
-                const float d = engine_->GetLoopDecay();
-                SetPthLedFloat(5, kRingFloor + (1.f - kRingFloor) * d, kRingFloor + .7f * d, 0.f);
-                SetPthLedFloat(6, kRingFloor + (1.f - kRingFloor) * d, kRingFloor + .7f * d, 0.f);
-            }
-            else if(LoopHeard())
-            {
-                const float rt = engine_->GetLoopPosition(); // 0..1
+                // controls-45 (Steve: "add it to the direction animation"):
+                // with a layer picked, the lights follow that layer, so a
+                // bent one shows its own speed and direction.
+                const float rt = LayerPicked()
+                                     ? engine_->GetLayerPosition(sel_layer_)
+                                     : engine_->GetLoopPosition(); // 0..1
                 const float lt = 1.f - rt;
                 SetPthLedFloat(5, r * lt, g * lt, b * lt);
                 SetPthLedFloat(6, r * rt, g * rt, b * rt);
@@ -4500,14 +4512,7 @@ namespace chompi
             int vol_slot = -1;
             const VolTarget vol_target = GetVolTarget(&vol_slot);
             const float vol = daisysp::fclamp(enc_values_[5], 0.f, 1.f);
-            if(vol_target == VolTarget::LOOP || vol_target == VolTarget::LAYER)
-            {
-                const float pos = engine_->GetLoopPosition(); // 0..1
-                const float pulse = kVolPulseMid + kVolPulseSwing * cosf(6.2831853f * pos);
-                const float br = (kRingFloor + (1.f - kRingFloor) * vol) * pulse;
-                SetPthLedFloat(kPthVol, 0.f, br, 0.f); // green = loop
-            }
-            else if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP)
+            if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP)
             {
                 const float br = kRingFloor + (1.f - kRingFloor) * vol;
                 SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
@@ -4660,9 +4665,9 @@ namespace chompi
         static constexpr float kTravelTail = .3f;    // the key just behind the travelling blink
         static constexpr float kPourStart = .15f;    // a key a sound is pouring into, at the start of the pour (fills to full)
         static constexpr float kPressR = .3f, kPressG = .5f, kPressB = 1.f; // a key held down while the keys are picking (light blue)
-        static constexpr float kLayerOnMin = .3f;    // hold blue: an on layer's key, at the quietest fade (rises to full with its gain)
-        static constexpr float kLayerOffDim = .12f;  // hold blue: a layer turned off (dim green, controls-23)
-        static constexpr float kLayerStepBack = .4f; // hold blue: the other layers while one is picked (controls-35)
+        static constexpr float kLayerLvlFloor = .15f; // hold blue: a playing layer's key at silence (controls-45)
+        static constexpr float kLayerLvlGain = 1.6f;  // hold blue: level to brightness (square root, then this)
+        static constexpr float kLayerMutedDim = .6f;  // hold blue: a muted layer's steady amber
         static constexpr float kWaveFloor = .06f;    // the waveform on the white keys: quietest part inside the trim window
         // CHOMPI, yellow, blue
         static constexpr float kBreathMin = .1f;     // an unsaved take breathing (CHOMPI and its pad): dimmest point
@@ -4679,8 +4684,6 @@ namespace chompi
         // Knob rings
         static constexpr float kRingFloor = .15f;    // a knob ring with nothing to show, or at the bottom of its range (trim, synth, decay, effect amount, volume, beat off)
         static constexpr float kBeatRingMin = .05f;  // knob 1 showing auto beat strength: green at 1%
-        static constexpr float kVolPulseMid = .6f;   // knob 6 ring on a playing loop: centre of its once-a-loop pulse
-        static constexpr float kVolPulseSwing = .4f; // ...and how far it swings each way (.6 +- .4 = .2 to 1)
         // Boot
         static constexpr float kChargeBreathMin = .25f; // boot face eyes breathing while charging: dimmest point
         bool pad_paused_ = false; // controls-35: the loop was stopped from its pad
@@ -4717,7 +4720,6 @@ namespace chompi
         static const uint32_t kKeepSolidMs = 1500;    // keep: then solid blue this long
         static const uint32_t kPitchGuideHoldMs = 1000; // guide hold after knob 1
         static const uint32_t kPitchGuideFadeMs = 400;  // guide fade-out
-        static const uint32_t kDecayShowMs = 1000;      // ring shows decay after knob 5
         static const uint32_t kDisplayFadeMs = 400;     // timing-display fade-out
         // Rainbow dropped (Steve Dec 3: "we can also drop the rainbow. just
         // go to smile when it is ready"): both rainbow phases are 0 ms, so
@@ -4858,6 +4860,7 @@ namespace chompi
 
         // CHOMPI: hold to record, taps to pick a key or arm hands-free.
         bool chompi_held_ = false;
+        bool resume_loop_ = false; // controls-46: the hold stopped a playing loop
         bool chompi_hold_recorded_ = false; // this hold already recorded
         bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;
@@ -4911,6 +4914,11 @@ namespace chompi
         int layer_key_idx_ = 0;
         uint32_t layer_key_time_ = 0;
         bool layer_key_long_ = false;
+        // controls-45: a layer's bend being turned (press-and-turn on the
+        // big knob), its layer, and where it is on the speed curve.
+        bool bending_ = false;
+        int bend_layer_ = -1;
+        float bend_pos_ = .5f;
         int sel_layer_ = -1; // controls-35: the layer knob 6 sets (long press)
         static constexpr uint32_t kLayerPickMs = 600;
         uint32_t loop_press_time_ = 0; // blue's press (controls-41: the loop's mixer hold)
@@ -4979,17 +4987,12 @@ namespace chompi
             return true;
         }
         KnobHold knob_hold_[6];
-        // Loop-speed quantize (QuantizeLoopStep): the chunk accumulates
-        // turns (0.25 per turn); the fifth flag is which interval the
-        // next step uses.
-        bool  quant_fifth_ = false;
         bool     autotune_pending_ = false; // new sound: tune knob 1 once its pitch is known
         // Knob 1 bend: the knob value the last turn left, and its
         // tuning-path position (if the knob changed some other way since,
         // the next turn starts from the knob).
         float    bend_knob_ = -1.f;
         float    tune_p_ = 0.f;
-        float quant_chunk_ = 0.f;
 
         bool key_down_[40] = {false};
         uint32_t key_watch_ms_ = 0;
@@ -5002,9 +5005,6 @@ namespace chompi
         uint32_t take_flash_at_ = 0;
         int take_flash_key_ = -1;
 
-        // Loop decay display: the knob-5 ring shows the decay amount
-        // until 1 s after the last hold-and-rotate turn while paused.
-        uint32_t decay_show_until_ = 0;
 
         // Boot animation: one-shot chaotic rainbow flashing across
         // the white keys, resolving into a white smile.
