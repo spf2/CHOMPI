@@ -539,9 +539,8 @@ static void Layers(){
   { int dim=0; const int g = GreenKeys(&dim);
     Check(g == 3 && dim == 1, "a muted layer's key goes steady amber, so it can be found again"); }
   Turn(4, -10); Wait(40);
-  Check(eng->GetLoopLayersOn() == 3, "the big knob no longer peels layers (it's the loop fade now)");
+  Check(eng->GetLoopLayersOn() == 3, "the big knob no longer peels layers (it rests under blue, controls-48)");
   Turn(4, 10); Wait(40);
-  Check(fabsf(eng->GetLayerFade() - .9f) < 1e-4f, "and turning it back puts the fade at 0.9 again");
   Release(PLAY); Wait(60);
   Check(eng->GetLoopState() == KidLoopState::PLAYING, "letting go after a layer tap doesn't start a layer");
   // What's heard is the layers that are on: mute all but the newest.
@@ -597,21 +596,22 @@ static void Layers(){
   KeepLoopOn(5); Wait(3000);
   { bool same = eng->GetSlotSource(5) == KidSlotSource::LOOP && eng->store_src_ == &eng->loop_store_view_;
     const int16_t* m0 = eng->GetLoopLevelMem(0); const int16_t* mx = eng->loop_store_view_.mem;
-    for(size_t f = 0; f < eng->loop_.Length() * 2 && same; f += 97) same = (mx[f] == m0[f]);
-    Check(same, "keeping the loop saves what's heard (the first loop only)"); }
+    float g[10]; eng->LayerTargets(g);
+    for(size_t f = 0; f < eng->loop_.Length() * 2 && same; f += 97) same = abs((int)mx[f] - (int)lrintf(g[0] * m0[f])) <= 1;
+    Check(same, "keeping the loop saves what's heard (the first loop only, at its age step)"); }
   MuteAll();
   Check(!page->LoopCanGo(), "with every level off there's nothing to send");
   ToggleLayers({0});
-  // Nine levels at most (controls-42): a 10th records nothing; yellow
-  // blinks amber twice and the loop is untouched.
-  while(eng->GetLoopLayerCount() < 9){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
-  Check(eng->GetLoopLayerCount() == 9, "the first loop + 8 layers (muted ones count)");
-  { const int16_t* first = eng->GetLoopLevelMem(0);
+  // Ten levels at most (controls-48): an 11th pushes the oldest out.
+  while(eng->GetLoopLayerCount() < 10){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
+  Check(eng->GetLoopLayerCount() == 10, "the first loop + 9 layers (muted ones count)");
+  { const int16_t* second = eng->GetLoopLevelMem(1);
     Press(LOOP); Wait(60); Release(LOOP); Wait(20);
     const bool amber = Amber(led_pth[KidPage::kPthLoop]);
     Wait(600);
-    Check(amber && eng->GetLoopLayerCount() == 9 && eng->GetLoopLevelMem(0) == first && !eng->IsLoopRecording() && eng->IsLoopPlaying(),
-          "a 10th layer records nothing: yellow blinks amber, the 9 stay as they were"); }
+    Check(!amber && eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == second && eng->GetLoopState() == KidLoopState::OVERDUBBING,
+          "an 11th layer records; the oldest level drops out, no amber");
+    Tap(LOOP); Wait(450); }
   // At empty, yellow starts a new loop and the old one is gone.
   MuteAll();
   Check(eng->IsLoopSilent(), "all muted");
@@ -1834,39 +1834,42 @@ static void FreshLoop(){
   Wait(400); Tap(LOOP); Wait(100);
 }
 
+// controls-48 (Steve Dec 13: "link these? so 10 layers each fades 10%,
+// and then it's gone one you add the 11th. fifo", "Build it, drop the
+// knob", then "Even loudness steps"): the fade is each level's age.
 static void LoopFade(){
-  printf("--- loop fade: hold yellow + turn the big knob (controls-29) ---\n");
+  printf("--- rolling tape: each level a step quieter by age, FIFO at 10 (controls-48) ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  { float g[10]; eng->LayerTargets(g);
+    Check(eng->GetLoopLayerCount() == 1 && fabsf(g[0] - 1.f) < 1e-4f, "a loop alone plays at full"); }
   for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
-  Check(eng->GetLoopLayerCount() == 4 && eng->GetLayerFade() > .899f && eng->GetLayerFade() < .901f, "4 levels, the fade at 0.9 as always");
-  { float g[9]; eng->LayerTargets(g);
-    Check(fabsf(g[3] - 1.f) < 1e-4f && fabsf(g[0] - .729f) < 1e-3f, "the newest plays at 1, the first loop at 0.9 cubed"); }
-  // Hold blue and turn right: more fade.
-  Press(PLAY); Wait(100);
-  Turn(4, 30); Wait(40);
-  Check(fabsf(eng->GetLayerFade() - .6f) < 1e-3f, "30 detents right: the fade goes to 0.6");
-  { float g[9]; eng->LayerTargets(g);
-    Check(fabsf(g[0] - .216f) < 1e-3f && fabsf(g[2] - .6f) < 1e-3f, "the older layers play quieter at once");
+  { float g[10]; eng->LayerTargets(g);
+    Check(eng->GetLoopLayerCount() == 4 && fabsf(g[3] - 1.f) < 1e-4f && fabsf(g[2] - .7071f) < 1e-3f && fabsf(g[0] - .3536f) < 1e-3f,
+          "4 levels: the newest full, each older one 3 dB down (the first loop -9 dB)");
     Wait(30);
     bool isr = eng->isr_count_ == 4;
     for(int i = 0; i < 4 && isr; i++) isr = fabsf(eng->isr_target_[i] - g[i]) < 1e-4f;
-    Check(isr, "and the audio follows (the layer plan has the new gains)"); }
-  { const float* a = led_smt[KidPage::led_map[page->white_swid_[0]]];
-    const float* b = led_smt[KidPage::led_map[page->white_swid_[3]]];
-    Check(a[1] > 0.f && b[1] > 0.f && a[0] == a[1] && b[0] == b[1], "the layer keys light at once (white, playing)");
-    const float* c = led_smt[KidPage::led_map[page->white_swid_[4]]];
-    Check(c[0] + c[1] + c[2] == 0.f, "and no key past the layers"); }
-  Release(PLAY); Wait(60);
-  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 4, "letting go after the turn starts no layer");
-  // Limits: none (1.0) to strong (0.4).
-  Press(PLAY); Wait(100); Turn(4, -100); Release(PLAY); Wait(60);
-  Check(fabsf(eng->GetLayerFade() - 1.f) < 1e-4f, "all the way left: no fade (TAPE's default)");
-  { float g[9]; eng->LayerTargets(g); Check(fabsf(g[0] - 1.f) < 1e-4f, "every layer at full gain"); }
-  Press(PLAY); Wait(100); Turn(4, 200); Release(PLAY); Wait(60);
-  Check(fabsf(eng->GetLayerFade() - .4f) < 1e-4f, "all the way right: 0.4, old layers gone in a few passes");
-  // An overdub pass fades the layer's own earlier pass by the fade too.
+    Check(isr, "and the audio plays them so"); }
+  // The fade knob is gone: hold blue + turn the big knob, nothing picked, rests.
+  { const float sp = page->enc_values_[4]; float g0[10]; eng->LayerTargets(g0);
+    Press(PLAY); Wait(100); Turn(4, 30); Wait(40);
+    float g[10]; eng->LayerTargets(g);
+    bool same = true; for(int i = 0; i < 4; i++) same = same && g[i] == g0[i];
+    Check(same && page->enc_values_[4] == sp, "blue + the big knob, nothing picked: no fade, no speed change");
+    Release(PLAY); Wait(60);
+    Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 4, "letting go after the turn starts no layer and doesn't pause"); }
+  // A muted level still counts its age; its own volume scales it.
+  ToggleLayers({2});
+  { float g[10]; eng->LayerTargets(g);
+    Check(g[2] == 0.f && fabsf(g[1] - .5f) < 1e-3f && fabsf(g[0] - .3536f) < 1e-3f, "a muted layer is silent, the older ones keep their step"); }
+  ToggleLayers({2});
+  eng->SetLayerVol(1, .5f);
+  { float g[10]; eng->LayerTargets(g);
+    Check(fabsf(g[1] - .25f) < 1e-3f, "a layer's own volume scales its step"); }
+  eng->SetLayerVol(1, 1.f);
+  // An overdub pass fades the layer's own earlier pass (by 0.9, as before).
   { Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12));
     const size_t len = eng->loop_.Length();
     Wait((int)(len * 1000 / 48000) + 200); // one more pass with nothing played
@@ -1874,34 +1877,65 @@ static void LoopFade(){
     const int16_t* m = eng->GetLoopLevelMem(eng->GetLoopLayerCount() - 1);
     int pk = 0; for(size_t j = 0; j < len * 2; j++) pk = std::max(pk, abs((int)m[j]));
     Check(eng->GetLoopLayerCount() == 5 && pk > 0, "a new layer recorded over two passes"); }
-  // Kept with the loop, and back when it's reopened.
-  Press(PLAY); Wait(100); Turn(4, -20); Release(PLAY); Wait(60);
-  Check(fabsf(eng->GetLayerFade() - .6f) < 1e-3f, "fade set to 0.6");
-  KeepLoopOn(5); Wait(3000);
+  // Fill to ten, the oldest muted: it's -27 dB, and an 11th pushes it out.
+  while(eng->GetLoopLayerCount() < 10){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
+  { float g[10]; eng->LayerTargets(g);
+    Check(eng->GetLoopLayerCount() == 10 && fabsf(20.f * log10f(g[0]) + 27.f) < .2f && g[9] == 1.f, "ten levels: the oldest about -27 dB"); }
+  // A fading layer brought back: hold blue, tap it, turn black up.
+  Press(PLAY); Wait(100); Tap(LayerKey(2)); Turn(5, 200); Wait(50);
+  Check(fabsf(eng->GetLoopLayerGain(2) - 1.f) < 1e-3f && fabsf(eng->GetLayerMix(2) - 1.f) < 1e-3f,
+        "a faded layer, picked under blue, comes back to full with knob 6 (and no further)");
+  Release(PLAY); Wait(100);
+  ToggleLayers({1});
+  { const int on = eng->GetLoopLayersOn();
+    int16_t* first = (int16_t*)eng->GetLoopLevelMem(0); const int16_t* second = eng->GetLoopLevelMem(1);
+    const int16_t* mix = eng->loop_mix_mem_;
+    Press(LOOP); Wait(60); Release(LOOP); Wait(2);
+    Check(eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == second && eng->GetLoopLevelMem(9) == mix
+          && eng->loop_mix_mem_ == first && eng->GetLoopLayersOn() == on && !eng->GetLoopLayerOn(0),
+          "an 11th: the oldest drops, the muted one is now oldest (still muted), the new layer takes the spare buffer");
+    bool fading = false; for(int k = 0; k < eng->isr_count_; k++) if(eng->isr_mem_[k] == first) fading = eng->isr_target_[k] == 0.f;
+    Check(fading && eng->LoopLocked(), "the dropped level glides out (no click), and nothing writes its buffer meanwhile");
+    Wait(100);
+    bool gone = true; for(int k = 0; k < eng->isr_count_; k++) if(eng->isr_mem_[k] == first) gone = false;
+    Check(gone && !eng->LoopLocked() && eng->isr_count_ == 10, "then it's let go");
+    Check(fabsf(eng->GetLayerMix(1) - .7071f) < 2e-3f, "the brought-back layer still ages: one step older, 3 dB down from full");
+    Wait(1200); Tap(LOOP); Wait(300); }
+  // The 11th (muted oldest) drops too, mute and all.
+  { Tap(LOOP); Wait(150);
+    Check(eng->GetLoopLayerCount() == 10 && eng->GetLoopLayerOn(0) && eng->GetLoopLayersOn() == 10, "a muted oldest level drops in its turn");
+    Wait(1200); Tap(LOOP); Wait(300); }
+  // Kept with ten levels and reopened: the tenth's volume and bend come back.
+  eng->SetLayerVol(9, .4f); eng->SetLayerVol(0, 1.5f);
+  eng->SetLayerBend(9, 2.f); eng->SnapLayerBend(9); Wait(100);
+  KeepLoopOn(5); Wait(4000);
   Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && FileExists("kid_06.lay"), "the loop kept on a key");
-  Press(PLAY); Wait(100); Turn(4, -30); Release(PLAY); Wait(60);
-  Check(fabsf(eng->GetLayerFade() - .9f) < 1e-3f, "fade turned back to 0.9");
-  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(600);
-  Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 5 && fabsf(eng->GetLayerFade() - .6f) < 1e-3f,
-        "reopening the key brings the loop back with its own fade, 0.6");
-  // A layers file kept before controls-29 (no fade in it) reopens at 0.9.
-  { static FIL f; UINT bw = 0; static KidLayerFileHeader h __attribute__((aligned(32)));
-    const FRESULT fo = f_open(&f, "kid_06.lay", FA_READ | FA_WRITE); if(fo != FR_OK) printf("  f_open %d\n", (int)fo);
-    bool ok = fo == FR_OK;
-    FRESULT r1 = f_read(&f, &h, sizeof(h), &bw); ok = ok && r1 == FR_OK && bw == sizeof(h);
-    h.layer_fade = 0.f;
-    FRESULT r2 = f_lseek(&f, 0), r3 = f_write(&f, &h, sizeof(h), &bw);
-    if(!ok || r2 || r3) printf("  read %d (%u) seek %d write %d\n", (int)r1, (unsigned)bw, (int)r2, (int)r3);
-    ok = ok && r2 == FR_OK && r3 == FR_OK;
+  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(1500);
+  { float g[10]; eng->LayerTargets(g);
+    Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 10 && fabsf(eng->GetLayerVol(9) - .4f) < .02f
+          && fabsf(eng->GetLayerVol(0) - 1.5f) < .02f && eng->GetLayerBend(9) == 2.f && fabsf(g[9] - .4f) < .02f,
+          "reopened: ten levels, each with its volume, the tenth with its bend, at its age step"); }
+  // A layers file from before controls-48 (version 2, nine levels, its
+  // own fade): it comes back playing by age, its volumes as they were.
+  { static FIL f; UINT n = 0; static KidLayerFileHeader h __attribute__((aligned(32)));
+    bool ok = f_open(&f, "kid_06.lay", FA_READ) == FR_OK && f_read(&f, &h, sizeof(h), &n) == FR_OK && n == sizeof(h);
+    const size_t lb = (size_t)h.length_frames * 4;
+    std::vector<uint8_t> lv(lb * 9);
+    ok = ok && f_lseek(&f, sizeof(h) + lb) == FR_OK && f_read(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
     f_close(&f);
-    Check(ok, "(the file's fade cleared, as an older file)"); }
-  Press(PLAY); Wait(100); Turn(4, 30); Release(PLAY); Wait(60);
-  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(600);
-  Check(!eng->IsLoopReopening() && fabsf(eng->GetLayerFade() - .9f) < 1e-3f, "an older loop key reopens at 0.9, as it was heard");
-  // A new loop keeps the session's fade.
-  Press(PLAY); Wait(100); Turn(4, 10); Release(PLAY); Wait(60);
-  MuteAll(); Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
-  Check(eng->GetLoopLayerCount() == 1 && fabsf(eng->GetLayerFade() - .8f) < 1e-3f, "a new loop keeps the fade you set (0.8)");
+    h.version = 2; h.count = 9; h.mask = 0x1ff; h.old_fade = .6f;
+    for(int i = 0; i < 8; i++){ h.layer_vol[i] = h.layer_vol[i + 1]; h.bend[i] = h.bend[i + 1]; }
+    h.layer_vol[3] = 151; h.layer_vol[8] = 0; h.bend[8] = 0;
+    ok = ok && f_open(&f, "kid_06.lay", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK
+         && f_write(&f, &h, kKidLayerHdrV2, &n) == FR_OK && n == kKidLayerHdrV2
+         && f_write(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
+    f_close(&f);
+    Check(ok, "(the key's layers file rewritten as a version 2 file)"); }
+  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(1500);
+  { float g[10]; eng->LayerTargets(g);
+    Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 9 && fabsf(eng->GetLayerVol(3) - 1.5f) < .01f
+          && fabsf(g[0] - .0625f) < 1e-3f && fabsf(g[8] - 1.f) < 1e-4f && fabsf(g[3] - std::min(1.f, 1.5f * .17678f)) < 1e-3f,
+          "a version 2 file reopens: nine levels by age, its own fade ignored, volumes kept"); }
 }
 static FSIZE_t FileSize(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK ? fi.fsize : 0; }
 static void LoopKeys(){
@@ -1927,7 +1961,7 @@ static void LoopKeys(){
   Release(Key(6)); Wait(3000);
   Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && FileExists("kid_07.wav") && FileExists("kid_07.lay")
         && !FileExists("kid_07.lyt"), "CHOMPI, yellow, then a dark key, keeps the loop with a layers file");
-  Check(FileSize("kid_07.lay") == 128 + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
+  Check(FileSize("kid_07.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
   Check(!eng->LoopLocked(), "and the looper is free again");
   // A new loop replaces the old one in the looper.
   MuteAll(); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(600); Tap(LOOP); Wait(800);
@@ -1953,7 +1987,7 @@ static void LoopKeys(){
   Check(eng->GetLoopLayerCount() == 4, "and a new layer goes on top");
   // Save back over the key (2 s).
   KeepLoopOver(6); Wait(3000);
-  Check(FileSize("kid_07.lay") == 128 + (FSIZE_t)4 * len * 4 && !FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones are gone (no undo)");
+  Check(FileSize("kid_07.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)4 * len * 4 && !FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones are gone (no undo)");
   // A plain tap on the key plays the mix (it doesn't reopen).
   { const int n = eng->GetLoopLayerCount(); Tap(Key(6)); Wait(300);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == n, "a plain tap on a loop key just plays it"); }
@@ -2074,15 +2108,18 @@ static void LayerVol(){
   const float lv = eng->GetLoopVolTarget();
   const float g1 = eng->GetLoopLayerGain(1);
   // controls-47 ("Drop both"): blue held, a plain turn of knob 6.
+  // controls-48: knob 6 sets the layer's level as heard, 0 to full.
+  Check(fabsf(eng->GetLayerMix(0) - .7071f) < .001f, "(the first loop, one layer older, plays 3 dB down)");
   Turn(5, -40); Wait(50);
-  Check(fabsf(eng->GetLayerVol(0) - .6f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .001f
-        && eng->GetLoopVolTarget() == lv, "blue held, layer picked: knob 6 sets just that layer's volume");
-  Check(fabsf(eng->GetLoopLayerGain(1) - g1) < .001f && eng->GetLoopLayerGain(0) < .6f, "the layer plays at its new volume, the other as it was");
+  Check(fabsf(eng->GetLayerMix(0) - .307f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .001f
+        && eng->GetLoopVolTarget() == lv, "blue held, layer picked: knob 6 sets just that layer's level");
+  Check(fabsf(eng->GetLoopLayerGain(1) - g1) < .001f && fabsf(eng->GetLoopLayerGain(0) - eng->GetLayerMix(0)) < .001f,
+        "the layer plays at its new level, the other as it was");
   Turn(5, 140); Wait(50);
-  Check(fabsf(eng->GetLayerVol(0) - 2.f) < .001f, "up to twice as loud");
-  Turn(5, -70); Wait(50);
+  Check(fabsf(eng->GetLayerMix(0) - 1.f) < .001f && fabsf(eng->GetLoopLayerGain(0) - 1.f) < .001f, "up to full, never past it");
+  Turn(5, -30); Wait(50);
   Release(PLAY); Wait(100);
-  Check(page->sel_layer_ < 0 && fabsf(eng->GetLayerVol(0) - 1.3f) < .02f, "letting go of blue ends the pick; the layer keeps its volume");
+  Check(page->sel_layer_ < 0 && fabsf(eng->GetLayerMix(0) - .7f) < .02f, "letting go of blue ends the pick; the layer keeps its level");
   { const float l0 = eng->GetLayerVol(0), v = eng->GetLoopVolTarget();
     Press(KNOB6_SW); Wait(50); Turn(5, -10); Release(KNOB6_SW); Wait(100);
     Check(eng->GetLayerVol(0) == l0 && eng->GetLoopVolTarget() == v, "press and turn on knob 6 no longer sets a layer's or the loop's volume");
@@ -2097,8 +2134,8 @@ static void LayerVol(){
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
   Check(page->sel_layer_ < 0, "a new layer ends the pick: knob 6 is the whole loop's again");
   Tap(CHOMPI); Press(Key(4)); Wait(60); Release(Key(4)); Wait(800);
-  Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerVol(0) - 1.3f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .02f,
-        "a kept loop comes back with each layer's volume");
+  Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerMix(0) - .7f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .02f,
+        "a kept loop comes back with each layer's level");
   // A layer can go silent, and holding knob 6 puts it back.
   Press(PLAY); Wait(100); Tap(LayerKey(1));
   Turn(5, -100); Wait(50);
@@ -3571,6 +3608,7 @@ static void Bars44(){
 int main(){
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
   if(getenv("ONLY11")){ Controls46(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY13")){ LoopFade(); Layers(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY12")){ LayerVol(); LayerFx(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY10")){ Layers45(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY9")){ Bars44(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }

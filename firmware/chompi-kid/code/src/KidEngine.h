@@ -113,10 +113,11 @@ static constexpr size_t kKidSlotFrames    = 48000 * kKidSlotSec;
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
 static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
 // Loop layers (Dec 4, Steve: hold blue + turn the big knob peels them).
-// Each overdub pass keeps the loop as it sounded after that pass, so a
-// level can be turned back on exactly. Level 0 is the first loop; 8
-// layers on top. A 9th layer merges the oldest one into the first loop.
-static constexpr int    kKidLoopLevels    = 9;
+// Each level is its own buffer. controls-48 (Steve Dec 13: "link these?
+// so 10 layers each fades 10%, and then it's gone one you add the 11th.
+// fifo", then "Even loudness steps"): ten levels, each one step quieter
+// per newer level above it, and an 11th drops the oldest.
+static constexpr int    kKidLoopLevels    = 10;
 // Loop memory: one buffer per layer, plus one for the mixdown a keep
 // writes to a key (controls-23: layers are summed live, so what's heard
 // is no longer one buffer).
@@ -317,7 +318,7 @@ struct KidLayerFileHeader
 {
     char     magic[4];      // "KLAY"
     uint32_t version;       // 1
-    uint32_t count;         // levels kept (first loop + layers), 1..9
+    uint32_t count;         // levels kept (first loop + layers), 1..10
     uint32_t mask;          // which levels are on
     uint32_t length_frames; // the whole loop, every level
     uint32_t start_frame;   // trim window
@@ -328,8 +329,8 @@ struct KidLayerFileHeader
     float    loop_vol;
     uint8_t  fx_pre;
     uint8_t  reserved8[3];
-    float    layer_fade;    // controls-29: older-layer gain per newer layer
-                            // and per overdub pass (0 in older files = 0.9)
+    float    old_fade;      // controls-29..47: the loop fade; not read since
+                            // controls-48 (the fade is the levels' age)
     uint8_t  flags;         // bit 0 = auto beat's beat (controls-31)
     uint8_t  layer_vol[9];  // controls-35: each level's volume x100 + 1
                             // (0 in older files = 1.0)
@@ -343,9 +344,23 @@ struct KidLayerFileHeader
     uint8_t  bend[9];       // controls-45: each level's bend (0 = 1x, 1 = 2x,
                             // 2 = 0.5x, 3..5 the same backwards)
     uint8_t  reserved1;
+    // version 3 (controls-48): the tenth level's, as above
+    uint8_t  vol10;
+    uint8_t  fx_page10;
+    uint8_t  fx_amt10[5];
+    uint8_t  bend10;
+    uint8_t  reserved3[24];
 };
-static_assert(sizeof(KidLayerFileHeader) == 128, "layer file header is 128 bytes");
-static constexpr size_t kKidLayerHdrV1 = 64; // version 1 files: the first 64
+static_assert(sizeof(KidLayerFileHeader) == 160, "layer file header is 160 bytes");
+static constexpr size_t kKidLayerHdrV1 = 64;  // version 1 files: the first 64
+static constexpr size_t kKidLayerHdrV2 = 128; // version 2 files: the first 128
+// Level i's per-level bytes in the header (the tenth is in the v3 tail).
+struct KidLayerHdrLevel { uint8_t* vol; uint8_t* page; uint8_t* amt; uint8_t* bend; };
+inline KidLayerHdrLevel KidHdrLevel(KidLayerFileHeader& h, int i)
+{
+    if(i < 9) return {&h.layer_vol[i], &h.fx_page[i], h.fx_amt[i], &h.bend[i]};
+    return {&h.vol10, &h.fx_page10, h.fx_amt10, &h.bend10};
+}
 
 // ---- stream channel (loop-sourced slot playback) ---------------------------
 // One per voice (at most kKidMaxPoly). The main loop (PollStreams) fills
@@ -1781,6 +1796,7 @@ public:
     {
         PollLiveNote();
         PollLoopAutoClose(); // controls-44
+        PollLoopDrop();      // controls-48
         if(lt_mode_ != 0) auto_trim_pending_ = false; // controls-38: LtLand does it
         // (Two audio blocks after the close, so the ISR has let go of the
         // buffers the last loop used: auto beat may write one of them.)
@@ -3224,12 +3240,11 @@ public:
     // and the ISR plays the sum of the layers that are on, so any layer
     // can be muted. A new layer records into a fresh, silent buffer.
     // Main loop only.
-    // controls-42 (Steve Dec 8: "adding another loop should be a failure
-    // instead"): nine layers is the most; another records nothing.
     // controls-45 (Steve Dec 13: "that seems ok. we can add a delete
     // gesture after it's identified as an annoyance"): a muted layer is
-    // only muted. It keeps its place until the loop is cleared, so nine
-    // layers, on or muted, are the most.
+    // only muted. It keeps its place, on or muted, until the loop is
+    // cleared or (controls-48) it's the oldest of ten and a new layer
+    // pushes it out.
     inline bool LoopLayersFull() const
     {
         return lvl_count_ >= kKidLoopLevels;
@@ -3237,8 +3252,8 @@ public:
     void StartOverdub()
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
-        if(LoopLayersFull()) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
+        if(LoopLayersFull()) DropOldestLevel(); // controls-48: FIFO
         loop_changed_ = true; // a layer: no longer the loop on its key
         beat_orig_ = nullptr; // controls-40: a layer may need its buffer
         // The ISR writes no overdub until it has the new layer (its old
@@ -3271,48 +3286,13 @@ public:
         loop_state_ = KidLoopState::OVERDUBBING;
         loop_peaks_dirty_ = true; // the overdub changes the waveform
     }
-    // The two oldest layers (both on) become one: b = fade a + b, which is
-    // exactly what was heard (a plays at the loop fade of b's gain). The ISR skips
-    // a wherever the merge has already folded it into b.
-    void MergeOldestLayers(int16_t* a, int16_t* b)
-    {
-        const size_t len = loop_.Length();
-        merge_upto_ = 0;
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        merge_skip_mem_ = a;
-        // controls-35: with each layer's own volume. b keeps its volume
-        // (so the ISR plays it as heard all through), unless it's too low
-        // to scale a into: then both are folded in and b plays at 1.
-        const float vb = BufVol(b);
-        const bool keep_vb = vb >= .25f;
-        const float fade = layer_fade_ * BufVol(a) / (keep_vb ? vb : 1.f);
-        const float bg = keep_vb ? 1.f : vb;
-        static constexpr size_t kChunk = 256;
-        for(size_t f0 = 0; f0 < len; f0 += kChunk)
-        {
-            const size_t f1 = std::min(len, f0 + kChunk);
-            for(size_t j = f0 * 2; j < f1 * 2; j++)
-            {
-                const int32_t v = (int32_t)((float)a[j] * fade + (float)b[j] * bg);
-                b[j] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
-            }
-            std::atomic_signal_fence(std::memory_order_seq_cst);
-            merge_upto_ = f1;
-        }
-        if(!keep_vb) BufVol(b) = 1.f;
-        // merge_skip_mem_ stays until the ISR takes the plan without a.
-    }
-    // The gain each kept layer plays at: a layer on plays at 0.9 for every
-    // layer on above it (as overdubbing always did), off = 0.
+    // The gain each kept layer plays at: a layer on plays one age step
+    // quieter for every level above it, on or muted (controls-48), times
+    // its own volume; off = 0.
     void LayerTargets(float* g) const
     {
-        const float fade = layer_fade_;
-        float gain = 1.f;
-        for(int i = lvl_count_ - 1; i >= 0; i--)
-        {
-            if(lay_mask_ & (1u << i)) { g[i] = gain * LvlVol(i); gain *= fade; }
-            else g[i] = 0.f;
-        }
+        for(int i = 0; i < lvl_count_; i++)
+            g[i] = (lay_mask_ & (1u << i)) ? std::min(1.f, LoopAgeGain(lvl_count_ - 1 - i) * LvlVol(i)) : 0.f;
     }
     // Hand the ISR the layers as they are now (it swaps them in at the
     // start of its next block, keeping each buffer's own fade).
@@ -3320,10 +3300,17 @@ public:
     {
         plan_ready_ = false;
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        plan_.count = lvl_count_;
+        int n = lvl_count_;
         LayerTargets(plan_.target);
-        for(int i = 0; i < kKidLoopLevels; i++)
+        for(int i = 0; i < n; i++)
             plan_.mem[i] = lvl_mem_[i];
+        if(drop_mem_ != nullptr) // controls-48: fading out at 0
+        {
+            plan_.mem[n] = drop_mem_;
+            plan_.target[n] = 0.f;
+            n++;
+        }
+        plan_.count = n;
         plan_.overdub = lay_overdub_;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         plan_ready_ = true;
@@ -3332,15 +3319,13 @@ public:
     void ApplyLayerPlan()
     {
         if(!plan_ready_) return;
-        float g[kKidLoopLevels];
+        float g[kKidLoopBuffers];
         const int n = plan_.count;
-        bool skip_kept = false;
         for(int i = 0; i < n; i++)
         {
             g[i] = plan_.target[i]; // a buffer new to the ISR starts at its level
             for(int j = 0; j < isr_count_; j++)
                 if(isr_mem_[j] == plan_.mem[i]) { g[i] = isr_gain_[j]; break; }
-            if(plan_.mem[i] == merge_skip_mem_) skip_kept = true;
         }
         for(int i = 0; i < n; i++)
         {
@@ -3350,8 +3335,35 @@ public:
         }
         isr_count_ = n;
         isr_overdub_mem_ = plan_.overdub;
-        if(!skip_kept) merge_skip_mem_ = nullptr;
         plan_ready_ = false;
+    }
+    // controls-48 (FIFO): a full loop drops its oldest level, on or muted,
+    // to make room for a new layer. It fades out over the ISR's 10 ms
+    // glide (it was the quietest), and its buffer is the next mixdown's
+    // once it has (PollLoopDrop). The mixdown's buffer takes its place.
+    void DropOldestLevel()
+    {
+        int16_t* old = lvl_mem_[0];
+        for(int i = 0; i + 1 < lvl_count_; i++) lvl_mem_[i] = lvl_mem_[i + 1];
+        lvl_count_--;
+        lvl_mem_[lvl_count_] = loop_mix_mem_;
+        loop_mix_mem_ = old;
+        if(lay_mask_ & 1u) lvl_on_--;
+        lay_mask_ = (uint16_t)(lay_mask_ >> 1);
+        loop_.mem = lvl_mem_[0];
+        drop_mem_ = old;
+        drop_block_ = isr_blocks_;
+        mix_done_ = false;
+    }
+    // Main loop: once the dropped level has faded (a few blocks past its
+    // 10 ms glide), the ISR lets go of it.
+    void PollLoopDrop()
+    {
+        if(drop_mem_ != nullptr && (int32_t)(isr_blocks_ - drop_block_) >= 64 && !plan_ready_)
+        {
+            drop_mem_ = nullptr;
+            PostLayerPlan();
+        }
     }
     // Mix the layers as heard into dst (main loop). controls-36: with
     // fx, only the layers with no effect (the mix job adds the others).
@@ -3644,20 +3656,6 @@ public:
     inline int  GetLoopLayersOn() const   { return lvl_on_; }    // layers heard, 0 = silent
     inline bool IsLoopSilent() const      { return lvl_count_ > 0 && lvl_on_ == 0; }
     inline bool GetLoopLayerOn(int i) const { return i >= 0 && i < lvl_count_ && (lay_mask_ & (1u << i)); }
-    // controls-29: the loop fade (see layer_fade_). Turning it re-levels
-    // the layers live (10 ms fades) and the next overdub pass uses it.
-    inline float GetLayerFade() const { return layer_fade_; }
-    void SetLayerFade(float f)
-    {
-        f = daisysp::fclamp(f, kLayerFadeMin, 1.f);
-        if(f == layer_fade_) return;
-        layer_fade_ = f;
-        if(lvl_count_ > 0)
-        {
-            PostLayerPlan();
-            loop_peaks_dirty_ = true;
-        }
-    }
     // The gain layer i plays at now (0 = off), for the layer keys.
     // controls-35 (Dec 5, Steve): one layer's own volume, 0..2 (knob 6,
     // pressed, with the layer picked by a long press under yellow).
@@ -3731,10 +3729,25 @@ public:
     void SetLayerVol(int i, float v)
     {
         if(i < 0 || i >= lvl_count_ || LoopLocked()) return;
-        LvlVol(i) = daisysp::fclamp(v, 0.f, 2.f);
+        LvlVol(i) = daisysp::fclamp(v, 0.f, kLayerVolMax);
         loop_changed_ = true;
         PostLayerPlan();
         loop_peaks_dirty_ = true;
+    }
+    // controls-48 (Steve Dec 13: "what of a layer is decaying and you want
+    // to bring it back?"): knob 6 sets a picked layer's level as heard,
+    // 0 to full (0 dB, never more). Its own volume is that over its age
+    // step, so it still steps down as newer layers come, and drops out in
+    // its turn.
+    float GetLayerMix(int i) const
+    {
+        if(i < 0 || i >= lvl_count_) return 0.f;
+        return std::min(1.f, LoopAgeGain(lvl_count_ - 1 - i) * LvlVol(i));
+    }
+    void SetLayerMix(int i, float lvl)
+    {
+        if(i < 0 || i >= lvl_count_) return;
+        SetLayerVol(i, daisysp::fclamp(lvl, 0.f, 1.f) / LoopAgeGain(lvl_count_ - 1 - i));
     }
     float GetLoopLayerGain(int i) const
     {
@@ -5035,7 +5048,7 @@ public:
         KidLayerFileHeader& h = lay_hdr_;
         memset(&h, 0, sizeof(h));
         memcpy(h.magic, "KLAY", 4);
-        h.version = 2;
+        h.version = 3;
         h.count = (uint32_t)lvl_count_;
         h.mask = lay_mask_;
         h.length_frames = (uint32_t)loop_.Length();
@@ -5046,17 +5059,17 @@ public:
         h.tempo_bpm = loop_tempo_bpm_;
         h.loop_vol = loop_vol_target_;
         h.fx_pre = 0; // controls-32: effects are baked in, never live on a kept loop
-        h.layer_fade = layer_fade_;
         h.flags = loop_beat_found_ ? 1u : 0u; // controls-31: bit 0 = auto beat's beat
         h.beat_str = (uint8_t)(beat_str_ * 100.f + 1.5f); // controls-40
-        for(int i = 0; i < lvl_count_ && i < 9; i++)
+        for(int i = 0; i < lvl_count_; i++)
         {
-            h.layer_vol[i] = (uint8_t)(1.5f + 100.f * LvlVol(i));
+            const KidLayerHdrLevel e = KidHdrLevel(h, i);
+            *e.vol = LayerVolCode(LvlVol(i));
             const LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
-            h.fx_page[i] = x.page;
-            h.bend[i] = BendCode(bend_want_[BufIdx(lvl_mem_[i])]);
+            *e.page = x.page;
+            *e.bend = BendCode(bend_want_[BufIdx(lvl_mem_[i])]);
             for(int p = 0; p < kFxPages; p++)
-                h.fx_amt[i][p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
+                e.amt[p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
         }
     }
     KID_SMALL static uint8_t BendCode(float r)
@@ -5190,7 +5203,8 @@ public:
     {
         return (store_active_ && lay_store_) || reopen_active_ || reopen_request_slot_ >= 0
             || bake_kind_ == BakeKind::LOOP // controls-32: its levels are being baked
-            || mix_job_; // controls-36: its effects are being rendered
+            || mix_job_ // controls-36: its effects are being rendered
+            || drop_mem_ != nullptr; // controls-48: a dropped level still fading
     }
     inline bool IsLoopReopening() const { return reopen_active_ || reopen_request_slot_ >= 0; }
     inline int GetReopenSlot() const { return reopen_active_ ? reopen_slot_ : reopen_request_slot_; }
@@ -5307,14 +5321,14 @@ public:
         {
             UINT br = 0, br2 = 0;
             if(f_read(&reopen_file_, &h, kKidLayerHdrV1, &br) == FR_OK && br == kKidLayerHdrV1
-               && memcmp(h.magic, "KLAY", 4) == 0 && (h.version == 1 || h.version == 2)
+               && memcmp(h.magic, "KLAY", 4) == 0 && h.version >= 1 && h.version <= 3
                && (h.version == 1
-                   || (f_read(&reopen_file_, (uint8_t*)&h + kKidLayerHdrV1, sizeof(h) - kKidLayerHdrV1, &br2) == FR_OK
-                       && br2 == sizeof(h) - kKidLayerHdrV1))
-               && h.count >= 1 && h.count <= (uint32_t)kKidLoopLevels
+                   || (f_read(&reopen_file_, (uint8_t*)&h + kKidLayerHdrV1, HdrSize(h.version) - kKidLayerHdrV1, &br2) == FR_OK
+                       && br2 == HdrSize(h.version) - kKidLayerHdrV1))
+               && h.count >= 1 && h.count <= (h.version == 3 ? (uint32_t)kKidLoopLevels : 9u)
                && h.length_frames > 0 && h.length_frames <= kKidLoopFrames
                && h.end_frame <= h.length_frames && h.start_frame < h.end_frame
-               && f_size(&reopen_file_) >= (h.version == 2 ? sizeof(h) : kKidLayerHdrV1)
+               && f_size(&reopen_file_) >= HdrSize(h.version)
                                                + (FSIZE_t)h.count * h.length_frames * 4)
                 ok = true;
             else
@@ -5362,6 +5376,10 @@ public:
         reopen_frames_ = 0;
         reopen_active_ = true;
     }
+    static size_t HdrSize(uint32_t v)
+    {
+        return v == 1 ? kKidLayerHdrV1 : (v == 2 ? kKidLayerHdrV2 : sizeof(KidLayerFileHeader));
+    }
     void ReadLoopReopen()
     {
         if((int32_t)(daisy::System::GetNow() - reopen_start_at_) < 0)
@@ -5394,7 +5412,7 @@ public:
     // was kept (layers on and off, trim, beat, volume).
     void FinishLoopReopen()
     {
-        const KidLayerFileHeader& h = reopen_hdr_;
+        KidLayerFileHeader& h = reopen_hdr_;
         loop_pos_ = (double)h.start_frame;
         loop_start_frame_ = h.start_frame;
         loop_end_frame_ = h.end_frame;
@@ -5411,9 +5429,8 @@ public:
         // controls-40: the loop's auto beat strength (older files: 75%).
         beat_str_ = h.beat_str ? (float)(h.beat_str - 1) * .01f : kAutoBeatStrength;
         beat_orig_ = nullptr;
-        // controls-29: the loop's own fade (files kept before it: 0.9).
-        layer_fade_ = (h.layer_fade >= kLayerFadeMin && h.layer_fade <= 1.f)
-                          ? h.layer_fade : kLayerFadeDefault;
+        // (controls-48: a fade kept before the fade was the levels' age
+        // isn't read; the levels play by age like any loop.)
         if(h.loop_vol > 0.f) loop_vol_target_ = daisysp::fclamp(h.loop_vol, 0.f, 1.f);
         loop_speed_eff_ = 1.f;
         loop_speed_target_ = 1.f;
@@ -5424,21 +5441,22 @@ public:
         close_pending_ = false;
         loop_trim_pending_ = false;
         lvl_count_ = (int)h.count;
-        for(int i = 0; i < lvl_count_ && i < 9; i++)
+        for(int i = 0; i < lvl_count_; i++)
         {
-            LvlVol(i) = h.layer_vol[i] ? (float)(h.layer_vol[i] - 1) * .01f : 1.f;
+            const KidLayerHdrLevel e = KidHdrLevel(h, i);
+            LvlVol(i) = LayerVolFromCode(*e.vol);
             LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
-            x.page = (uint8_t)(h.fx_page[i] % kFxPages); // a version 1 file: zeros, none
+            x.page = (uint8_t)(*e.page % kFxPages); // a version 1 file: zeros, none
             {
                 const int b = BufIdx(lvl_mem_[i]);
-                bend_rate_[b] = bend_want_[b] = BendFromCode(h.bend[i]);
+                bend_rate_[b] = bend_want_[b] = BendFromCode(*e.bend);
                 bend_off_[b] = 0.0;
                 bend_snap_[b] = 0;
                 bend_dip_[b] = 1.f;
             }
             for(int p = 0; p < kFxPages; p++)
-                x.amt[p] = x.cur[p] = h.fx_amt[i][p] ? (float)(h.fx_amt[i][p] - 1) * (1.f / 254.f)
-                                                     : FxNeutral(p);
+                x.amt[p] = x.cur[p] = e.amt[p] ? (float)(e.amt[p] - 1) * (1.f / 254.f)
+                                               : FxNeutral(p);
         }
         fx_gen_++;
         uint16_t mask = (uint16_t)(h.mask & ((1u << lvl_count_) - 1u));
@@ -6342,7 +6360,7 @@ public:
                         // itself). The existing layers are not re-recorded.
                         // Controls-23: the new layer's own buffer (it plays
                         // at full gain, the ones below it at 0.9 each).
-                        const float fade = layer_fade_;
+                        const float fade = kLoopPassFade;
                         const int32_t ol = (int32_t)(lay[p * 2] * fade)
                                          + (int32_t)(f2s16(daisysp::fclamp(rec_l[i], -1.f, 1.f)) * .8f);
                         const int32_t orr = (int32_t)(lay[p * 2 + 1] * fade)
@@ -7425,7 +7443,6 @@ private:
                 if(u < 0.0) u = LoopClock();
                 BentFrame(u * (double)bend_rate_[b] + bend_off_[b], &i0, &i1, &fr);
             }
-            if(m == merge_skip_mem_ && i0 < merge_upto_) continue; // folded into the next
             float sl = (float)m[i0 * 2] * (1.f - fr) + (float)m[i1 * 2] * fr;
             float sr = (float)m[i0 * 2 + 1] * (1.f - fr) + (float)m[i1 * 2 + 1] * fr;
             const LayerFxRt& f = isr_fx_[k];
@@ -8135,34 +8152,51 @@ private:
     uint16_t lay_mask_ = 0;     // which kept layers are on
     int16_t* lay_overdub_ = nullptr; // the layer being (or last) recorded
     int16_t* loop_mix_mem_ = nullptr; // mixdown for a keep
-    // Loop fade (controls-29, Steve Dec 5: "i also like the fading loops in
-    // TAPE"): each layer plays at layer_fade_ for every layer on above it,
-    // and an overdub pass scales the layer's own earlier passes by it, as
-    // TAPE's overdub gain does. .9 is what it always was (fixed before
-    // controls-29); 1 = no fade (TAPE's default); kLayerFadeMin = old
-    // layers gone within a few passes. Hold blue + turn the big knob.
-    // Kept for the session (a new loop keeps it) and saved with a loop on
-    // a key (KidLayerFileHeader::layer_fade). Main loop writes, ISR reads.
-    static constexpr float kLayerFadeDefault = .9f;
-    static constexpr float kLayerFadeMin = .4f;
-    volatile float layer_fade_ = kLayerFadeDefault;
+    // The loop fade is the levels' age (controls-48, Steve Dec 13: "link
+    // these?", then "Even loudness steps"): the newest level plays full,
+    // each older one a step quieter, -3 dB a step, so with ten levels the
+    // oldest is about -27 dB before an 11th pushes it out. The one place
+    // the curve lives:
+    static float LoopAgeGain(int age) { return exp2f(-.5f * (float)age); }
+    // A layer recorded over more than one pass scales its own earlier
+    // passes by this each pass, as it always did (the old fade's default).
+    static constexpr float kLoopPassFade = .9f;
+    // A layer's own volume rides on its age step, up to enough to bring
+    // the oldest back to full (the result is capped at full).
+    static constexpr float kLayerVolMax = 32.f;
+    // Kept on the card as a byte: 1 + vol x100 up to 2 (as before
+    // controls-48), then 202..255 in equal steps of loudness from 2 to 32.
+    static uint8_t LayerVolCode(float v)
+    {
+        if(v <= 2.f) return (uint8_t)(1.5f + 100.f * v);
+        return (uint8_t)std::min(255.f, 201.f + roundf(log2f(v * .5f) * 13.5f));
+    }
+    static float LayerVolFromCode(uint8_t c)
+    {
+        if(c == 0) return 1.f; // older files
+        if(c <= 201) return (float)(c - 1) * .01f;
+        return 2.f * exp2f((float)(c - 201) / 13.5f);
+    }
     // What the ISR plays, swapped in from plan_ at the top of a block.
+    // (One more than the levels: a level the FIFO dropped plays on at 0
+    // until it has faded out, controls-48.)
     struct LayerPlan
     {
-        int16_t* mem[kKidLoopLevels] = {};
-        float target[kKidLoopLevels] = {};
+        int16_t* mem[kKidLoopBuffers] = {};
+        float target[kKidLoopBuffers] = {};
         int count = 0;
         int16_t* overdub = nullptr;
     };
     LayerPlan plan_;
     volatile bool plan_ready_ = false;
-    int16_t* isr_mem_[kKidLoopLevels] = {};
-    float isr_gain_[kKidLoopLevels] = {};
-    float isr_target_[kKidLoopLevels] = {};
+    int16_t* isr_mem_[kKidLoopBuffers] = {};
+    float isr_gain_[kKidLoopBuffers] = {};
+    float isr_target_[kKidLoopBuffers] = {};
     int isr_count_ = 0;
     int16_t* volatile isr_overdub_mem_ = nullptr;
-    const int16_t* volatile merge_skip_mem_ = nullptr;
-    volatile size_t merge_upto_ = 0;
+    // controls-48: the oldest level, dropped, fading out (main loop only).
+    int16_t* drop_mem_ = nullptr;
+    uint32_t drop_block_ = 0;
     // A buffer's effects back to none (a new layer starts dry).
     KID_SMALL void ResetBufFx(int b)
     {
@@ -8415,8 +8449,8 @@ private:
     Warble   lwarb_[kKidLoopLevels + 1];
     // What the ISR plays this block, per playing layer (and the mixdown's
     // one layer): bit 0 lo-fi, 1 filter, 2 warble, 3 echo send.
-    LayerFxRt isr_fx_[kKidLoopLevels];
-    int isr_bi_[kKidLoopLevels] = {}; // each playing layer's buffer (PrepLayerFx)
+    LayerFxRt isr_fx_[kKidLoopBuffers];
+    int isr_bi_[kKidLoopBuffers] = {}; // each playing layer's buffer (PrepLayerFx)
     // controls-45: each buffer's bend. want is set by the main loop; the
     // ISR plays rate (moving the offset as want changes, so a turned bend
     // never jumps), and on a snap dips the layer out, takes want with no

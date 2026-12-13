@@ -891,16 +891,11 @@ namespace chompi
             }
             // Speed sensitive (controls-15, Dec 4, Steve: "can the
             // knob(s) be speed sensitive?"): a fast spin moves up to 4x as
-            // far per click. Not for the gestures that count clicks as
-            // steps: hold blue + big knob (peel a layer a click), big
-            // knob press-and-turn while the loop plays (5ths and 4ths),
-            // hold blue + knob 4 (one flip a hold).
+            // far per click. (controls-48: no stepped knob gesture is left.)
             {
-                const bool steps = (encoderID == 4 && loop_held_ && !LayerPicked());
                 const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
-                if(!steps)
-                    turns = (int16_t)(turns * mult);
-                knob_mult_ = steps ? 1 : mult;
+                turns = (int16_t)(turns * mult);
+                knob_mult_ = mult;
             }
             // ui.h already scales turns (1x for the two pitch knobs, 3x for
             // the rest); .01 per increment.
@@ -1064,10 +1059,10 @@ namespace chompi
             if(encoderID == 5 && loop_held_ && LayerPicked())
             {
                 // controls-47 (Steve Dec 13: "Drop both"): hold blue, tap a
-                // layer, turn black: that layer's volume (0 to 2x). It
+                // layer, turn black: that layer's volume. It
                 // was press-and-turn on black.
-                engine_->SetLayerVol(sel_layer_, daisysp::fclamp(
-                    engine_->GetLayerVol(sel_layer_) + (float)turns * .01f, 0.f, 2.f));
+                // controls-48: the layer's level as heard, 0 to full.
+                engine_->SetLayerMix(sel_layer_, engine_->GetLayerMix(sel_layer_) + (float)turns * .01f);
                 loop_turned_ = true;
                 return true;
             }
@@ -1130,15 +1125,13 @@ namespace chompi
             }
             if(encoderID == 4 && loop_held_)
             {
-                // Hold blue + turn the big knob: the loop fade
-                // (controls-29, Steve Dec 5, TAPE's fading loops). Right
-                // = more fade (older layers quieter, overdub passes fade
-                // away), left = less, down to none. ~1% per detent. The
-                // layer keys light at once and dim with their gain, and
-                // the turn is the gesture (no tap, pick or layer on
-                // release). (It peeled layers until controls-23.)
-                engine_->SetLayerFade(engine_->GetLayerFade()
-                                      - (float)turns * .01f);
+                // Hold blue + turn the big knob, nothing picked: rests.
+                // (It was the loop fade, controls-29; since controls-48 the
+                // fade is the layers' age, Steve Dec 13: "Build it, drop
+                // the knob". It peeled layers until controls-23.) The turn
+                // still counts as the gesture, so blue's release does
+                // nothing.
+                RestingTurn();
                 loop_peeled_ = true;
                 return true;
             }
@@ -1820,16 +1813,9 @@ namespace chompi
                     // playing loop takes a layer.
                     if(engine_->IsLoopSilent() || engine_->IsLoopStopping())
                         engine_->StartLoopRecord();
-                    else if(engine_->LoopLayersFull())
-                    {
-                        // controls-42 (Steve Dec 8: "adding another loop
-                        // should be a failure instead"): nine layers on is
-                        // the most. Yellow blinks amber; nothing records.
-                        Nope(kPthLoop, true);
-                        return;
-                    }
                     else
-                        engine_->StartOverdub(); // controls-45: muted layers stay, muted
+                        engine_->StartOverdub(); // controls-45: muted layers stay, muted;
+                                                 // controls-48: a full loop drops its oldest
                     FocusLoop();
                     break;
                 case KidLoopState::OVERDUBBING: engine_->StopOverdub(); FocusLoop(); break; // like TAPE: yellow turns layering off
