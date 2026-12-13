@@ -2677,28 +2677,9 @@ public:
         record_start_ms_ = daisy::System::GetNow();
         click_frame_ = 0;
     }
-    // Yellow (or blue) tap while recording: close the first take.
-    // Auto loop (controls-23, Steve: "just like we have autotune, can we
-    // have auto loop that gets the timing right"): the beat is found from
-    // when the keys went down (FindLoopPulse), and the loop is rounded to
-    // the nearest whole number of those beats. A tap before the beat keeps
-    // recording real audio up to it; a tap past the beat cuts the
-    // loop back to it and wraps the notes still ringing round onto the
-    // start. With under two notes, or no steady beat, the loop is exactly
-    // where the tap was. Main loop only (the beat search scans).
-    void RequestLoopClose()
-    {
-        if(loop_state_ != KidLoopState::RECORDING || close_pending_) return;
-        const size_t len = loop_.Length();
-        if(len == 0)
-        {
-            StopLoopRecord();
-            return;
-        }
-        size_t bf = 0, L = 0;
-        ChooseLoopLength(len, &L, &bf);
-        CloseLoopAt(len, L, bf);
-    }
+    // controls-49 (Dec 13, Steve: "drop it", "Ignore it"): no tap closes
+    // the first take any more; it always closes itself at the bar count
+    // (PollLoopAutoClose). A tap could end it at any odd length.
     // controls-44 (Dec 10, Steve's plan: "Fixed-bar loops: default 2 bars,
     // first take auto-closes, close tap still ends early"): the first take
     // closes by itself at the bar count, 4 beats a bar at the knob tempo
@@ -2807,39 +2788,6 @@ public:
         onset_frames_[n] = f;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         onset_count_ = n + 1;
-    }
-    // The loop length for a take of len frames: L (a whole number of beats)
-    // and the beat bf, both in frames.
-    void ChooseLoopLength(size_t len, size_t* L, size_t* bf)
-    {
-        float P = FindLoopPulse(len);
-        close_beat_found_ = P > 0.f; // controls-31: auto beat needs a real beat
-        if(P > 0.f)
-        {
-            size_t b = (size_t)lroundf(P);
-            size_t beats = BarBeats((float)len / (float)b);
-            *bf = b;
-            *L = beats * b;
-            return;
-        }
-        // No beat to find: the loop is where the tap was, cut into beats near
-        // the knob tempo (only used to trim trailing dead air).
-        const size_t b0 = BeatFrames(tempo_bpm_);
-        size_t beats = b0 > 0 ? (size_t)lroundf((float)len / (float)b0) : 1;
-        if(beats < 1) beats = 1;
-        *bf = len / beats;
-        *L = *bf * beats;
-    }
-    // Whole bars (controls-32, Dec 5, Steve: a melody over the beat was
-    // hard, the loop came out 7 beats and slipped): 1, 2 or 4 beats, then
-    // whole 4-beat bars. The nearest to x; halfway goes to the longer one
-    // (recording on to it keeps what was played; cutting back would fold
-    // it onto the start).
-    static size_t BarBeats(float x)
-    {
-        if(x < 1.5f) return 1;
-        if(x < 3.f) return 2;
-        return 4 * (size_t)(x / 4.f + .5f);
     }
     static size_t BarBeatsFloor(size_t m)
     {
@@ -3619,10 +3567,7 @@ public:
         if(loop_state_ == KidLoopState::ARMED)
             return; // no loop to play yet
         if(loop_state_ == KidLoopState::RECORDING)
-        {
-            RequestLoopClose(); // blue also closes a recording (snapped)
-            return;
-        }
+            return; // controls-49: the first take closes itself at the bar count
         if(loop_state_ == KidLoopState::OVERDUBBING)
         {
             StopOverdub();

@@ -35,9 +35,9 @@
  *      Three taps arm hands-free: CHOMPI blinks red, recording starts at
  *      the first loud sound and stops on a tap or at 7 s; 10 s of quiet
  *      disarms it.
- *    - Yellow tap: arm a loop (it starts at the first key), close it on
- *      the beat (auto loop: the beat is found from the keys played), or
- *      start / stop a layer. Two quick yellow taps (controls-34) send the
+ *    - Yellow tap: arm a loop (it starts at the first key; the first
+ *      take closes itself at the bar count, and a tap while it records
+ *      does nothing, controls-49), or start / stop a layer. Two quick yellow taps (controls-34) send the
  *      loop out as two CHOMPI taps send a sound: yellow blinks green, a
  *      dark key takes it, a lit key after a 2 s hold (never a clear).
  *      CHOMPI holds only sounds now; the loop lives on yellow.
@@ -740,8 +740,8 @@ namespace chompi
                     // runs back), and 1 s records the song (TickHolds).
                     if(now - yellow_press_time_ < kLayerShowMs)
                     {
-                        // A tap, on the release as ever: arm / close /
-                        // layer; two quick taps clear a stopped loop. A tap
+                        // A tap, on the release as ever: arm / layer
+                        // (a first take closes itself, controls-49); two quick taps clear a stopped loop. A tap
                         // while the song records ends it.
                         if(engine_->IsSongRecording())
                             engine_->StopSong();
@@ -1700,7 +1700,7 @@ namespace chompi
         }
 
         // ---- yellow taps (controls-34) ----
-        // One tap: arm, close or layer, as before, at once. Two quick taps
+        // One tap: arm or layer, as before, at once. Two quick taps
         // on a stopped loop (within kDoubleTapMs): clear it, like two
         // CHOMPI taps clear CHOMPI (controls-41, Dec 8). Stopped, the
         // first tap would throw the loop away for a fresh one, so it
@@ -1803,7 +1803,10 @@ namespace chompi
                 // knobs edit: a new loop, a layer, the loop just closed.
                 case KidLoopState::EMPTY: engine_->StartLoopRecord(); FocusLoop(); break;
                 case KidLoopState::ARMED: engine_->CancelLoopRecord(); break;
-                case KidLoopState::RECORDING: engine_->RequestLoopClose(); FocusLoop(); break;
+                // controls-49 (Steve Dec 13: "drop it", "Ignore it"):
+                // the first take closes itself at the bar count; a tap
+                // does nothing (no amber: nothing went wrong).
+                case KidLoopState::RECORDING: break;
                 case KidLoopState::PLAYING:
                 case KidLoopState::PAUSED:
                     // Every layer turned off, or the loop stopped with blue

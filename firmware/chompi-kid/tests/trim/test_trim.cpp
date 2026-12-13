@@ -24,6 +24,11 @@ static void Run(size_t blocks){
     for(size_t i=0;i<BS;i++) cap.push_back(outb[0][i]);
   }
 }
+// controls-49: a first take can't be closed by a tap; it closes itself
+// at the bar count (PollAutoTrim asks for it).
+static void CloseFirstTake(){
+  for(int i=0;i<20000 && eng.GetLoopState()==KidLoopState::RECORDING;i++){ eng.PollAutoTrim(); Run(1); }
+}
 static int fails=0;
 static void Check(bool ok,const char* what){ printf("%s %s\n", ok?"PASS":"FAIL", what); if(!ok) fails++; }
 int main(){
@@ -55,7 +60,7 @@ int main(){
   Check(ph2 >= 0.f && ph2 < 0.05f, "playhead follows the newest voice");
   // 5. loop trim is fine (not whole beats) and never crosses
   Run(4000);
-  eng.StartLoopRecord(); eng.QueueNoteOn(3,60); Run(4000); eng.RequestLoopClose(); Run(4000);
+  eng.StartLoopRecord(); eng.QueueNoteOn(3,60); Run(4000); CloseFirstTake(); Run(4000);
   eng.QueueNoteOff(3); Run(10);
   Check(eng.IsLoopPlaying(), "loop recorded and playing");
   eng.SetLoopWindow(0.013f, 1.f, false);
@@ -85,10 +90,10 @@ int main(){
     const KidSlotMeta& m=eng.GetTempMeta();
     printf("  steady tone: sound %.3f .. %.3f\n", m.sound_start, m.sound_end);
     Check(m.sound_start < 0.02f && m.sound_end > 0.98f, "steady sound is not trimmed"); }
-  // 8. loop auto-trim: a short note, then ~3 s of silence before the tap
+  // 8. loop auto-trim: a short note, then silence to the end of the bars
   { eng.ClearLoop(); eng.SelectSlot(0); Run(100);
     eng.StartLoopRecord(); eng.QueueNoteOn(5,60); Run(40); eng.QueueNoteOff(5); Run(8000); // ~4 s
-    eng.RequestLoopClose(); Run(4000); eng.PollAutoTrim(); Run(5);
+    CloseFirstTake(); Run(4000); eng.PollAutoTrim(); Run(5);
     const float len_s = eng.GetLoopWindowFrames()/48000.f;
     const size_t bf = eng.BeatFrames(eng.GetLoopTempoBpm());
     printf("  loop auto-trim: window %.2f s (beat %.2f s), start %.3f\n", len_s, bf/48000.f, eng.GetLoopTrimStartFrac());

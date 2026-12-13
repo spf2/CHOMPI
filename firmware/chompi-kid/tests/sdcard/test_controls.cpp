@@ -61,7 +61,16 @@ static bool IsKnobSw(uint16_t id){ return id==KNOB1_SW || id==KNOB2_SW || id==(u
 // first click, so a knob press here is held that long first.
 static void Press(uint16_t id){ page->OnButton(id, 1, false); if(IsKnobSw(id)) Wait(350); }
 static void Release(uint16_t id){ page->OnButton(id, 0, false); }
-static void Tap(uint16_t id){ Press(id); Wait(60); Release(id); Wait(60); }
+static void Tap(uint16_t id);
+// controls-49 (Dec 13, Steve: "drop it", "Ignore it"): a tap no longer
+// closes a first take; it closes itself at the bar count. The tests that
+// tapped yellow (or blue) to close one now wait for that instead; the tap
+// itself doing nothing is checked in NoTapClose.
+static bool FirstTake(){ return eng->GetLoopState() == KidLoopState::RECORDING; }
+static void WaitTakeClose(){ for(int i = 0; i < 20000 && FirstTake(); i++) Wait(1); Wait(60); }
+static void Tap(uint16_t id){
+  if((id == LOOP || id == PLAY) && FirstTake()){ WaitTakeClose(); return; }
+  Press(id); Wait(60); Release(id); Wait(60); }
 static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
 static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
 // controls-42: amber = your mistake, red alone = recording or a fault.
@@ -827,12 +836,15 @@ static size_t AutoLoopTake(const int* at_ms, int n, int tap_ms, bool long_tail =
 static void LoopTrimReset(){
   printf("--- holding knob 2 or 3 on the loop goes back to the auto loop's points ---\n");
   const uint16_t KNOB3_SW = (uint16_t)Hardware::SwId::ENC_2_SW;
-  const int even[] = {0, 500, 1000, 1500};
+  // controls-49: no closing tap; notes to the end of the 2 bars, or only
+  // early on with dead air after them.
+  const int full[] = {0, 600, 1200, 1800, 2400, 3000, 3600, 4200};
+  const int early[] = {0, 500, 1000, 1500};
   for(int late = 0; late < 2; late++){
-    const size_t L = AutoLoopTake(even, 4, late ? 3700 : 2150);
+    const size_t L = late ? AutoLoopTake(early, 4, 0) : AutoLoopTake(full, 8, 0);
     const size_t auto_end = eng->GetLoopEndFrame();
-    printf("  %s: length %zu, auto end %zu\n", late ? "late tap" : "on time", L, auto_end);
-    Check(L > 0 && eng->GetLoopStartFrame() == 0 && (late ? auto_end < L : auto_end == L), late ? "a late tap: auto trim cuts the dead air" : "on time: the auto loop is the whole loop");
+    printf("  %s: length %zu, auto end %zu\n", late ? "notes early on" : "notes to the end", L, auto_end);
+    Check(L > 0 && eng->GetLoopStartFrame() == 0 && (late ? auto_end < L : auto_end == L), late ? "notes early on: auto trim cuts the dead air" : "notes to the end: the auto loop is the whole loop");
     Tap(CHOMPI); Wait(100); Tap(LOOP); Wait(100);
     Turn(1, 20); Turn(2, -20); Wait(100);
     Check(eng->GetLoopStartFrame() > 0 && eng->GetLoopEndFrame() < auto_end, "trimmed with knobs 2 and 3");
@@ -2031,7 +2043,9 @@ static void LoopPads(){
   Wait(20);
   Check(DimGreen(p5) && FullGreen(p6), "the other loop pad is dim green, the playing one bright");
   // Swap at the next bar.
-  { const int32_t bar = eng->LoopBar();
+  { // Just after a bar starts, so the wait is long enough to see.
+    { const int32_t b0 = eng->LoopBar(); for(int i = 0; i < 6000 && eng->LoopBar() == b0; i++) Wait(1); Wait(50); }
+    const int32_t bar = eng->LoopBar();
     Tap(Key(5)); Wait(5);
     Check(eng->GetLoopSwitchSlot() == 5 && eng->IsLoopPlaying() && eng->GetLoopPad() == 6, "a tap on pad 6: it waits, the loop plays on");
     int on = 0, off = 0, t = 0; bool same_bar = true;
@@ -2314,8 +2328,9 @@ static void LastSpare(){
   }
 }
 
-// controls-23: auto loop. The loop length comes from the beat in the key
-// presses, rounded to whole beats, whatever the tempo knob says.
+// A first take: notes at at_ms, a yellow tap at tap_ms (it does nothing
+// since controls-49), then the take closes itself at the bar count.
+static bool g_tap_ignored = false, g_tap_amber = false;
 static size_t AutoLoopTake(const int* at_ms, int n, int tap_ms, bool long_tail){
   PowerOn(false);
   Turn(2, long_tail ? 100 : -100); // the synth short (or long)
@@ -2325,73 +2340,48 @@ static size_t AutoLoopTake(const int* at_ms, int n, int tap_ms, bool long_tail){
     if(at_ms[i] > t){ Wait(at_ms[i] - t); t = at_ms[i]; }
     Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); t += 40;
   }
-  if(tap_ms > t) Wait(tap_ms - t);
-  Press(LOOP); Wait(60); Release(LOOP); Wait(3000);
+  g_tap_amber = false; g_tap_ignored = false;
+  if(tap_ms > 0){
+    if(tap_ms > t) Wait(tap_ms - t);
+    Press(LOOP); Wait(60); Release(LOOP); Wait(5);
+    g_tap_ignored = FirstTake();
+    for(int i = 0; i < 300; i++){ Wait(1); if(Amber(led_pth[KidPage::kPthLoop])) g_tap_amber = true; }
+  }
+  WaitTakeClose(); Wait(500);
   return eng->IsLoopPlaying() ? eng->loop_.Length() : 0;
 }
-static void AutoLoop(){
-  printf("--- auto loop: the loop fits the beat played ---\n");
+// controls-49 (Dec 13, Steve: "drop it", "Ignore it"): a first take
+// can't be closed by a tap; it always closes at the bar count.
+static void NoTapClose(){
+  printf("--- a first take closes itself at the bar count; yellow and blue taps do nothing (controls-49) ---\n");
   const int even[] = {0, 500, 1000, 1500};
   size_t L = AutoLoopTake(even, 4, 2150);
-  printf("  4 notes every 0.5 s, tap at 2.15 s: loop %.3f s, beat %.3f s\n", L/48000.f, eng->loop_bf_/48000.f);
-  Check(fabsf(L/48000.f - 2.f) < .03f, "a late tap: the loop is cut back to 4 beats (2 s), not the knob's 100 BPM");
-  L = AutoLoopTake(even, 4, 1830);
-  printf("  tap early at 1.83 s: loop %.3f s\n", L/48000.f);
-  Check(fabsf(L/48000.f - 2.f) < .03f, "an early tap: the loop records on to 4 beats");
-  const int sloppy[] = {0, 470, 1040, 1480, 2030, 2460, 3050, 3480};
-  L = AutoLoopTake(sloppy, 8, 4120);
-  printf("  8 sloppy notes, tap at 4.12 s: loop %.3f s, beat %.3f s\n", L/48000.f, eng->loop_bf_/48000.f);
-  Check(fabsf(L/48000.f - 4.f) < .06f, "sloppy playing still finds the beat: 8 beats");
-  const int fast[] = {0, 300, 600, 900, 1200, 1500, 1800, 2100};
-  L = AutoLoopTake(fast, 8, 2480);
-  printf("  8 notes every 0.3 s (200 BPM), tap at 2.48 s: loop %.3f s\n", L/48000.f);
-  Check(fabsf(L/48000.f - 2.4f) < .03f, "a fast beat, off the knob's range, works too");
-  const int again[] = {0, 600, 1200, 1800, 2380};
-  L = AutoLoopTake(again, 5, 2440);
-  printf("  4 beats of 0.6 s, beat 1 played again at 2.38 s: loop %.3f s\n", L/48000.f);
-  Check(fabsf(L/48000.f - 2.4f) < .03f, "playing the first key again as you close doesn't add a beat");
-  { const size_t a = (size_t)(2.36f * 48000), b = L; float pk = 0;
-    for(size_t f = a; f < b; f++) pk = fmaxf(pk, fabsf(eng->loop_.mem[f * 2] / 32768.f));
-    printf("  loop end after the re-played note: peak %.4f\n", pk);
-    Check(pk < .02f, "and the re-played note is faded out of the loop's end"); }
-  const int one[] = {0};
-  L = AutoLoopTake(one, 1, 1300);
-  printf("  one note, yellow let go at 1.36 s: loop %.3f s\n", L/48000.f);
-  Check(fabsf(L/48000.f - 1.36f) < .02f, "one note: the loop is where the tap was");
-  // Same take twice with a long synth tail: closed early (recorded on to
-  // the beat, nothing to wrap) and closed late (cut back, tail wrapped).
-  // The starts differ by exactly the wrapped tail.
-  const int ring[] = {0, 500, 1000, 1500};
-  std::vector<int16_t> early;
-  L = AutoLoopTake(ring, 4, 1830, true);
-  early.assign(eng->loop_.mem, eng->loop_.mem + 9600 * 2);
-  L = AutoLoopTake(ring, 4, 2150, true);
-  // controls-32: only the first 40 ms wraps, fading out (a note still
-  // ringing used to hang over beat 1 on every pass).
-  float diff = 0, err = 0, after = 0;
-  const size_t w = 1920;
-  for(size_t f = 0; f < 4800; f++){
-    const float d = (eng->loop_.mem[f*2] - early[f*2]) / 32768.f, t = eng->loop_.mem[(L+f)*2] / 32768.f;
-    if(f < w){ diff = fmaxf(diff, fabsf(d)); err = fmaxf(err, fabsf(d - t * (float)(w - f) / (float)(w + 1))); }
-    else after = fmaxf(after, fabsf(d)); }
-  printf("  cut back with a ringing tail: loop %.3f s, start changed by %.4f, off the faded tail by %.4f, after 40 ms %.4f\n", L/48000.f, diff, err, after);
-  Check(fabsf(L/48000.f - 2.f) < .03f && diff > .001f && err < .002f, "a note ringing past the end fades out over the start");
-  Check(after < .0005f, "and nothing of it is left after 40 ms");
-  // controls-32: whole bars.
-  Check(KidEngine::BarBeats(1.2f) == 1 && KidEngine::BarBeats(2.4f) == 2 && KidEngine::BarBeats(3.2f) == 4 && KidEngine::BarBeats(5.5f) == 4
-        && KidEngine::BarBeats(6.1f) == 8 && KidEngine::BarBeats(7.f) == 8 && KidEngine::BarBeats(11.f) == 12, "loop lengths round to 1, 2, 4 beats or whole bars");
-  const int seven[] = {0, 500, 1000, 1500, 2000, 2500, 3000};
-  L = AutoLoopTake(seven, 7, 3500);
-  printf("  7 notes every 0.5 s, tap at 3.5 s: loop %.3f s\n", L/48000.f);
-  Check(fabsf(L/48000.f - 4.f) < .03f, "7 beats played: the loop records on to 8 (two bars)");
-  const int five[] = {0, 500, 1000, 1500, 2000};
-  L = AutoLoopTake(five, 5, 2500);
-  printf("  5 notes every 0.5 s, tap at 2.5 s: loop %.3f s\n", L/48000.f);
-  Check(fabsf(L/48000.f - 2.f) < .03f, "5 beats played: the loop is cut back to one bar");
-  const float e0 = eng->GetLoopTrimEndFrac(); // just recorded: the knobs on it
-  Turn(2, -10);
-  printf("  knob 3: picked %d, end %.3f -> %.3f\n", (int)page->loop_picked_, e0, eng->GetLoopTrimEndFrac());
-  Check(page->loop_picked_ && eng->GetLoopTrimEndFrac() > e0, "knob 3 still trims the auto loop");
+  const size_t want = eng->AutoCloseFrames();
+  printf("  4 notes every 0.5 s, yellow tap at 2.15 s: loop %.3f s (bar count %.3f s)\n", L/48000.f, want/48000.f);
+  Check(g_tap_ignored && !g_tap_amber, "a yellow tap while the first take records does nothing, and no amber");
+  Check(L == want && eng->GetLoopBars() == 2, "the take closes itself at 2 bars of the knob tempo");
+  L = AutoLoopTake(even, 4, 4300);
+  Check(g_tap_ignored && L == want, "a tap near the end doesn't cut it short either");
+  // Blue during the first take: nothing either (it used to close it).
+  PowerOn(false);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(100); Release(Key(7)); Wait(500);
+  Press(PLAY); Wait(60); Release(PLAY);
+  bool amber = false;
+  for(int i = 0; i < 300; i++){ Wait(1); if(Amber(led_pth[KidPage::kPthPlay])) amber = true; }
+  Check(FirstTake() && !amber, "a blue tap while the first take records does nothing, and no amber");
+  WaitTakeClose();
+  Check(eng->IsLoopPlaying() && eng->loop_.Length() == want, "and it still closes at the bar count");
+  // Beat 1 played again as the take ends is faded out of the loop's end.
+  const int again[] = {0, 600, 1200, 1800, 4720};
+  L = AutoLoopTake(again, 5, 0);
+  { const size_t a = (size_t)(4.71f * 48000); float pk = 0;
+    for(size_t f = a; f < L; f++) pk = fmaxf(pk, fabsf(eng->loop_.mem[f * 2] / 32768.f));
+    printf("  beat 1 played again at 4.72 s: loop %.3f s, end peak %.4f\n", L/48000.f, pk);
+    Check(L == want && pk < .02f, "playing the first key again as it closes doesn't add a beat; it's faded out of the end"); }
+  // Yellow before the first note still cancels.
+  PowerOn(false);
+  Tap(LOOP); Wait(200); Tap(LOOP); Wait(100);
+  Check(eng->IsLoopEmpty(), "a yellow tap before the first note still cancels the loop");
 }
 
 // controls-31, auto beat (Dec 5, Steve: "fix a wobbly beat analogous to
@@ -2462,12 +2452,12 @@ static void AutoBeat(){
   Turn(2, -100); // the synth short
   const float* lp = led_pth[8];
   Tap(LOOP); Wait(200);
-  const int at[] = {0, 560, 1000, 1440, 2000, 2500, 3000, 3500};
-  { int t = 0;
-    for(int i = 0; i < 8; i++){ if(at[i] > t){ Wait(at[i] - t); t = at[i]; } Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); t += 40; }
-    Wait(3950 - t); }
+  // controls-49: on the knob's beat (0.6 s), closed by the bar count.
+  const int at[] = {0, 660, 1200, 1740, 2400, 3000, 3600, 4200};
   const uint32_t c0 = eng->GetAutoBeatCount();
-  Press(LOOP); Wait(60); Release(LOOP);
+  { int t = 0;
+    for(int i = 0; i < 8; i++){ if(at[i] > t){ Wait(at[i] - t); t = at[i]; } Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); t += 40; } }
+  while(FirstTake()) Wait(1);
   bool flash = false;
   for(int i = 0; i < 400 && !flash; i++){ Wait(1); if(lp[1] == 1.f) flash = true; }
   Wait(1000);
@@ -2476,16 +2466,16 @@ static void AutoBeat(){
   Check(flash, "yellow flashes bright green when it does");
   { const int16_t* m = eng->loop_.mem;
     const int d0 = AbOnset(m, 0, 4800, 300);
-    const int a = AbOnset(m, (size_t)(.45f * sr), (size_t)(.6f * sr), 300) - d0;
-    const int b = AbOnset(m, (size_t)(1.3f * sr), (size_t)(1.6f * sr), 300) - d0;
+    const int a = AbOnset(m, (size_t)(.55f * sr), (size_t)(.72f * sr), 300) - d0;
+    const int b = AbOnset(m, (size_t)(1.65f * sr), (size_t)(1.9f * sr), 300) - d0;
     const float g = eng->loop_bf_ * .5f;
-    printf("  2nd note at %.4f s (played .56), 4th at %.4f s (played 1.44); grid %.4f / %.4f\n", a / sr, b / sr, roundf(a / g) * g / sr, roundf(b / g) * g / sr);
-    Check(a > 0 && a / sr > .505f && a / sr < .53f && b / sr > 1.47f && b / sr < 1.495f, "the late and the early note are now 15 ms off, not 60"); }
+    printf("  2nd note at %.4f s (played .66), 4th at %.4f s (played 1.74); grid %.4f / %.4f\n", a / sr, b / sr, roundf(a / g) * g / sr, roundf(b / g) * g / sr);
+    Check(a > 0 && a / sr > .605f && a / sr < .63f && b / sr > 1.77f && b / sr < 1.795f, "the late and the early note are now 15 ms off, not 60"); }
   // A layer, played late: left as played (controls-32, first take only).
   const int16_t* base = eng->GetLoopLevelMem(0);
   std::vector<int16_t> base_copy(base, base + eng->loop_.Length() * 2);
   Tap(LOOP); // layering
-  { const double want = 1.06 * sr; int t = 0; // half a beat + 60 ms
+  { const double want = 1.26 * sr; int t = 0; // two beats + 60 ms
     while(!(eng->loop_pos_ >= want && eng->loop_pos_ < want + 200) && t++ < 6000) Wait(1); }
   const size_t o = (size_t)eng->loop_pos_;
   Press(Key(12)); Wait(40); Release(Key(12));
@@ -2513,11 +2503,10 @@ static void AutoBeat(){
 // controls-40 (Dec 7, Steve: "Yes, code it", "All of them").
 static size_t SloppyLoop(){
   Tap(LOOP); Wait(200);
-  const int at[] = {0, 560, 1000, 1440, 2000, 2500, 3000, 3500};
+  const int at[] = {0, 660, 1200, 1740, 2400, 3000, 3600, 4200}; // the knob's 0.6 s beat
   int t = 0;
   for(int i = 0; i < 8; i++){ if(at[i] > t){ Wait(at[i] - t); t = at[i]; } Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); t += 40; }
-  Wait(3950 - t);
-  Press(LOOP); Wait(60); Release(LOOP); Wait(1200);
+  WaitTakeClose(); Wait(1200);
   return eng->loop_.Length();
 }
 static bool SameAs(const int16_t* m, const std::vector<int16_t>& v){
@@ -2683,7 +2672,12 @@ static void Controls40(){
   Wait(200);
   Check(!SameAs(eng->loop_.mem, straight), "the take plays as it was played");
   Turn(0, 75); Wait(200); Release(LOOP); Wait(200);
-  Check(fabsf(eng->GetBeatStrength() - .75f) < .011f && SameAs(eng->loop_.mem, straight) && eng->IsLoopPlaying()
+  // The knob lands on 0.75 by float steps, so a shift can round a frame
+  // the other way: the notes land within 2 frames of the first time.
+  bool near = true;
+  for(float c : {.66f, 1.74f}){ const size_t a = (size_t)((c - .12f) * 48000), b = (size_t)((c + .08f) * 48000);
+    near = near && abs(AbOnset(eng->loop_.mem, a, b, 300) - AbOnset(straight.data(), a, b, 300)) <= 2; }
+  Check(fabsf(eng->GetBeatStrength() - .75f) < .011f && near && eng->IsLoopPlaying()
         && eng->GetLoopLayerCount() == 1 && !eng->IsLoopRecording(),
         "back up to 75%: straightened again; letting go of yellow didn't tap it");
   Press(LOOP); Wait(100); Turn(0, -100); Wait(100); Release(LOOP); Wait(300);
@@ -3563,14 +3557,16 @@ static void Bars44(){
   Check(eng->IsLoopPlaying() && eng->loop_.Length() == 4 * beat && eng->GetAutoCloseCount() == 2,
         "the next loop closes itself at 1 bar");
   Check(!eng->loop_beat_found_, "one note has no beat: no auto beat");
-  // The close tap still ends a take early.
+  // controls-49: a tap no longer ends a take early.
   Tap(PLAY); Wait(1500); Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
   eng->SetLoopBars(4);
   Tap(LOOP); Wait(200);
   for(int i = 0; i < 4; i++){ Press(Key(7)); Wait(40); Release(Key(7)); Wait(560); }
-  Tap(LOOP); Wait(2000);
-  Check(eng->IsLoopPlaying() && eng->GetAutoCloseCount() == 2 && eng->loop_.Length() < 16 * beat,
-        "yellow still closes a take before its bars");
+  Press(LOOP); Wait(60); Release(LOOP); Wait(200);
+  Check(FirstTake(), "yellow doesn't close a take before its bars");
+  WaitTakeClose(); Wait(500);
+  Check(eng->IsLoopPlaying() && eng->GetAutoCloseCount() == 3 && eng->loop_.Length() == 16 * beat,
+        "it closes itself at 4 bars");
   // Slow and long: as many whole bars as fit.
   eng->SetTempoBpm(60.f);
   Check(eng->AutoCloseFrames() <= eng->loop_.capacity_frames && eng->AutoCloseFrames() % (4 * eng->BeatFrames(60.f)) == 0
@@ -3618,7 +3614,7 @@ int main(){
   if(getenv("ONLY5")){ Controls41(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY4")){ Controls40(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY3")){ Knobs(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); YellowClear(); PressClick(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); AutoLoop(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY")){ LongTake(); Song(); HandsFree(); FxStack(); LoopReverb(); LayerFx(); Controls32(); LayerVol(); LoopPads(); LoopSend(); YellowClear(); PressClick(); LoopOrSound(); SilentLoop(); Loops(); BeatPulse(); Controls32(); AutoBeat(); FreshLoop(); LoopFade(); LoopKeys(); LastSpare(); LoopTrimReset(); LayersAfterChompi(); PickBlink(); PerKeyEdit(); NoTapClose(); NoUndo(); PerKeyStraight(); WaitingSound(); KeepLights(); LateStart(); Keeping(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   LongTake();
   Song();
   Bars44();
@@ -3675,7 +3671,7 @@ int main(){
   SustainReal();
   IdleTap();
   LateStart();
-  AutoLoop();
+  NoTapClose();
   Loops();
   Layers();
   LayerMix();
