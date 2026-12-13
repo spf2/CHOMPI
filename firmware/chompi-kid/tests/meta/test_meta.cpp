@@ -155,7 +155,7 @@ int main(){
   {
     Boot(); Run(20);
     eng->StartLoopRecord(); eng->QueueNoteOn(20,60); Run(1000); eng->QueueNoteOff(20);
-    eng->RequestLoopClose(); for(int i=0;i<4000 && eng->GetLoopState()!=KidLoopState::PLAYING;i++) Run(1);
+    for(int i=0;i<20000 && eng->GetLoopState()!=KidLoopState::PLAYING;i++){ MainLoopPass(); Run(1); } // controls-49: it closes itself at the bar count
     eng->ToggleLoopPlay(); Run(1500); // wind down to a pause
     Check(eng->IsLoopPaused(), "loop: blue pauses");
     eng->StartOverdub(); const float p0=eng->GetLoopPosition(); Run(200); const float p1=eng->GetLoopPosition();
