@@ -608,13 +608,11 @@ namespace chompi
                     if(layer_key_ == (int)buttonID)
                     {
                         layer_key_ = -1;
+                        // controls-54 (Steve Dec 14: "we need to swap
+                        // mute and select for layers"): a tap mutes or
+                        // unmutes; the long press picks.
                         if(!layer_key_long_ && layer_key_idx_ < engine_->GetLoopLayerCount())
-                        {
-                            FocusLoop();
-                            EndBend(); // controls-47: another pick snaps the bend
-                            sel_layer_ = sel_layer_ == layer_key_idx_ ? -1 : layer_key_idx_;
-                            SyncVolumeKnob();
-                        }
+                            engine_->ToggleLoopLayer(layer_key_idx_);
                         return true;
                     }
                     engine_->QueueNoteOff((int)buttonID);
@@ -960,6 +958,11 @@ namespace chompi
                 // loop is as long as its longest layer. Amber at the ends.
                 bars_turned_ = true;
                 bars_acc_ += turns;
+                // controls-54 (Steve Dec 14: "i can't hear it, and there's
+                // no visual feedback"): while it turns, the keys show the
+                // layer's bars, like the loop's bar count (white from the
+                // left), then go back to the layers.
+                layer_bars_until_ = daisy::System::GetNow() + kBeatShowMs;
                 if(bars_acc_ >= kBarsClicks || bars_acc_ <= -kBarsClicks)
                 {
                     const int dir = bars_acc_ > 0 ? 1 : -1;
@@ -1848,12 +1851,16 @@ namespace chompi
                 if(!engine_->IsSongBusy())
                     SongHold();
             }
-            // ---- controls-45: a long press on a layer key mutes it ----
+            // ---- controls-54: a long press on a layer key picks it ----
+            // (controls-45 to 53 had it the other way round: long = mute.)
             if(layer_key_ >= 0 && !layer_key_long_ && now - layer_key_time_ >= kLayerPickMs
                && layer_key_idx_ < engine_->GetLoopLayerCount())
             {
                 layer_key_long_ = true;
-                engine_->ToggleLoopLayer(layer_key_idx_);
+                FocusLoop();
+                EndBend(); // controls-47: another pick snaps the bend
+                sel_layer_ = sel_layer_ == layer_key_idx_ ? -1 : layer_key_idx_;
+                SyncVolumeKnob();
             }
             // The pick ends with a new layer, a new loop, or the knobs
             // going to something else.
@@ -3371,6 +3378,13 @@ namespace chompi
                 if(white_swid_[i] != 0)
                     SetSmtLedFloat(led_map[white_swid_[i]], 1.f, 1.f, 1.f); // controls-51: white, not green
         }
+        void DrawLayerBars(int layer)
+        {
+            const int n = engine_->GetLayerBars(layer);
+            for(int i = 0; i < n && i < 15; i++)
+                if(white_swid_[i] != 0)
+                    SetSmtLedFloat(led_map[white_swid_[i]], 1.f, 1.f, 1.f);
+        }
         void DrawLoopLayers()
         {
             // controls-45 (Steve Dec 13: "yeah that works"): each layer's
@@ -3866,11 +3880,15 @@ namespace chompi
                 && (now_ < bars_show_until_ || loop_peeled_ || now_ - loop_press_time_ >= kLayerShowMs);
             if(show_bars)
                 DrawLoopBars();
-            const bool show_layers = !show_bars && loop_held_ && engine_->GetLoopLayerCount() > 0
+            // controls-54: a picked layer's bars, while knob 1 turns.
+            const bool show_lbars = !show_bars && loop_held_ && LayerPicked() && now_ < layer_bars_until_;
+            if(show_lbars)
+                DrawLayerBars(sel_layer_);
+            const bool show_layers = !show_bars && !show_lbars && loop_held_ && engine_->GetLoopLayerCount() > 0
                 && (loop_peeled_ || now_ - loop_press_time_ >= kLayerShowMs);
             if(show_layers)
                 DrawLoopLayers();
-            if(per_key && !armed && !show_layers && !show_bars)
+            if(per_key && !armed && !show_layers && !show_bars && !show_lbars)
             {
                 for(int slot = 0; slot < 25; slot++)
                     if(slot_swid_[slot] != 0 && engine_->SlotHasRecording(slot))
@@ -3894,7 +3912,7 @@ namespace chompi
                     SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
                 DrawTakePad(UnsavedBreath()); // in step with CHOMPI
             }
-            if(!armed && !show_layers && !show_bars)
+            if(!armed && !show_layers && !show_bars && !show_lbars)
                 DrawTimingDisplay();
             if(armed)
             {
@@ -4777,6 +4795,7 @@ namespace chompi
         bool bars_turned_ = false;        // controls-44: knob 1 turned in this blue hold
         int bars_acc_ = 0;                // controls-44: knob 1 clicks toward the next bar count
         uint32_t bars_show_until_ = 0;    // controls-44: the bar count shows on the keys
+        uint32_t layer_bars_until_ = 0;   // controls-54: a picked layer's bars show on the keys
         static const int kBarsClicks = 3;
         // controls-44: no loop, or one paused (not armed, recording or playing).
         bool LoopStopped() const { return engine_->IsLoopEmpty() || engine_->IsLoopPaused(); }

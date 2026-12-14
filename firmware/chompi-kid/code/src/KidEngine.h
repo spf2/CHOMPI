@@ -597,8 +597,7 @@ public:
 
         lim_l_.Init();
         lim_r_.Init();
-        lim_rec_l_.Init(); // controls-52
-        lim_rec_r_.Init();
+        loop_rec_env_ = 0.f; // controls-54
 
         // defaults (knobs at boot)
         speed_ = 1.f; reverse_ = false; speed_glide_ = 1.f;
@@ -3744,6 +3743,12 @@ public:
     // loop that long (the shorter ones repeat under it).
     __attribute__((noinline)) void CloseLayer(int nb)
     {
+        // controls-54 (Steve Dec 14: one bell at the end of the loop rang
+        // every bar; "Change it"): a new layer is never shorter than the
+        // loop, only longer. What he played stays where he played it (the
+        // layer is read at the loop's own clock). Shorter: blue + knob 1.
+        const int wb = od_bf_ > 0 ? (int)(LoopWidth() / od_bf_) : 1;
+        if(nb < wb) nb = wb;
         if(nb < 1) nb = 1;
         if(nb > od_maxbars_) nb = od_maxbars_;
         int pw = 1;
@@ -3812,9 +3817,9 @@ public:
         const size_t p = loop_start_frame_ + (size_t)q;
         const float gn = .8f * og;
         const int32_t ol = (int32_t)lay[p * 2]
-                         + (int32_t)(f2s16(daisysp::fclamp(rl, -1.f, 1.f)) * gn);
+                         + (int32_t)(daisysp::fclamp(rl, -kRecTop, kRecTop) * 32767.f * gn);
         const int32_t orr = (int32_t)lay[p * 2 + 1]
-                          + (int32_t)(f2s16(daisysp::fclamp(rr, -1.f, 1.f)) * gn);
+                          + (int32_t)(daisysp::fclamp(rr, -kRecTop, kRecTop) * 32767.f * gn);
         lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
         lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
         od_travel_ += spd < 0.f ? -(double)spd : (double)spd;
@@ -6730,21 +6735,46 @@ public:
                 mix_r[i] *= play_vol_;
             }
         // controls-52 (Steve Dec 14, A5 and A8: clicks on key presses in
-        // the loop, static on a 3-note chord in a layer, not heard live):
-        // the record tap was the voices' sum, hard-clamped at full scale.
-        // Live, the master cap and the limiter keep the same sum clean; in
-        // the loop a chord, or a loud note's attack, was cut flat. Now the
-        // tap has its own peak limiter: untouched below full scale, turned
-        // down smoothly above it.
+        // the loop, static on a 3-note chord in a layer, not heard live)
+        // and controls-54 (Steve Dec 14: one note in a new layer "sounds
+        // like butthole", fine live). The record tap is the voices before
+        // the volume knob, so a loud key goes in hotter than it's heard.
+        // 52's limiter turned the gain up and down within each wave (a
+        // fast release) and rounded off everything over 0.85: a loud note
+        // came out fuzzy (2% distortion on a pure tone). Now the tap is
+        // untouched up to what the loop can hold (a layer is kept at 0.8,
+        // so 1.2 is 0.96 of full scale; the first take is kept as is, so
+        // 1). Above that one gain for both sides turns it down: it looks
+        // 1 ms ahead (what goes in is 1 ms late) so it's down before the
+        // loud part arrives, holds 25 ms and comes back over 0.3 s, so
+        // the wave keeps its shape and nothing is cut flat.
         float rec_tl[64], rec_tr[64];
         const bool rec_on = loop_state_ == KidLoopState::RECORDING
                          || loop_state_ == KidLoopState::OVERDUBBING;
+        const float rec_top = loop_state_ == KidLoopState::RECORDING ? 1.f : kRecTop;
         if(rec_on)
             for(size_t i = 0; i < size; i++)
             {
-                rec_tl[i] = RecKnee(lim_rec_l_.ProcessHard(mix_l[i]));
-                rec_tr[i] = RecKnee(lim_rec_r_.ProcessHard(mix_r[i]));
+                const float a = fmaxf(fabsf(mix_l[i]), fabsf(mix_r[i]));
+                if(a >= loop_rec_env_) { loop_rec_env_ = a; loop_rec_hold_ = kRecHold; }
+                else if(loop_rec_hold_ > 0) loop_rec_hold_--;
+                else loop_rec_env_ *= kRecRelease;
+                const float t = loop_rec_env_ > rec_top ? rec_top / loop_rec_env_ : 1.f;
+                loop_rec_g_ = t < loop_rec_g_ ? fmaxf(t, loop_rec_g_ - 1.f / (float)kRecAhead) : t;
+                const int j = loop_rec_at_;
+                const float dl = loop_rec_dl_[j][0], dr = loop_rec_dl_[j][1];
+                loop_rec_dl_[j][0] = mix_l[i];
+                loop_rec_dl_[j][1] = mix_r[i];
+                loop_rec_at_ = j + 1 < kRecAhead ? j + 1 : 0;
+                rec_tl[i] = daisysp::fclamp(dl * loop_rec_g_, -rec_top, rec_top);
+                rec_tr[i] = daisysp::fclamp(dr * loop_rec_g_, -rec_top, rec_top);
             }
+        else if(loop_rec_env_ != 0.f)
+        {
+            loop_rec_env_ = 0.f; // the next recording starts clean
+            loop_rec_g_ = 1.f;
+            memset(loop_rec_dl_, 0, sizeof(loop_rec_dl_));
+        }
         const float* rec_l = rec_on ? rec_tl : mix_l;
         const float* rec_r = rec_on ? rec_tr : mix_r;
 
@@ -8770,16 +8800,14 @@ private:
     daisysp::DcBlock dcblock_line_l_;
     daisysp::DcBlock dcblock_line_r_;
     chompi::Limiter lim_l_, lim_r_;
-    chompi::Limiter lim_rec_l_, lim_rec_r_; // controls-52: the loop record tap
-    // controls-52: a soft top on the record tap: untouched below 0.85,
-    // then rounding off toward full scale (never cut flat).
-    static inline float RecKnee(float x)
-    {
-        const float a = x < 0.f ? -x : x;
-        if(a <= .85f) return x;
-        const float y = .85f + .15f * tanhf((a - .85f) * (1.f / .15f));
-        return x < 0.f ? -y : y;
-    }
+    // controls-54: the loop record tap's level (see Process).
+    float loop_rec_env_ = 0.f, loop_rec_g_ = 1.f;
+    int loop_rec_hold_ = 0, loop_rec_at_ = 0;
+    static constexpr int kRecAhead = 48;            // looks 1 ms ahead
+    float loop_rec_dl_[kRecAhead][2] = {};
+    static constexpr int kRecHold = 1200;           // a held peak, 25 ms: longer than a low note's wave
+    static constexpr float kRecTop = 1.2f;          // 0.96 of full scale once kept at 0.8
+    static constexpr float kRecRelease = .99993f;   // back up over ~0.3 s at 48 kHz
 
     // Knob / param state (main loop writes, ISR reads)
     float speed_ = 1.f; bool reverse_ = false;
