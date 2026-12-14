@@ -434,11 +434,10 @@ namespace chompi
                         const int w = white_key_num[buttonID] - 1;
                         if(w >= 0 && w < engine_->GetLoopLayerCount())
                         {
-                            // controls-45 (Steve Dec 10: "let's do switch
-                            // short and long wrt mute and select"): a quick
-                            // tap picks it for knobs 5 and 6 (on the
-                            // release; tapping the picked one again lets it
-                            // go); a long press (0.6 s) mutes or unmutes it.
+                            // controls-54 (Steve Dec 14: "we need to swap
+                            // mute and select for layers"): a tap mutes or
+                            // unmutes it (on the release); a long press
+                            // (0.6 s) picks it (again lets it go).
                             loop_peeled_ = true; // yellow's release: no tap
                             layer_key_ = (int)buttonID;
                             layer_key_idx_ = w;
@@ -3406,11 +3405,14 @@ namespace chompi
                 const float lv = engine_->GetLayerLevel(i);
                 const float k = kLayerLvlFloor
                                 + (1.f - kLayerLvlFloor) * std::min(1.f, sqrtf(lv) * kLayerLvlGain);
-                if(i == sel_layer_)
-                    SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
-                else if(!engine_->GetLoopLayerOn(i))
+                // controls-56 (Steve Dec 14: "Amber wins"): a muted layer is
+                // amber even when it's the picked one, so a tap that mutes
+                // the picked layer shows.
+                if(!engine_->GetLoopLayerOn(i))
                     SetSmtLedFloat(led_map[sw], kNopeR * kLayerMutedDim, kNopeG * kLayerMutedDim,
                                    kNopeB * kLayerMutedDim);
+                else if(i == sel_layer_)
+                    SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
                 else
                     SetSmtLedFloat(led_map[sw], k, k, k);
             }

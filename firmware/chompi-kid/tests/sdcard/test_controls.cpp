@@ -2081,6 +2081,15 @@ static void LayerVol(){
   Check(page->sel_layer_ == 0 && eng->GetLoopLayerOn(0) && eng->GetLoopLayerOn(1), "a long press picks the first loop");
   { const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]]; const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]];
     Check(c0[0] == 0.f && c0[1] > c0[2] && c0[1] > 0.f && c1[0] == c1[1] && c1[1] > 0.f, "the picked layer is green, the other white"); }
+  // controls-56 (Steve Dec 14: "Amber wins"): muting the picked layer shows amber.
+  MuteKey(0); Wait(40);
+  { const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]];
+    Check(page->sel_layer_ == 0 && !eng->GetLoopLayerOn(0) && c0[0] > c0[1] && c0[1] > 0.f && c0[2] == 0.f,
+          "a tap mutes the picked layer, and its key shows amber (it stays picked)"); }
+  MuteKey(0); Wait(40);
+  { const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]];
+    Check(page->sel_layer_ == 0 && eng->GetLoopLayerOn(0) && c0[0] == 0.f && c0[1] > 0.f,
+          "another tap brings it back, green again"); }
   Check(page->loop_picked_, "the knobs are on the loop");
   const float lv = eng->GetLoopVolTarget();
   const float g1 = eng->GetLoopLayerGain(1);
