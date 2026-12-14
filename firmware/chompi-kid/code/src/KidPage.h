@@ -126,7 +126,7 @@ namespace chompi
             enc_values_[0] = .5f; // speed: centre = 1x
             enc_values_[1] = 0.f; // trim page: start point (0 = very start)
             enc_values_[2] = 1.f; // trim page: end point (1 = very end)
-            enc_values_[3] = 0.f; // FX amount: dry at boot
+            enc_values_[3] = .5f; // FX dial: dry (the middle) at boot (controls-52)
             enc_values_[4] = .5f; // loop speed: centre = 1x
             enc_values_[5] = .7f; // volume
 
@@ -977,6 +977,8 @@ namespace chompi
             }
             if(encoderID == 0)
             {
+                if(!KnobOneIsTempo())
+                    knob1_show_until_ = daisy::System::GetNow() + 1000;
                 // Knob 1 is contextual: tempo while recording a loop,
                 // speed/pitch otherwise. Tempo has its own position so the
                 // speed doesn't jump when the context changes.
@@ -1177,7 +1179,7 @@ namespace chompi
                 enc_values_[4] = StepSpeedKnob(enc_values_[4], turns);
             else
                 enc_values_[encoderID] = daisysp::fclamp(
-                    enc_values_[encoderID] + (float)turns * .01f, 0.f, 1.f);
+                    enc_values_[encoderID] + (float)turns * (encoderID == 3 ? kFxDialStep : .01f), 0.f, 1.f);
             ApplyKnob((int)encoderID);
             return true;
         }
@@ -1568,7 +1570,7 @@ namespace chompi
                     }
                     fx_page_ = 0;
                     engine_->SetFxPage(fx_page_);
-                    enc_values_[3] = 0.f; // controls-51: the dial back to dry
+                    enc_values_[3] = .5f; // controls-52: the dial back to dry, the middle
                     if(layer) break;
                     engine_->ResetFxParams();
                     engine_->SetFxBypass(false);
@@ -1632,13 +1634,25 @@ namespace chompi
         {
             if(yellow_taps_ == 1 && now - last_yellow_tap_ <= kDoubleTapMs)
             {
+                // controls-52 (Steve Dec 14, A12: "double tap on yellow
+                // after a bad take should delete it from buffer just like
+                // with a bad sample", "just the new layer"): two quick
+                // taps take the newest layer away, playing or stopped (the
+                // layer the first tap began goes too). The last one left
+                // empties the loop. A key it was saved on keeps its copy.
+                // (It used to throw the whole loop away, only when
+                // stopped; a whole new loop is still blue, then yellow.)
+                const bool started = yellow_layer_started_;
                 yellow_taps_ = 0;
                 yellow_deferred_ = false;
-                // controls-41 (Dec 8, Steve: "yellow double tap clear ...
-                // sgtm"): two quick taps throw the loop away, as two CHOMPI
-                // taps empty CHOMPI. A key it was saved on keeps its copy.
-                engine_->EraseLoop();
-                FocusSample();
+                yellow_layer_started_ = false;
+                if(started) engine_->RemoveNewestLevel(false);
+                if(!engine_->RemoveNewestLevel())
+                {
+                    Nope(kPthLoop, true); // busy saving or loading
+                    return;
+                }
+                if(engine_->IsLoopEmpty()) FocusSample();
                 return;
             }
             yellow_taps_ = 0;
@@ -1661,10 +1675,17 @@ namespace chompi
             ToggleLoopRecord();
             if(heard && ls == KidLoopState::PLAYING)
             {
-                // The layer's muted ones go 0.4 s on (TickHolds), or at
-                // its stop if that comes first.
+                // A second tap within 0.4 s takes this layer and the one
+                // below it away (controls-52).
                 last_yellow_tap_ = now;
-                yellow_layer_started_ = true;
+                yellow_layer_started_ = engine_->GetLoopState() == KidLoopState::OVERDUBBING;
+                yellow_taps_ = 1;
+            }
+            else if(ls == KidLoopState::OVERDUBBING)
+            {
+                // A layer stopped early: a second tap takes it away.
+                last_yellow_tap_ = now;
+                yellow_taps_ = 1;
             }
         }
         // controls-41 (Dec 8): yellow held 1 s records the song,
@@ -1892,8 +1913,10 @@ namespace chompi
             for(int k = 0; k < 6; k++)
             {
                 KnobHold& h = knob_hold_[k];
-                if(h.held && !h.turned && !h.fired && now - h.time >= kKnobResetMs
-                   && !((k == 1 || k == 2) && loop_held_)) // controls-51: dead under blue
+                // controls-52 (Steve Dec 14, A17: "yes", drop the hold
+                // reset; a tap resets now): only the volume knob, which
+                // has no tap, still resets on a 3 s hold.
+                if(k == 5 && h.held && !h.turned && !h.fired && now - h.time >= kKnobResetMs)
                 {
                     h.fired = true;
                     ResetKnob(k);
@@ -3082,8 +3105,26 @@ namespace chompi
             float f = base_midi + 12.f * log2f(engine_->GetSpeedMagnitude());
             if(per_key)
                 f -= KidEngine::PadShiftForBase(base_midi);
-            LightNote((int)roundf(f), bright, bright, bright); // white
+            // controls-52 (Steve Dec 14: "show only white"; bright white
+            // when the pitch is on a note; between notes dim, "ok to vary
+            // dimmness so you can see which note it's closer too"): within
+            // 5 cents one key full white; else the two neighbouring keys
+            // dim, the closer one brighter.
+            const float nf = roundf(f);
+            if(fabsf(f - nf) < .05f)
+                LightNote((int)nf, bright, bright, bright);
+            else
+            {
+                const float lo = floorf(f);
+                const float t = f - lo; // 0 at lo, 1 at lo + 1
+                const float bl = bright * (kGuideDimLo + kGuideDimSpan * (1.f - t));
+                const float bh = bright * (kGuideDimLo + kGuideDimSpan * t);
+                LightNote((int)lo, bl, bl, bl);
+                LightNote((int)lo + 1, bh, bh, bh);
+            }
         }
+        static constexpr float kGuideDimLo = .1f;   // between notes: the far key's floor
+        static constexpr float kGuideDimSpan = .45f; // ...up to .55 on the near one
         // One note's key. The keys are C3 to C5; a note above shows on its
         // key the fewest octaves down that land on the keyboard (C#5 on
         // C#4), flashing fast; below, the fewest octaves up, flashing slow
@@ -3155,8 +3196,20 @@ namespace chompi
             *bl = a[2] + (b[2] - a[2]) * t;
         }
 
+        // controls-52: the playhead's right LED, 0..1, from the loop
+        // position: off in the first half, on in the second, with a short
+        // crossfade at the middle and at the wrap (left = 1 - right).
+        static float PlayheadRight(float p)
+        {
+            const float w = .04f;
+            float t = (p - (.5f - w)) / (2.f * w);
+            t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+            if(p > 1.f - w)
+                t *= (1.f - p) / w;
+            return t * t * (3.f - 2.f * t);
+        }
         // Speed-knob colour: blue (slow) -> green (centre, 1x) -> red (fast);
-        // far left (reverse) is purple. Knob 1's ring keeps this — no change.
+        // far left (reverse) is purple.
         static void SpeedColor(float v, float* r, float* g, float* b)
         {
             static const float blue[3] = {0.f, .4f, 1.f};
@@ -3192,17 +3245,24 @@ namespace chompi
         // effect each, from a gentle start to as strong as still sounds
         // good: echo, warble, reverb, lo-fi (a crunch, not louder), then
         // a dark filter. About six slow clicks a range.
-        struct FxDialSeg { int page; float lo, hi; };
-        static constexpr float kFxDry = .04f;
-        static constexpr int kFxDialSegs = 5;
+        // controls-52 (Steve Dec 14, A4/A16/A17: "dry spot in the
+        // middle", "we need to do something with turning left too",
+        // "drop crunch", "rotate till black and you're good"): dry is the
+        // middle, wide enough to land on by turning (the light is off
+        // there). Right: echo, then warble. Left: reverb, then the dark
+        // filter. Each range goes from gentle (near the middle) to as
+        // strong as still sounds good. Lo-fi is no longer on the dial.
+        struct FxDialSeg { int page; float lo, hi; float in, out; }; // in: the range's edge nearer dry
+        static constexpr float kFxDryHalf = .06f;
+        static constexpr float kFxDialStep = .005f; // per turn unit (ui.h: 3 a click): half the other knobs' step
+        static constexpr int kFxDialSegs = 4;
         static FxDialSeg FxDial(int i)
         {
             static const FxDialSeg t[kFxDialSegs] = {
-                {kFxEcho, .15f, .55f},
-                {kFxWarble, .12f, .55f},
-                {kFxReverb, .2f, .8f},
-                {kFxLofi, .3f, 1.f},
-                {kFxFilter, .40f, .12f}, // the filter's open is .5; lower is darker
+                {kFxEcho, .15f, .55f, .56f, .78f},
+                {kFxWarble, .12f, .55f, .78f, 1.f},
+                {kFxReverb, .2f, .8f, .44f, .22f},
+                {kFxFilter, .40f, .12f, .22f, 0.f}, // the filter's open is .5; lower is darker
             };
             return t[i < 0 ? 0 : (i >= kFxDialSegs ? kFxDialSegs - 1 : i)];
         }
@@ -3211,31 +3271,34 @@ namespace chompi
             for(int p = 0; p < kFxPages; p++) a[p] = KidEngine::FxNeutral(p);
             *seg = -1;
             *frac = 0.f;
-            if(v < kFxDry) return;
-            const float w = (1.f - kFxDry) / (float)kFxDialSegs;
-            int i = (int)((v - kFxDry) / w);
-            if(i >= kFxDialSegs) i = kFxDialSegs - 1;
-            float f = (v - kFxDry - (float)i * w) / w;
-            f = f < 0.f ? 0.f : (f > 1.f ? 1.f : f);
-            const FxDialSeg d = FxDial(i);
-            a[d.page] = d.lo + (d.hi - d.lo) * f;
-            *seg = i;
-            *frac = f;
+            if(fabsf(v - .5f) <= kFxDryHalf) return;
+            for(int i = 0; i < kFxDialSegs; i++)
+            {
+                const FxDialSeg d = FxDial(i);
+                const float lo = fminf(d.in, d.out), hi = fmaxf(d.in, d.out);
+                if(v < lo || v > hi) continue;
+                float f = (v - d.in) / (d.out - d.in);
+                f = f < 0.f ? 0.f : (f > 1.f ? 1.f : f);
+                a[d.page] = d.lo + (d.hi - d.lo) * f;
+                *seg = i;
+                *frac = f;
+                return;
+            }
         }
         // Where the dial sits for a sound's or a layer's saved effects: the
-        // first range whose effect is on (older sounds may have several).
+        // first range whose effect is on (older sounds may have several,
+        // or lo-fi, which the dial no longer has: those show as dry).
         static float FxDialFromAmounts(const float* a)
         {
-            const float w = (1.f - kFxDry) / (float)kFxDialSegs;
             for(int i = 0; i < kFxDialSegs; i++)
             {
                 const FxDialSeg d = FxDial(i);
                 if(fabsf(a[d.page] - KidEngine::FxNeutral(d.page)) < .001f) continue;
                 float f = (a[d.page] - d.lo) / (d.hi - d.lo);
                 f = f < 0.f ? 0.f : (f > 1.f ? 1.f : f);
-                return kFxDry + ((float)i + f) * w;
+                return d.in + (d.out - d.in) * f;
             }
-            return 0.f;
+            return .5f;
         }
         static void FxColor(int page, float amt, float* r, float* g, float* b)
         {
@@ -3775,7 +3838,12 @@ namespace chompi
             // = on, dim = turned off, dark = none.
             // controls-44: hold blue + knob 1 with the loop stopped, the
             // next loop's bars: that many keys from the left, green.
-            const bool show_bars = loop_held_ && LoopStopped() && now_ < bars_show_until_;
+            // controls-52 (Steve Dec 14, A15: "pausing and hitting blue
+            // still shows the obsolete loop editor", "if i rotate knob1 i
+            // see the display i actually want"): with the loop stopped,
+            // holding blue shows the bars straight away, not the layers.
+            const bool show_bars = loop_held_ && LoopStopped()
+                && (now_ < bars_show_until_ || loop_peeled_ || now_ - loop_press_time_ >= kLayerShowMs);
             if(show_bars)
                 DrawLoopBars();
             const bool show_layers = !show_bars && loop_held_ && engine_->GetLoopLayerCount() > 0
@@ -4008,6 +4076,12 @@ namespace chompi
                     SetPthLedFloat(kPthChompi, cr, cg, cb);
                 }
             }
+            else if(sending && send_loop_)
+            {
+                // controls-52 (Steve Dec 14): CHOMPI, then yellow: the loop
+                // is what goes out, so CHOMPI goes dark and only yellow
+                // blinks green.
+            }
             else if(engine_->TempWaiting()
                     || (engine_->GetPerKeyMode() && engine_->GetEditSlot() >= 0))
             {
@@ -4017,9 +4091,14 @@ namespace chompi
                 // picked and the knobs edit it. controls-34: dim while the
                 // knobs are on the loop (yellow lit instead); CHOMPI never
                 // shows the loop now.
+                // controls-52 (Steve Dec 14: CHOMPI blue "seems irrelevant
+                // while a loop plays"): off while the loop is heard, unless
+                // its sound is unsaved (then it still breathes).
                 float lv = ChompiUnsaved() ? UnsavedBreath() : 1.f;
                 if(loop_picked_)
                     lv *= kUnfocusedDim;
+                if(LoopHeard() && !ChompiUnsaved())
+                    lv = 0.f;
                 SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
             }
 
@@ -4112,12 +4191,9 @@ namespace chompi
                 // pulse rides on top. Kept: steady.
                 const float base = (loop_picked_ ? kFocusedLoop : kUnfocusedLoop)
                                    * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
-                float dim = base;
-                // controls-33 (Steve: 5): a heartbeat, a quick bright pulse
-                // on each beat of the playing loop, so its tempo shows.
-                float ph;
-                if(engine_->GetLoopBeatPhase(&ph) && ph < kBeatPulse)
-                    dim += (1.f - ph / kBeatPulse) * (1.f - base);
+                // controls-52: no beat pulse here (it read as green
+                // throbbing for no reason); knob 1 ticks the beat.
+                const float dim = base;
                 SetPthLedFloat(kPthLoop, dim * kLoopR, dim * kLoopG, dim * kLoopB);
             }
 
@@ -4134,23 +4210,60 @@ namespace chompi
             // itself is the timekeeper, so PTH 1 shows SpeedColor
             // then, as usual. Same timing, tempo source and anchor as
             // the metronome had on the loop LED — only the LED moved.
-            if(engine_->GetLoopState() == KidLoopState::RECORDING)
+            // controls-52 (Steve Dec 14: "speed led should be metronome in
+            // loop mode"; "it should start blinking as soon as you set up
+            // loop trigger ... like when you count a beat before playing
+            // with others"): from the yellow tap (count-in) through
+            // recording, playing and layering, knob 1 ticks the beat in
+            // white. Red is only the button recording. A turn of knob 1
+            // shows its speed colour for a second.
+            if(engine_->IsLoopArmed())
             {
-                const float bpm = engine_->GetTempoBpm();
-                const uint32_t beat_ms = (uint32_t)(60000.f / bpm);
-                const uint32_t elapsed = now_ - engine_->GetLoopRecordStartMs();
-                const float phase = beat_ms > 0
-                                        ? (float)(elapsed % beat_ms) / (float)beat_ms
-                                        : 0.f;
-                // controls-51 (Steve Dec 14: "the metronome doesn't record
-                // sound in real life"): a white tick, not red. Red is only
-                // on the button recording.
-                const float b = (phase < 0.15f) ? 1.f : 0.f;
+                if(!metro_armed_)
+                {
+                    metro_armed_ = true;
+                    metro_arm_ms_ = now_;
+                }
+            }
+            else
+                metro_armed_ = false;
+            float metro_ph = -1.f;
+            if((int32_t)(knob1_show_until_ - now_) <= 0)
+            {
+                const KidLoopState ls = engine_->GetLoopState();
+                if(ls == KidLoopState::ARMED || ls == KidLoopState::RECORDING)
+                {
+                    const float bpm = engine_->GetTempoBpm();
+                    const uint32_t beat_ms = bpm > 1.f ? (uint32_t)(60000.f / bpm) : 0;
+                    const uint32_t from = ls == KidLoopState::ARMED ? metro_arm_ms_
+                                                                    : engine_->GetLoopRecordStartMs();
+                    if(beat_ms > 0)
+                        metro_ph = (float)((now_ - from) % beat_ms) / (float)beat_ms;
+                }
+                else if(!engine_->GetLoopBeatPhase(&metro_ph))
+                    metro_ph = -1.f;
+            }
+            if(metro_ph >= 0.f)
+            {
+                const float b = (metro_ph < 0.15f) ? 1.f : 0.f;
                 SetPthLedFloat(1, b, b, b);
             }
             else
             {
-                SpeedColor(enc_values_[0], &r, &g, &b);
+                // controls-52 (Steve Dec 14: "why is speed knob red?"):
+                // green whenever the sound plays in tune, including the
+                // record-time nudge to the nearest note; blue or red only
+                // once he turns it off that.
+                const float v = enc_values_[0];
+                if(v >= KidEngine::kSpeedRevEdge && !KnobOneIsTempo())
+                {
+                    const float d = v - TunedKeysKnob();
+                    if(fabsf(d) < .004f) { r = 0.f; g = 1.f; b = 0.f; }
+                    else if(d < 0.f) { r = 0.f; g = .4f; b = 1.f; }
+                    else { r = 1.f; g = 0.f; b = 0.f; }
+                }
+                else
+                    SpeedColor(v, &r, &g, &b);
                 SetPthLedFloat(1, r, g, b);
             }
 
@@ -4275,9 +4388,15 @@ namespace chompi
                 const float rt = LayerPicked()
                                      ? engine_->GetLayerPosition(sel_layer_)
                                      : engine_->GetLoopPosition(); // 0..1
-                const float lt = 1.f - rt;
-                SetPthLedFloat(5, r * lt, g * lt, b * lt);
-                SetPthLedFloat(6, r * rt, g * rt, b * rt);
+                // controls-52 (Steve Dec 14: "no reason for the play to be
+                // green"; the crossfade was "janky and a little slow to
+                // switch"): white, left LED for the first half of the loop,
+                // right for the second, with a short even crossfade at the
+                // middle and at the wrap instead of a slow ramp and a snap.
+                const float sw = PlayheadRight(rt);
+                const float lt = 1.f - sw;
+                SetPthLedFloat(5, lt, lt, lt);
+                SetPthLedFloat(6, sw, sw, sw);
             }
             else
             {
@@ -4322,7 +4441,7 @@ namespace chompi
             for(int k = 0; k < 6; k++)
             {
                 const KnobHold& h = knob_hold_[k];
-                if(!h.held || h.turned || h.fired)
+                if(k != 5 || !h.held || h.turned || h.fired) // controls-52: only the volume knob holds
                     continue;
                 const uint32_t el = now_ - h.time;
                 if(el < kResetFillDelayMs)
@@ -4426,6 +4545,9 @@ namespace chompi
         static const uint32_t kChompiRedMs = 400;     // a CHOMPI hold fades to red over the last 0.4 s before it records (controls-32)
         static const uint32_t kDoubleTapMs = 400;     // CHOMPI taps in a row: one brings, two send, three arm hands-free (controls-33)
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds: CHOMPI then a key with a sound (clear, or keep over it)
+        bool     metro_armed_ = false;     // controls-52: count-in from the yellow tap
+        uint32_t metro_arm_ms_ = 0;
+        uint32_t knob1_show_until_ = 0;    // speed colour for a second after a turn
         static constexpr float kBeatPulse = .25f;     // yellow's beat pulse: this much of each beat
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
         static const uint32_t kLayerShowMs = 500;     // yellow and blue: shorter is a tap; from here blue's layer keys light, yellow's red fill starts, and the release does nothing
@@ -4658,7 +4780,7 @@ namespace chompi
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;
         static const uint32_t kSavedBlinkMs = 250;     // controls-51: a kept key blinks (as CHOMPI does in the pick window)
-        static const uint32_t kSavedBlinkMinMs = 1000; // ...at least two blinks
+        static const uint32_t kSavedBlinkMinMs = 2000; // controls-52 (Steve: too short): four blinks
         int store_blink_key_ = -1; // SwId blinking blue while storing
         int reopen_key_ = -1;      // SwId blinking green while a loop key reopens (controls-26)
         uint32_t reopen_blink_start_ = 0, reopen_blink_until_ = 0;
@@ -4754,9 +4876,9 @@ namespace chompi
         {
             KnobHold& h = knob_hold_[k];
             h.held = false;
-            if(h.turned || h.fired || now - h.time >= kKnobResetMs)
+            if(h.turned || h.fired || (k == 5 && now - h.time >= kKnobResetMs))
                 return false;
-            return true;
+            return true; // controls-52: a press of any length, with no turn
         }
         KnobHold knob_hold_[6];
         bool     autotune_pending_ = false; // new sound: tune knob 1 once its pitch is known

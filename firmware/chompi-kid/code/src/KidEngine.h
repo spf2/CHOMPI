@@ -591,6 +591,8 @@ public:
 
         lim_l_.Init();
         lim_r_.Init();
+        lim_rec_l_.Init(); // controls-52
+        lim_rec_r_.Init();
 
         // defaults (knobs at boot)
         speed_ = 1.f; reverse_ = false; speed_glide_ = 1.f;
@@ -2577,7 +2579,7 @@ public:
     // (controls-33: yellow pulses on the beat). False with no beat.
     inline bool GetLoopBeatPhase(float* ph) const
     {
-        if(loop_state_ != KidLoopState::PLAYING || loop_bf_ == 0) return false;
+        if((loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::OVERDUBBING) || loop_bf_ == 0) return false;
         double rel = (double)loop_pos_ - (double)loop_start_frame_;
         if(rel < 0.) rel = 0.;
         const double beats = rel / (double)loop_bf_;
@@ -3316,6 +3318,46 @@ public:
         drop_mem_ = old;
         drop_block_ = isr_blocks_;
         mix_done_ = false;
+    }
+    // controls-52 (Steve Dec 14, A12: "double tap on yellow after a bad
+    // take should delete it from buffer just like with a bad sample",
+    // "just the new layer"): the newest layer goes, a layer being
+    // recorded first. With fade, it fades out over the ISR's glide as a
+    // dropped oldest level does; without (a layer only just started,
+    // still silent) it goes at once. The last one left empties the loop.
+    // False if the looper is busy (saving, loading, a level still fading).
+    bool RemoveNewestLevel(bool fade = true)
+    {
+        if(loop_.Empty() || lvl_count_ == 0) return false;
+        if(fade && LoopLocked()) return false;
+        if(lvl_count_ == 1)
+        {
+            if(LoopLocked()) return false;
+            EraseLoop();
+            return true;
+        }
+        if(loop_state_ == KidLoopState::OVERDUBBING)
+            loop_state_ = KidLoopState::PLAYING;
+        lay_overdub_ = nullptr;
+        lvl_count_--;
+        int16_t* nw = lvl_mem_[lvl_count_]; // it stays the next free buffer
+        if(lay_mask_ & (1u << lvl_count_)) lvl_on_--;
+        lay_mask_ = (uint16_t)(lay_mask_ & ~(1u << lvl_count_));
+        if(lay_mask_ == 0) // every one left was muted: hear the newest
+        {
+            lay_mask_ = (uint16_t)(1u << (lvl_count_ - 1));
+            lvl_on_ = 1;
+        }
+        if(fade)
+        {
+            drop_mem_ = nw;
+            drop_block_ = isr_blocks_;
+        }
+        mix_done_ = false;
+        loop_changed_ = true;
+        loop_peaks_dirty_ = true;
+        PostLayerPlan();
+        return true;
     }
     // Main loop: once the dropped level has faded (a few blocks past its
     // 10 ms glide), the ISR lets go of it.
@@ -6267,8 +6309,24 @@ public:
                 mix_l[i] *= play_vol_;
                 mix_r[i] *= play_vol_;
             }
-        const float* rec_l = mix_l;
-        const float* rec_r = mix_r;
+        // controls-52 (Steve Dec 14, A5 and A8: clicks on key presses in
+        // the loop, static on a 3-note chord in a layer, not heard live):
+        // the record tap was the voices' sum, hard-clamped at full scale.
+        // Live, the master cap and the limiter keep the same sum clean; in
+        // the loop a chord, or a loud note's attack, was cut flat. Now the
+        // tap has its own peak limiter: untouched below full scale, turned
+        // down smoothly above it.
+        float rec_tl[64], rec_tr[64];
+        const bool rec_on = loop_state_ == KidLoopState::RECORDING
+                         || loop_state_ == KidLoopState::OVERDUBBING;
+        if(rec_on)
+            for(size_t i = 0; i < size; i++)
+            {
+                rec_tl[i] = RecKnee(lim_rec_l_.ProcessHard(mix_l[i]));
+                rec_tr[i] = RecKnee(lim_rec_r_.ProcessHard(mix_r[i]));
+            }
+        const float* rec_l = rec_on ? rec_tl : mix_l;
+        const float* rec_r = rec_on ? rec_tr : mix_r;
 
         PrepLayerFx(); // controls-36: each layer's own effects
         // --- looper playback (dry) + overdub write ---
@@ -8258,6 +8316,16 @@ private:
     daisysp::DcBlock dcblock_line_l_;
     daisysp::DcBlock dcblock_line_r_;
     chompi::Limiter lim_l_, lim_r_;
+    chompi::Limiter lim_rec_l_, lim_rec_r_; // controls-52: the loop record tap
+    // controls-52: a soft top on the record tap: untouched below 0.85,
+    // then rounding off toward full scale (never cut flat).
+    static inline float RecKnee(float x)
+    {
+        const float a = x < 0.f ? -x : x;
+        if(a <= .85f) return x;
+        const float y = .85f + .15f * tanhf((a - .85f) * (1.f / .15f));
+        return x < 0.f ? -y : y;
+    }
 
     // Knob / param state (main loop writes, ISR reads)
     float speed_ = 1.f; bool reverse_ = false;
