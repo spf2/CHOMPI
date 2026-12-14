@@ -3988,15 +3988,10 @@ namespace chompi
                     else
                         SetKeyRest(slot, lv);
                 }
-                // controls-41 (Dec 7, Steve: "Add both"): with a sound on
-                // CHOMPI, the dark keys glow faintly: put it here. Not the
-                // last dark key, which can't take it.
-                if(picking)
-                    for(int slot = 0; slot < 25; slot++)
-                        if(slot_swid_[slot] != 0 && !engine_->SlotHasRecording(slot)
-                           && !LastDarkKey(slot))
-                            SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleR * kSaveGlow,
-                                           kSampleG * kSaveGlow, kSampleB * kSaveGlow);
+                // controls-50 (Dec 14, Steve: "i was expecting only keys
+                // with recordings to be lit"): empty keys stay dark in the
+                // pick window. The faint save glow (controls-41) read the
+                // same as a lit key on the device.
                 // The take's pad: steady while the keys are open (no key
                 // blinks then), in step with CHOMPI's blink when sending.
                 if(picking)
@@ -4664,7 +4659,6 @@ namespace chompi
         // device. 1.0 is full; each is a fraction of its colour. ----
         // Keys
         static constexpr float kKeyDim = .3f;        // a key with a sound at rest: dim blue (sound) or dim green (loop) (controls-35)
-        static constexpr float kSaveGlow = .12f;     // a dark key a sound could go to, after one CHOMPI tap with a sound on it (controls-41)
         static constexpr float kTravelTail = .3f;    // the key just behind the travelling blink
         static constexpr float kPourStart = .15f;    // a key a sound is pouring into, at the start of the pour (fills to full)
         static constexpr float kPressR = .3f, kPressG = .5f, kPressB = 1.f; // a key held down while the keys are picking (light blue)

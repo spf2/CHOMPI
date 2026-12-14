@@ -743,8 +743,8 @@ static void Knobs(){
   Tap(CHOMPI); Wait(450);
   const float* e = led_smt[KidPage::led_map[Key(13)]];
   const float* f = led_smt[KidPage::led_map[Key(0)]];
-  // controls-41: with a sound on CHOMPI, empty keys glow faintly (save here).
-  Check(e[0] == 0.f && e[2] <= .121f && f[2] > e[2] * 2.f, "lit means full: empty keys dark or a faint save glow, kept ones lit");
+  // controls-50: empty keys stay dark in the pick window, even with a sound on CHOMPI.
+  Check(e[0] == 0.f && e[1] == 0.f && e[2] == 0.f && f[2] > 0.f, "lit means full: empty keys dark, kept ones lit");
   Wait(5200);
   Press(Key(12));
   { const float* c = led_smt[KidPage::led_map[Key(12)]]; int amber = 0, other = 0;
@@ -788,9 +788,9 @@ static void Knobs(){
   for(int sl = 0; sl < 25; sl++){
     if(page->slot_swid_[sl] == 0 || eng->SlotHasRecording(sl)) continue;
     const float* c = led_smt[KidPage::led_map[page->slot_swid_[sl]]];
-    if(c[0] > 0.f || c[2] > .121f) lit_empty++; // controls-41: a faint blue save glow is allowed
+    if(c[0] > 0.f || c[1] > 0.f || c[2] > 0.f) lit_empty++; // controls-50: no save glow
   }
-  Check(wave_on && !page->timing_on_ && lit_empty == 0, "a CHOMPI tap clears the wave: every empty key is dark or a faint save glow");
+  Check(wave_on && !page->timing_on_ && lit_empty == 0, "a CHOMPI tap clears the wave: every empty key is dark");
   Wait(5200);
   // Back in chromatic, two CHOMPI taps give the theremin.
   hw.toggle = false; Wait(100);
@@ -2528,12 +2528,12 @@ static void Controls41(){
   Send(); Tap(Key(2)); Wait(500);
   Check(eng->GetTempOrigin() == 2 && eng->temp_.Length() == la,
         "one tap, then a quick tap on the lit key: it comes to CHOMPI (the unkept take is gone)");
-  // The take on CHOMPI breathes at rest; after a tap the dark keys glow
-  // faintly and steadily (save here), and CHOMPI blinks.
+  // The take on CHOMPI breathes at rest; after a tap the dark keys stay
+  // dark (controls-50), and CHOMPI blinks.
   { Record(1200); const float* d = led_smt[KidPage::led_map[Key(9)]];
     float lo = 1.f, hi = 0.f;
     Send(); for(int i = 0; i < 1000; i++){ Wait(1); lo = fminf(lo, d[2]); hi = fmaxf(hi, d[2]); }
-    Check(lo > .08f && hi < .16f && hi - lo < .01f && d[0] == 0.f, "after a tap, a dark key glows a faint steady blue");
+    Check(hi == 0.f && d[0] == 0.f && d[1] == 0.f, "after a tap, a dark key stays dark");
     const float* lit = led_smt[KidPage::led_map[Key(2)]];
     Press(Key(2)); Wait(20);
     Check(lit[2] > .95f, "a lit key pressed after the tap brightens at once");
