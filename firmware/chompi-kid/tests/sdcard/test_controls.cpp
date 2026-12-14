@@ -3619,6 +3619,25 @@ static void RecordClean54(){
   printf("  quiet peak %.3f, loud peak %.3f, loud = %.2f x quiet, leftover %.2e\n", pq / 32768.f, pl / 32768.f, a, ll > 0 ? rr / ll : 1.0);
   Check(pl > pq && pl < 32700 && ll > 0 && rr / ll < 1e-5, "the loud note is the quiet one turned up: no fuzz, no flat tops");
 }
+// controls-55 (Dec 14, Steve: "i don't think it should remember the last
+// selected sample when it boots"): after power on the keys play the theremin,
+// though key 1 has a sound; and the volume is 2 dB lower.
+static void Boot55(){
+  PowerOn(false);
+  Record(1200); KeepOn(0);
+  Check(eng->SlotHasRecording(0), "key 1 keeps a sound");
+  Reboot(false);
+  Check(eng->SlotHasRecording(0) && !eng->SlotHasRecording(eng->GetSelectedSlot()) && eng->GetPlaySlot() < 0,
+        "after power on the keys play the theremin, not key 1's sound");
+  Check(!eng->HasPick() && !eng->TempWaiting(), "and nothing is on CHOMPI");
+  Check(fabsf(kKidMasterGainCap - .56f) < 1e-6f, "the volume tops out 2 dB lower (0.56)");
+  // A brisk twist down: 6 clicks, 10 ms apart (each click is 3 steps).
+  const float v0 = page->master_vol_;
+  for(int i=0;i<6;i++){ page->OnEncoderTurned(5, -3, 0); Wait(10); }
+  Check(fabsf(page->master_vol_ - (v0 - .18f)) < 1e-3f, "a brisk twist on the volume knob moves it 3 steps a click, no speed-up");
+  Check(page->master_vol_ > .4f, "so 6 fast clicks don't take it to silent");
+}
+static void RecordClean54();
 static void Layers53(){
   printf("--- controls-53: a layer waits for its first key, finds its own length, and can be changed ---\n");
   PowerOn(false);
@@ -3712,6 +3731,7 @@ static void Layers53(){
   Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLengthBars() == 1, "yellow double tap drops it: the loop is 1 bar again");
 }
 int main(){
+  if(getenv("ONLY19")){ Boot55(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY18")){ RecordClean54(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY17")){ Layers53(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
@@ -3734,7 +3754,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54();
+  Bars44(); Layers53(); RecordClean54(); Boot55();
   Layers45();
   Controls46();
   TrimLights();

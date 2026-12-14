@@ -920,7 +920,12 @@ namespace chompi
             // knob(s) be speed sensitive?"): a fast spin moves up to 4x as
             // far per click. (controls-48: no stepped knob gesture is left.)
             {
-                const int mult = KnobAccel(encoderID, turns, daisy::System::GetNow());
+                // controls-55 (Dec 14, Steve: "volume seems to drop to zero
+                // sometimes ... i have to dial it back up"): not the volume
+                // knob. Its clicks are already 3x, so a brisk twist (4x on
+                // top) took it from where it boots to silent in 6 clicks.
+                const int mult = encoderID == 5 ? 1
+                                 : KnobAccel(encoderID, turns, daisy::System::GetNow());
                 turns = (int16_t)(turns * mult);
                 knob_mult_ = mult;
             }
@@ -2494,6 +2499,7 @@ namespace chompi
             if(!settings_booted_ && !engine_->IsLoadingSlots())
             {
                 settings_booted_ = true;
+                engine_->BootSelectEmpty(); // controls-55: boot on the theremin
                 const int slot = engine_->GetPlaySlot();
                 if(slot >= 0)
                     ApplySoundSettings(engine_->GetSlotSettings(slot));

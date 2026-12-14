@@ -72,7 +72,7 @@
  *  in PollStreams (also main loop). The ISR only reads the stream chunk
  *  buffers, never the SD card.
  *
- *  Volume cap: master gain is capped at kKidMasterGainCap (0.7) in firmware.
+ *  Volume cap: master gain is capped at kKidMasterGainCap (0.56) in firmware.
  *  With the headphone output gain of 0.2, the loudest possible headphone
  *  signal is 0.14 of full scale (~-17 dBFS) — comfortable, not painful,
  *  even with the volume knob all the way up. A limiter sits on the final
@@ -188,7 +188,9 @@ static constexpr size_t kKidLiveHopFrames  = 4800;  // a check every 100 ms
 static constexpr size_t kKidLiveHoldFrames = 12000; // dark after 0.25 s with no clear pitch
 
 // Volume cap (see header comment). Knob 6 maps 0..1 -> gain 0..kKidMasterGainCap.
-static constexpr float kKidMasterGainCap = 0.7f;
+// controls-55 (Dec 14, Steve: "the volume should be a tad lower"):
+// 0.7 -> 0.56, 2 dB down across the whole knob.
+static constexpr float kKidMasterGainCap = 0.56f;
 static constexpr float kKidHpGain        = 0.2f; // headphone out gain
 static constexpr float kKidLineGain      = 0.3f; // master/line out gain
 static constexpr float kKidAwakeFloor    = 4e-5f; // never exact silence (+-2e-5, about -94 dBFS)
@@ -1411,6 +1413,17 @@ public:
         temp_waiting_ = false;
         temp_origin_ = -1; temp_edited_ = false;
         request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::STOP_ALL, -1, 0));
+    }
+    // controls-55 (Dec 14, Steve: "i don't think it should remember the
+    // last selected sample when it boots"): once the keys are loaded,
+    // nothing is picked, so the keys play the theremin (an empty key,
+    // the highest one, as when CHOMPI is emptied). It used to be key 1.
+    void BootSelectEmpty()
+    {
+        if(picked_ || temp_waiting_) return;
+        int e = (int)kKidNumSlots - 1;
+        while(e > 0 && SlotHasRecording(e)) e--;
+        selected_slot_ = e;
     }
     // The sound the knobs edit, or -1. Chromatic: the selected slot.
     // Per-key: the slot picked with CHOMPI + key (or just stored), so
