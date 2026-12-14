@@ -1281,6 +1281,9 @@ public:
     inline bool GetFxBypass() const { return fx_bypassed_; }
     inline void SetMasterVol(float v) { master_vol_target_ = daisysp::fclamp(v, 0.f, 1.f) * kKidMasterGainCap; }
     inline void SetLoopVol(float v)   { loop_vol_target_ = daisysp::fclamp(v, 0.f, 1.f); }
+    inline void SetLoopDuck(bool d)   { loop_duck_ = d; }
+    inline void SetPlayVol(float v)   { play_vol_target_ = daisysp::fclamp(v, 0.f, 1.f); }
+    inline float GetPlayVol() const   { return play_vol_target_; }
     inline float GetLoopVolTarget() const { return loop_vol_target_; }
 
     // ---- keyboard mode --------------------------------------------------------
@@ -1586,6 +1589,14 @@ public:
                     voices_[i].env_target = 0.f;
             }
         }
+        // controls-51 (Steve Dec 14, finding 14: "recording captured a
+        // sound that was still ringing from before record started"): a
+        // layer starting cuts what still rings from keys already let go.
+        if(cut_ringing_)
+        {
+            cut_ringing_ = false;
+            CutRinging();
+        }
         if(cut_voices_)
         {
             cut_voices_ = false;
@@ -1800,6 +1811,8 @@ public:
         if(lt_mode_ != 0) auto_trim_pending_ = false; // controls-38: LtLand does it
         // (Two audio blocks after the close, so the ISR has let go of the
         // buffers the last loop used: auto beat may write one of them.)
+        if(loop_state_ == KidLoopState::OVERDUBBING && od_done_)
+            StopOverdub(); // controls-51: the layer's one pass is done
         if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
         {
             loop_trim_pending_ = false;
@@ -1809,7 +1822,9 @@ public:
                 FadeLoopTail(loop_blank_from_, loop_.Length());
             loop_blank_from_ = 0;
             RunFirstTakeAutoBeat();
-            RunLoopAutoTrim();
+            // controls-51 (Steve Dec 14: "the loop that plays back is far
+            // shorter than what i recorded"): no auto trim of the loop's
+            // end. A loop is its bar count, rests and all.
         }
         if(auto_trim_pending_)
         {
@@ -2323,39 +2338,6 @@ public:
         ComputeWaveform(&temp_, temp_meta_.wave_peaks);
     }
 
-    // Loop auto-trim (Dec 3): a new loop starts at the first key press,
-    // so it has no dead air at the start, but a late tap on yellow leaves
-    // silence at the end — the loop then waits through it every cycle.
-    // If the sound ends a full beat or more before the loop does, preset
-    // the END point to the first beat boundary after the sound (so the
-    // loop still repeats on the beat). Non-destructive, like the sample
-    // auto-trim: turning knob 3 back out recovers it. Main loop only.
-    void RunLoopAutoTrim()
-    {
-        if(loop_.Empty() || (loop_state_ != KidLoopState::PLAYING
-                             && loop_state_ != KidLoopState::PAUSED))
-            return;
-        const size_t len = loop_.Length();
-        float ss = 0.f, se = 1.f;
-        if(!DetectSound(&loop_, 0, len, &ss, &se))
-            return;
-        const size_t bf = loop_bf_ > 0 ? loop_bf_ : BeatFrames(loop_tempo_bpm_);
-        if(bf == 0) return;
-        const size_t sound_end = (size_t)(se * (float)len);
-        size_t end = ((sound_end + bf - 1) / bf) * bf; // next beat boundary
-        if(end < bf) end = bf;
-        if(end > len) end = len;
-        // Auto loop keeps rests: only two beats (and a second) or more of
-        // dead air at the end is a late tap.
-        if(len - end < 2 * bf || len - end < (size_t)sr_)
-            return;
-        loop_start_frame_ = 0;
-        loop_end_frame_ = end; // exact frames: stays on the beat
-        loop_auto_end_ = end;
-        if(loop_pos_ >= (float)loop_end_frame_)
-            loop_pos_ = 0.f;
-    }
-
     // Find the sound in buf[from, to) (frames). On success writes the
     // sound's start/end as fractions of (to - from) and returns true.
     // Main loop only (scans the buffer).
@@ -2643,6 +2625,7 @@ public:
         close_pending_ = false;
         close_len_ = 0;
         close_bf_ = 0;
+        close_fold_ = false;
         close_beat_found_ = false;
         onset_count_ = 0;
         loop_blank_from_ = 0;
@@ -2670,9 +2653,18 @@ public:
         ResetLoopLevels();
         loop_pos_ = 0.f;
     }
+    // controls-51: keys already let go stop ringing now (a 4 ms fade),
+    // so a recording starts clean. Keys still down keep sounding.
+    void CutRinging()
+    {
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+            if(voices_[i].active && voices_[i].env_target == 0.f)
+                voices_[i].fast_release = true;
+    }
     // First note while armed: the loop starts here (beat 1, metronome anchor).
     void BeginLoopRecord()
     {
+        CutRinging(); // ISR: before the first note's own voice starts
         loop_state_ = KidLoopState::RECORDING;
         record_start_ms_ = daisy::System::GetNow();
         click_frame_ = 0;
@@ -2758,6 +2750,20 @@ public:
             loop_blank_from_ = again; // applied once the take has closed
             close_len_ = 0;
             close_target_frames_ = L;
+            close_fold_ = false;
+            // controls-51 (Steve Dec 14, finding 8: "a pop at the end of
+            // the loop"): a note ringing at the loop's end was cut there
+            // and the loop jumped back to beat 1, a click every pass. The
+            // take now runs 40 ms past the end, and that tail is mixed,
+            // fading out, over the start (as when a take ran long), so the
+            // seam is smooth. Not when beat 1 was played again at the end.
+            const size_t fold = (size_t)(sr_ * .04f);
+            if(again == 0 && L + fold + 1 < loop_.capacity_frames)
+            {
+                close_len_ = L;
+                close_target_frames_ = L + fold;
+                close_fold_ = true;
+            }
         }
         else
         {
@@ -2774,6 +2780,7 @@ public:
             loop_blank_from_ = 0;
             close_len_ = L;
             close_target_frames_ = 0; // close on the next frame
+            close_fold_ = false;
         }
         std::atomic_signal_fence(std::memory_order_seq_cst);
         close_pending_ = true;
@@ -3231,6 +3238,13 @@ public:
             loop_speed_eff_ = 1.f;
         }
         loop_speed_target_ = 1.f;
+        // controls-51 (Steve Dec 14: "the first time it stops
+        // automatically, but on subsequent layers it doesnt"; "yeah i
+        // think that's right"): a layer records one pass of the loop,
+        // then stops by itself, like the first take.
+        od_travel_ = 0.f;
+        od_done_ = false;
+        cut_ringing_ = true;
         loop_state_ = KidLoopState::OVERDUBBING;
         loop_peaks_dirty_ = true; // the overdub changes the waveform
     }
@@ -3633,6 +3647,7 @@ public:
         return r < 0.f ? -m : m;
     }
     void SnapLayerBend(int i) { BendTo(i, SnapBend(GetLayerBend(i))); }
+    void SnapLayerBendTo(int i, float r) { BendTo(i, SnapBend(r)); }
     void ResetLayerBend(int i) { BendTo(i, 1.f); }
     KID_SMALL void ResetAllBends()
     {
@@ -6242,6 +6257,16 @@ public:
             mix_l[i] += chm_l[i];
             mix_r[i] += chm_r[i];
         }
+        // controls-51 (Steve Dec 14, finding 25): press and turn on the
+        // volume knob sets how loud the keys play, not the loop. What's
+        // played goes into a layer as it's heard.
+        daisysp::fonepole(play_vol_, play_vol_target_, .05f);
+        if(play_vol_ != 1.f)
+            for(size_t i = 0; i < size; i++)
+            {
+                mix_l[i] *= play_vol_;
+                mix_r[i] *= play_vol_;
+            }
         const float* rec_l = mix_l;
         const float* rec_r = mix_r;
 
@@ -6284,8 +6309,22 @@ public:
             {
                 float l = 0.f, r = 0.f;
                 ReadLoopSample(spd, &l, &r);
-                if(overdub)
+                if(overdub && !od_done_)
                 {
+                    // controls-51 (Steve Dec 14: every layer stops by
+                    // itself after one pass): the layer records one pass,
+                    // plus 40 ms. Its first 40 ms fade in, and the extra
+                    // 40 ms fade out over them, so where the pass meets
+                    // itself there's no click (finding 8).
+                    const float span = (float)(loop_end_frame_ - loop_start_frame_);
+                    const float xf = fminf(sr_ * .04f, span * .25f);
+                    const float t = od_travel_;
+                    od_travel_ += spd < 0.f ? -spd : spd;
+                    if(od_travel_ >= span + xf)
+                        od_done_ = true;
+                    float og = 1.f;
+                    if(t < xf) og = t / xf;
+                    else if(t >= span) og = 1.f - (t - span) / xf;
                     // Write back at the position just read (loop_pos_ was
                     // already advanced by ReadLoopSample, so step back one).
                     const size_t len = loop_.Length();
@@ -6294,22 +6333,16 @@ public:
                     while(wpos < (float)loop_start_frame_) wpos += (float)(loop_end_frame_ - loop_start_frame_);
                     const size_t p = (size_t)wpos;
                     int16_t* lay = isr_overdub_mem_;
-                    if(p < len && lay != nullptr)
+                    if(p < len && lay != nullptr && og > 0.f)
                     {
-                        // The overdub layers the record tap on top of the
-                        // existing loop audio at this position. The tap is
-                        // the dry voice mix in post mode, the post-FX
-                        // voice mix in pre mode (the loop's stored mode
-                        // governs the overdub, so the baked effect lands
-                        // in the layer and the loop never feeds back into
-                        // itself). The existing layers are not re-recorded.
-                        // Controls-23: the new layer's own buffer (it plays
-                        // at full gain, the ones below it at 0.9 each).
-                        const float fade = kLoopPassFade;
-                        const int32_t ol = (int32_t)(lay[p * 2] * fade)
-                                         + (int32_t)(f2s16(daisysp::fclamp(rec_l[i], -1.f, 1.f)) * .8f);
-                        const int32_t orr = (int32_t)(lay[p * 2 + 1] * fade)
-                                          + (int32_t)(f2s16(daisysp::fclamp(rec_r[i], -1.f, 1.f)) * .8f);
+                        // The new layer's own buffer gets the record tap
+                        // (the voices as heard; the loop never feeds back
+                        // into itself). One pass: nothing to fade below it.
+                        const float gn = .8f * og;
+                        const int32_t ol = (int32_t)lay[p * 2]
+                                         + (int32_t)(f2s16(daisysp::fclamp(rec_l[i], -1.f, 1.f)) * gn);
+                        const int32_t orr = (int32_t)lay[p * 2 + 1]
+                                          + (int32_t)(f2s16(daisysp::fclamp(rec_r[i], -1.f, 1.f)) * gn);
                         lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
                         lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
                     }
@@ -6370,7 +6403,12 @@ public:
                 if(close_pending_ && loop_.Length() >= close_target_frames_)
                 {
                     if(close_len_ > 0 && close_len_ < loop_.length_frames)
+                    {
+                        if(close_fold_) // controls-51: the seam's tail over the start
+                            WrapLoopTail(close_len_, loop_.length_frames);
                         loop_.length_frames = close_len_; // auto loop cut back
+                    }
+                    close_fold_ = false;
                     close_len_ = 0;
                     StopLoopRecord();
                     break;
@@ -6382,10 +6420,15 @@ public:
         // other effects are already on them) ---
         RunLoopReverb(loop_l, loop_r, size); // before the echo clears the sends
         RunLoopEcho(loop_l, loop_r, size);
+        // controls-51 (Steve Dec 14, finding 28): a CHOMPI press over the
+        // loop ducks it at once (about 3 ms), so a take can record from
+        // the press without the loop in it.
+        const float duck_to = loop_duck_ ? 0.f : 1.f;
         for(size_t i = 0; i < size; i++)
         {
-            mix_l[i] += loop_l[i];
-            mix_r[i] += loop_r[i];
+            loop_duck_lvl_ += (duck_to - loop_duck_lvl_) * .007f;
+            mix_l[i] += loop_l[i] * loop_duck_lvl_;
+            mix_r[i] += loop_r[i] * loop_duck_lvl_;
         }
 
         // --- input (mic / line-in), DC-blocked ONCE per sample ---
@@ -7054,6 +7097,11 @@ private:
             }
         }
 
+        // controls-51: a key in the 40 ms the take runs past its end is
+        // beat 1 played again: close now, so it isn't folded over the start.
+        if(loop_state_ == KidLoopState::RECORDING && close_fold_ && close_len_ > 0
+           && loop_.Length() >= close_len_)
+            close_target_frames_ = loop_.Length();
         // First note while the looper is armed: the loop starts here.
         if(loop_state_ == KidLoopState::ARMED)
             BeginLoopRecord();
@@ -7458,9 +7506,12 @@ private:
         if(lo > .001f || t[kFxLofi] > .001f)
         {
             f.on |= 1;
-            f.drive = 1.f + lo * 12.f;
-            f.q = powf(2.f, 16.f - lo * 10.f);
-            f.comp = 1.f - lo * .3f;
+            // controls-51 (Steve Dec 14: "most users (including 4yo)
+            // would think this effect was just 'volume'"): a crunch, not
+            // a boost. Little drive, the bits go from 12 down to 4.
+            f.drive = 1.f + lo * 1.5f;
+            f.q = powf(2.f, 11.f - lo * 8.f);
+            f.comp = 1.f - lo * .15f;
         }
         if(fabsf(fl - .5f) > .001f || fabsf(t[kFxFilter] - .5f) > .001f)
         {
@@ -8139,6 +8190,8 @@ private:
     float isr_target_[kKidLoopBuffers] = {};
     int isr_count_ = 0;
     int16_t* volatile isr_overdub_mem_ = nullptr;
+    volatile float od_travel_ = 0.f; // controls-51: frames of the loop the layer has covered
+    volatile bool od_done_ = false;  // ...one whole pass: the layer stops
     // controls-48: the oldest level, dropped, fading out (main loop only).
     int16_t* drop_mem_ = nullptr;
     uint32_t drop_block_ = 0;
@@ -8252,8 +8305,13 @@ private:
     float master_vol_ = .7f, master_vol_target_ = .7f;
     uint32_t dith_ = 22222u; // keep-awake floor's noise
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
+    bool loop_duck_ = false;     // controls-51: CHOMPI pressed over the loop
+    float loop_duck_lvl_ = 1.f;
     int   selected_slot_ = 0;
     volatile bool cut_voices_ = false; // main loop -> ISR: cut every note now
+    volatile bool cut_ringing_ = false; // controls-51: main loop -> ISR: cut the tails of keys let go
+    bool close_fold_ = false;          // controls-51: the first take ran past its end to fold the tail over the seam
+    float play_vol_ = 1.f, play_vol_target_ = 1.f; // controls-51: what's played on the keys, not the loop
     bool  picked_ = false; // a sound was picked (CHOMPI + key) or stored
     KidSoundSettings cur_settings_;
     bool  per_key_mode_ = false;

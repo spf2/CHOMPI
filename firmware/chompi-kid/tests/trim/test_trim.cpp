@@ -97,7 +97,8 @@ int main(){
     const float len_s = eng.GetLoopWindowFrames()/48000.f;
     const size_t bf = eng.BeatFrames(eng.GetLoopTempoBpm());
     printf("  loop auto-trim: window %.2f s (beat %.2f s), start %.3f\n", len_s, bf/48000.f, eng.GetLoopTrimStartFrac());
-    Check(eng.GetLoopTrimEndFrac() > 0.1f, "trailing silence trimmed from the new loop");
+    // controls-51 (finding 12): a loop is its bars, never trimmed.
+    Check(eng.GetLoopTrimEndFrac() < 0.01f && eng.GetLoopTrimStartFrac() < 0.01f && len_s > 4.7f, "a new loop keeps its whole bars (no loop trim)");
     Check(eng.GetLoopWindowFrames() % bf == 0, "trimmed loop is a whole number of beats"); }
   // 9. keeping the waiting sound stores it with its settings; a clear empties it
   {
