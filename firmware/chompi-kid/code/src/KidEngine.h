@@ -349,7 +349,13 @@ struct KidLayerFileHeader
     uint8_t  fx_page10;
     uint8_t  fx_amt10[5];
     uint8_t  bend10;
-    uint8_t  reserved3[24];
+    // controls-53: each level's own length, 0 = the loop's, else the
+    // loop's halved (code - 1) times; and where it began in that length,
+    // in eighths of it. (Each level is still written the whole loop long,
+    // repeating, so older firmware reads it as before.)
+    uint8_t  len_code[10];
+    uint8_t  head_code[10];
+    uint8_t  reserved3[4];
 };
 static_assert(sizeof(KidLayerFileHeader) == 160, "layer file header is 160 bytes");
 static constexpr size_t kKidLayerHdrV1 = 64;  // version 1 files: the first 64
@@ -1814,7 +1820,8 @@ public:
         // (Two audio blocks after the close, so the ISR has let go of the
         // buffers the last loop used: auto beat may write one of them.)
         if(loop_state_ == KidLoopState::OVERDUBBING && od_done_)
-            StopOverdub(); // controls-51: the layer's one pass is done
+            StopOverdub(); // controls-53: the layer closed: fold it, it plays
+        PollLayerEdit();   // controls-53: a layer being shortened
         if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
         {
             loop_trim_pending_ = false;
@@ -3088,6 +3095,8 @@ public:
         }
         BufVol(dst) = BufVol(cur);
         lfx_[BufIdx(dst)] = lfx_[BufIdx(cur)];
+        blen_[BufIdx(dst)] = blen_[BufIdx(cur)]; // controls-53
+        bhead_[BufIdx(dst)] = bhead_[BufIdx(cur)];
         fx_gen_++;
         lvl_mem_[j] = cur;
         lvl_mem_[0] = dst;
@@ -3181,6 +3190,7 @@ public:
         // Trim window = the whole loop; trims shrink it later (fine, like a sample).
         loop_start_frame_ = 0;
         loop_end_frame_ = loop_.Length();
+        blen_[BufIdx(lvl_mem_[0])] = (uint32_t)loop_.Length(); // controls-53
         loop_auto_end_ = 0; // the full auto-loop length until auto trim says less
         const size_t bf = loop_bf_;
         loop_start_beat_ = 0;
@@ -3206,11 +3216,12 @@ public:
     {
         return lvl_count_ >= kKidLoopLevels;
     }
-    void StartOverdub()
+    KID_SMALL void StartOverdub()
     {
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
         if(LoopLocked()) return; // controls-26: its levels are being written
         if(LoopLayersFull()) DropOldestLevel(); // controls-48: FIFO
+        RefitLoopLength(); // controls-53: the oldest may have been the longest
         loop_changed_ = true; // a layer: no longer the loop on its key
         beat_orig_ = nullptr; // controls-40: a layer may need its buffer
         // The ISR writes no overdub until it has the new layer (its old
@@ -3218,7 +3229,11 @@ public:
         isr_overdub_mem_ = nullptr;
         // controls-45: the muted layers stay, muted, below the new one.
         int16_t* nb = lvl_mem_[lvl_count_]; // a free buffer
-        std::fill(nb, nb + loop_.Length() * 2, (int16_t)0);
+        // controls-53: the bars it can have; it's written over the
+        // longest, folded down to its own length when it closes.
+        LayerGrid(&od_bf_, &od_maxbars_);
+        od_lmax_ = (size_t)od_maxbars_ * od_bf_;
+        std::fill(nb, nb + (loop_start_frame_ + od_lmax_) * 2, (int16_t)0);
         BufVol(nb) = 1.f;
         ResetBufFx(BufIdx(nb));
         lay_mask_ = (uint16_t)(lay_mask_ | (1u << lvl_count_));
@@ -3244,9 +3259,15 @@ public:
         // automatically, but on subsequent layers it doesnt"; "yeah i
         // think that's right"): a layer records one pass of the loop,
         // then stops by itself, like the first take.
-        od_travel_ = 0.f;
+        // controls-53: armed; the first key starts it (StartVoice), and
+        // cuts what still rings then.
+        od_travel_ = 0.0;
+        od_key_ = 0.0;
+        od_off_ = 0.0;
+        od_stop_at_ = -1.0;
+        od_stop_req_ = false;
         od_done_ = false;
-        cut_ringing_ = true;
+        od_armed_ = true;
         loop_state_ = KidLoopState::OVERDUBBING;
         loop_peaks_dirty_ = true; // the overdub changes the waveform
     }
@@ -3338,9 +3359,12 @@ public:
         }
         if(loop_state_ == KidLoopState::OVERDUBBING)
             loop_state_ = KidLoopState::PLAYING;
+        od_armed_ = false;
+        od_stop_req_ = false;
         lay_overdub_ = nullptr;
         lvl_count_--;
         int16_t* nw = lvl_mem_[lvl_count_]; // it stays the next free buffer
+        if(len_edit_b_ == BufIdx(nw)) { bmute_[len_edit_b_] = 0; len_edit_b_ = -1; }
         if(lay_mask_ & (1u << lvl_count_)) lvl_on_--;
         lay_mask_ = (uint16_t)(lay_mask_ & ~(1u << lvl_count_));
         if(lay_mask_ == 0) // every one left was muted: hear the newest
@@ -3357,6 +3381,7 @@ public:
         loop_changed_ = true;
         loop_peaks_dirty_ = true;
         PostLayerPlan();
+        RefitLoopLength(); // controls-53: it may have been the longest
         return true;
     }
     // Main loop: once the dropped level has faded (a few blocks past its
@@ -3373,6 +3398,7 @@ public:
     // fx, only the layers with no effect (the mix job adds the others).
     __attribute__((noinline)) void MixdownLoop(int16_t* dst, bool fx = false)
     {
+        ExpandLayers(); // controls-53: shorter layers written out, repeating
         float g[kKidLoopLevels];
         LayerTargets(g);
         if(fx)
@@ -3520,6 +3546,7 @@ public:
     // The waveform of the loop as heard.
     void ComputeLoopPeaks()
     {
+        ExpandLayers(); // controls-53
         if(lvl_count_ == 1 && lay_mask_ == 1)
         {
             ComputeWaveform(&loop_, loop_wave_peaks_);
@@ -3578,12 +3605,358 @@ public:
     {
         return !loop_.Empty() && !IsLoopSilent() && (IsLoopPlaying() || IsLoopPaused());
     }
-    void StopOverdub()
+    // controls-53: armed, the layer goes (nothing was played into it);
+    // recording, the ISR closes it at the bar he's in (a 40 ms fade), and
+    // the next pass here folds it to its length and it plays.
+    KID_SMALL void StopOverdub()
     {
-        if(loop_state_ == KidLoopState::OVERDUBBING)
+        if(loop_state_ != KidLoopState::OVERDUBBING) return;
+        if(od_armed_)
         {
-            loop_state_ = KidLoopState::PLAYING;
+            od_armed_ = false;
+            RemoveNewestLevel(false);
+            return;
         }
+        if(!od_done_)
+        {
+            od_stop_req_ = true;
+            return;
+        }
+        FinishLayer();
+    }
+    inline bool IsLayerArmed() const
+    {
+        return loop_state_ == KidLoopState::OVERDUBBING && od_armed_;
+    }
+    // ---- controls-53: each layer's own length ---------------------------
+    // The loop's length now (its window).
+    inline size_t LoopWidth() const
+    {
+        return loop_end_frame_ > loop_start_frame_ ? loop_end_frame_ - loop_start_frame_ : 0;
+    }
+    // A buffer's length, frames (its own, else the loop's).
+    inline size_t BufLen(int b) const
+    {
+        const size_t w = LoopWidth();
+        const size_t l = blen_[b];
+        return (l == 0 || l > w) ? w : l;
+    }
+    // A bar of this loop, and the most bars a layer can have: a power of
+    // two, at most 8, that fits a loop buffer (12 s). A loop whose length
+    // isn't whole bars of its beat (one kept before bars) counts as one
+    // bar.
+    KID_SMALL void LayerGrid(size_t* bf_out, int* max_out) const
+    {
+        const size_t w = LoopWidth();
+        size_t bf = loop_bf_ * 4;
+        if(loop_bf_ == 0 || bf == 0 || bf > w || w % bf != 0) bf = w;
+        else
+        {
+            size_t n = w / bf;
+            if((n & (n - 1)) != 0) bf = w; // not 1, 2, 4 or 8 bars
+        }
+        int mb = 1;
+        while(mb < 8 && bf > 0 && loop_start_frame_ + (size_t)(mb * 2) * bf <= kKidLoopFrames)
+            mb *= 2;
+        if(bf == 0) mb = 1;
+        *bf_out = bf;
+        *max_out = mb;
+    }
+    inline int GetLoopMaxBars() const
+    {
+        size_t bf = 0;
+        int mb = 1;
+        LayerGrid(&bf, &mb);
+        return mb;
+    }
+    // Level i's length in bars of the loop (0 = no such level).
+    KID_SMALL int GetLayerBars(int i) const
+    {
+        const int b = LayerBuf(i);
+        if(b < 0) return 0;
+        size_t bf = 0;
+        int mb = 1;
+        LayerGrid(&bf, &mb);
+        if(bf == 0) return 0;
+        return (int)(BufLen(b) / bf);
+    }
+    inline int GetLoopLengthBars() const
+    {
+        size_t bf = 0;
+        int mb = 1;
+        LayerGrid(&bf, &mb);
+        return bf ? (int)(LoopWidth() / bf) : 0;
+    }
+    // The loop is as long as its longest level (main loop: the ISR takes
+    // the new length at the top of its next block).
+    KID_SMALL void RefitLoopLength()
+    {
+        size_t w = 0;
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            const int b = BufIdx(lvl_mem_[i]);
+            if(lvl_mem_[i] == lay_overdub_ && loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
+                continue; // still being recorded: it has no length yet
+            const size_t l = blen_[b] != 0 ? blen_[b] : LoopWidth();
+            if(l > w) w = l;
+        }
+        if(w > 0 && w != LoopWidth())
+            want_w_ = (uint32_t)w;
+    }
+    // ISR: the loop's length becomes w, the playhead keeping its place in
+    // the beat (every level is a power of two bars, so each one carries
+    // on where it was).
+    __attribute__((noinline)) void ApplyLoopWidth(size_t w)
+    {
+        if(w == 0 || loop_.Empty()) return;
+        const double t = LoopClock();
+        const double wd = (double)w;
+        const double c = floor(t / wd);
+        const size_t s0 = loop_start_frame_;
+        loop_end_frame_ = s0 + w;
+        if(loop_end_frame_ > loop_.length_frames || s0 == 0)
+            loop_.length_frames = loop_end_frame_;
+        loop_cycles_ = (int32_t)c;
+        loop_pos_ = (double)s0 + (t - c * wd);
+        if(loop_pos_ >= (double)loop_end_frame_) loop_pos_ = (double)s0;
+        loop_end_beat_ = loop_bf_ > 0 ? (int)(w / loop_bf_) : 1;
+        if(loop_end_beat_ < 1) loop_end_beat_ = 1;
+        loop_peaks_dirty_ = true;
+        mix_done_ = false;
+    }
+    // ISR: the first key into an armed layer. It begins at the bar line
+    // before the key; the key stays where it was played.
+    __attribute__((noinline)) void BeginLayerAtKey()
+    {
+        const double t = LoopClock();
+        const double bf = (double)(od_bf_ > 0 ? od_bf_ : 1);
+        const double t0 = floor(t / bf) * bf;
+        od_t0_ = t0;
+        od_off_ = t - t0;
+        od_key_ = od_off_;
+        od_travel_ = 0.0;
+        od_stop_at_ = -1.0;
+        od_armed_ = false;
+        cut_ringing_ = true; // what still rings from before isn't in it
+    }
+    // ISR: the layer is over. nb = the bars it covers; its length is that
+    // rounded up to 1, 2, 4 or 8. A layer longer than the loop makes the
+    // loop that long (the shorter ones repeat under it).
+    __attribute__((noinline)) void CloseLayer(int nb)
+    {
+        if(nb < 1) nb = 1;
+        if(nb > od_maxbars_) nb = od_maxbars_;
+        int pw = 1;
+        while(pw < nb) pw *= 2;
+        const size_t L = (size_t)pw * od_bf_;
+        int16_t* lay = isr_overdub_mem_;
+        od_done_ = true;
+        if(lay == nullptr || L == 0) return;
+        const int b = BufIdx(lay);
+        const double ld = (double)L;
+        double h = od_t0_ - floor(od_t0_ / ld) * ld;
+        if(h < 0.0 || h >= ld) h = 0.0;
+        bhead_[b] = (uint32_t)h;
+        bfold_[b] = (uint8_t)(od_lmax_ / L);
+        blen_[b] = (uint32_t)L;
+        if(L > LoopWidth()) ApplyLoopWidth(L);
+        loop_peaks_dirty_ = true;
+    }
+    // ISR, a frame of the layer being recorded: the record tap goes in
+    // where the loop is, over the longest a layer can be (folded down to
+    // its own length when it closes). It closes a whole bar after the
+    // last key (40 ms faded into that), or at the bar he stopped it in.
+    __attribute__((noinline)) void WriteLayerFrame(float spd, float rl, float rr)
+    {
+        int16_t* lay = isr_overdub_mem_;
+        if(lay == nullptr || od_bf_ == 0 || od_lmax_ == 0) return;
+        const double bfd = (double)od_bf_;
+        const double e = od_off_ + od_travel_;
+        const double xf = (double)(sr_ * .04f);
+        const int kb = (int)(od_key_ / bfd);
+        int cb = kb + 2;
+        if(cb > od_maxbars_ + 1) cb = od_maxbars_ + 1;
+        double close_at = (double)cb * bfd;
+        int nb = kb + 1;
+        if(od_stop_req_ && od_stop_at_ < 0.0)
+        {
+            od_stop_at_ = e + xf;
+            int sb = (int)floor(e / bfd + .5);
+            od_stop_bars_ = sb > nb ? sb : nb;
+        }
+        if(od_stop_at_ >= 0.0 && od_stop_at_ < close_at)
+        {
+            close_at = od_stop_at_;
+            nb = od_stop_bars_;
+        }
+        if(e >= close_at)
+        {
+            CloseLayer(nb);
+            return;
+        }
+        float og = 1.f;
+        const double fi = (double)(sr_ * .004f);
+        if(od_travel_ < fi) og = (float)(od_travel_ / fi);
+        const double rem = close_at - e;
+        if(rem < xf) og *= (float)(rem / xf);
+        // Where the frame just read is, over the longest a layer can be:
+        // the loop's place plus whole loops (the loop divides it).
+        const size_t w = LoopWidth();
+        const int32_t r = w > 0 ? (int32_t)(od_lmax_ / w) : 1;
+        int32_t cy = r > 0 ? loop_cycles_ % r : 0;
+        if(cy < 0) cy += r;
+        double q = (loop_pos_ - (double)spd) - (double)loop_start_frame_ + (double)cy * (double)w;
+        const double lm = (double)od_lmax_;
+        while(q < 0.0) q += lm;
+        while(q >= lm) q -= lm;
+        const size_t p = loop_start_frame_ + (size_t)q;
+        const float gn = .8f * og;
+        const int32_t ol = (int32_t)lay[p * 2]
+                         + (int32_t)(f2s16(daisysp::fclamp(rl, -1.f, 1.f)) * gn);
+        const int32_t orr = (int32_t)lay[p * 2 + 1]
+                          + (int32_t)(f2s16(daisysp::fclamp(rr, -1.f, 1.f)) * gn);
+        lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
+        lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
+        od_travel_ += spd < 0.f ? -(double)spd : (double)spd;
+    }
+    // Main loop, once the ISR has closed it: fold the recording down to
+    // its length (it played meanwhile as the sum of the folds).
+    KID_SMALL void FinishLayer()
+    {
+        loop_state_ = KidLoopState::PLAYING;
+        od_stop_req_ = false;
+        if(lay_overdub_ == nullptr) return;
+        const int b = BufIdx(lay_overdub_);
+        const size_t L = blen_[b];
+        const int m = bfold_[b];
+        if(L > 0 && m > 1)
+        {
+            int16_t* s = lay_overdub_ + loop_start_frame_ * 2;
+            for(size_t i = L * 2; i < (size_t)m * L * 2; i++)
+            {
+                const size_t d = i % (L * 2);
+                const int32_t v = (int32_t)s[d] + (int32_t)s[i];
+                s[d] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+                s[i] = 0;
+            }
+        }
+        bfold_[b] = 0;
+        bexp_[b] = bexpl_[b] = 0;
+        mix_done_ = false;
+        loop_peaks_dirty_ = true;
+        RefitLoopLength();
+    }
+    // Main loop: each shorter level written out over the loop's whole
+    // length (it repeats), for what reads the buffers as one loop (the
+    // mixdown, the waveform, the card). Only past each level's own
+    // length, which the ISR doesn't read.
+    KID_SMALL void ExpandLayers()
+    {
+        const size_t w = LoopWidth();
+        const size_t s0 = loop_start_frame_;
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            int16_t* m = lvl_mem_[i];
+            const int b = BufIdx(m);
+            if(bfold_[b] > 1) continue; // not folded yet
+            if(m == lay_overdub_ && loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
+                continue;
+            const size_t L = BufLen(b);
+            if(L == 0 || L >= w) continue;
+            if(bexp_[b] >= w && bexpl_[b] == L) continue;
+            for(size_t f = L; f < w; f += L)
+            {
+                const size_t n = (w - f) < L ? (w - f) : L;
+                memcpy(m + (s0 + f) * 2, m + s0 * 2, n * 4);
+            }
+            bexp_[b] = (uint32_t)w;
+            bexpl_[b] = (uint32_t)L;
+        }
+    }
+    // Hold blue, tap a layer, turn knob 1 (controls-53): that layer's
+    // bars, doubled or halved. Longer repeats what it has; shorter keeps
+    // its start and drops the rest (it dips out for that, 10 ms). The loop
+    // follows its longest layer. False if it can't (1 bar, the most bars,
+    // or the looper busy).
+    KID_SMALL bool StepLayerBars(int i, int dir)
+    {
+        const int b = LayerBuf(i);
+        if(b < 0 || dir == 0 || LoopLocked() || len_edit_b_ >= 0) return false;
+        if(loop_state_ == KidLoopState::OVERDUBBING && lvl_mem_[i] == lay_overdub_ && !od_done_)
+            return false;
+        size_t bf = 0;
+        int mb = 1;
+        LayerGrid(&bf, &mb);
+        const size_t L = BufLen(b);
+        if(bf == 0 || L == 0) return false;
+        int16_t* m = lvl_mem_[i];
+        const size_t s0 = loop_start_frame_;
+        if(dir > 0)
+        {
+            const size_t L2 = L * 2;
+            if(L2 > (size_t)mb * bf) return false;
+            memcpy(m + (s0 + L) * 2, m + s0 * 2, L * 4); // it repeats
+            blen_[b] = (uint32_t)L2;
+            bexp_[b] = bexpl_[b] = 0;
+            mix_done_ = false;
+            loop_changed_ = true;
+            loop_peaks_dirty_ = true;
+            RefitLoopLength();
+            return true;
+        }
+        if(L <= bf) return false;
+        len_edit_b_ = b;
+        len_edit_to_ = (uint32_t)(L / 2);
+        bmute_[b] = 1; // PollLayerEdit does it once it's silent
+        return true;
+    }
+    KID_SMALL void PollLayerEdit()
+    {
+        if(len_edit_b_ < 0) return;
+        const int b = len_edit_b_;
+        if(bend_dip_[b] > 0.f && bmute_[b] && isr_count_ > 0)
+        {
+            bool playing = false;
+            for(int k = 0; k < isr_count_; k++)
+                if(isr_bi_[k] == b) playing = true;
+            if(playing && IsLoopPlaying()) return; // still dipping out
+        }
+        int16_t* m = lvl_pool_ + (size_t)b * kKidLoopFrames * 2;
+        const size_t s0 = loop_start_frame_;
+        const size_t L = BufLen(b);
+        const size_t L2 = len_edit_to_;
+        if(L2 > 0 && L2 < L)
+        {
+            const size_t h = bhead_[b] % L;
+            for(size_t o = 0; o < L2; o++)
+            {
+                const size_t sidx = (h + o) % L;
+                const size_t d = sidx % L2;
+                if(sidx != d)
+                {
+                    m[(s0 + d) * 2] = m[(s0 + sidx) * 2];
+                    m[(s0 + d) * 2 + 1] = m[(s0 + sidx) * 2 + 1];
+                }
+            }
+            bhead_[b] = (uint32_t)(h % L2);
+            blen_[b] = (uint32_t)L2;
+            bexp_[b] = bexpl_[b] = 0;
+        }
+        len_edit_b_ = -1;
+        bmute_[b] = 0;
+        mix_done_ = false;
+        loop_changed_ = true;
+        loop_peaks_dirty_ = true;
+        RefitLoopLength();
+    }
+    // A layer closing, folding, being shortened, or the loop changing
+    // length: the looper waits for it.
+    KID_SMALL bool LayerSettling() const
+    {
+        if(want_w_ != 0 || len_edit_b_ >= 0) return true;
+        for(int i = 0; i <= kKidLoopLevels; i++)
+            if(bfold_[i] > 1) return true;
+        return false;
     }
     // controls-40 (Dec 7, Steve: "if a loop is playing, we shouldn't
     // record"): a CHOMPI hold stops a playing loop first, quickly (a
@@ -4737,6 +5110,14 @@ public:
         PollMixJob();
         if(store_request_slot_ < 0)
             return true;
+        // controls-53: a loop kept while a layer is open waits for it to
+        // close (it ends at the bar he's in) and settle.
+        if(store_keep_loop_ && store_request_kind_ == StoreRequest::KEEP
+           && (loop_state_ == KidLoopState::OVERDUBBING || LayerSettling()))
+        {
+            StopOverdub();
+            return false;
+        }
         // controls-32: a keep first bakes the effect into a sound kept.
         // controls-36: a loop's layers keep theirs (played live), and the
         // mixdown the key plays is rendered with them.
@@ -5044,6 +5425,7 @@ public:
     // controls-26: the levels and header a loop key's layers file gets
     KID_SMALL void FillLayerHeader()
     {
+        ExpandLayers(); // controls-53: each level the whole loop long
         lay_count_ = lvl_count_;
         for(int i = 0; i < kKidLoopLevels; i++)
             lay_src_[i] = i < lvl_count_ ? lvl_mem_[i] : nullptr;
@@ -5070,6 +5452,15 @@ public:
             const LayerFx& x = lfx_[BufIdx(lvl_mem_[i])];
             *e.page = x.page;
             *e.bend = BendCode(bend_want_[BufIdx(lvl_mem_[i])]);
+            {
+                // controls-53: its length and where it began
+                const int b = BufIdx(lvl_mem_[i]);
+                const size_t w = LoopWidth(), L = BufLen(b);
+                uint8_t k = 1; // halvings of the loop
+                while(L > 0 && k < 4 && (L << k) < w) k++;
+                h.len_code[i] = (L > 0 && L < w) ? (uint8_t)(k + 1) : 0;
+                h.head_code[i] = (L >= 8 && L < w) ? (uint8_t)((bhead_[b] % L) / (L / 8)) : 0;
+            }
             for(int p = 0; p < kFxPages; p++)
                 e.amt[p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
         }
@@ -5206,7 +5597,8 @@ public:
         return (store_active_ && lay_store_) || reopen_active_ || reopen_request_slot_ >= 0
             || bake_kind_ == BakeKind::LOOP // controls-32: its levels are being baked
             || mix_job_ // controls-36: its effects are being rendered
-            || drop_mem_ != nullptr; // controls-48: a dropped level still fading
+            || drop_mem_ != nullptr // controls-48: a dropped level still fading
+            || LayerSettling(); // controls-53: a layer folding, a length changing
     }
     inline bool IsLoopReopening() const { return reopen_active_ || reopen_request_slot_ >= 0; }
     inline int GetReopenSlot() const { return reopen_active_ ? reopen_slot_ : reopen_request_slot_; }
@@ -5378,6 +5770,28 @@ public:
         reopen_frames_ = 0;
         reopen_active_ = true;
     }
+    // controls-53: each reopened level's own length (older files: the loop's).
+    KID_SMALL void ReopenLayerLengths(const KidLayerFileHeader& h)
+    {
+        const uint32_t w = h.end_frame - h.start_frame;
+        for(int i = 0; i < (int)h.count && i < kKidLoopLevels; i++)
+        {
+            const int b = BufIdx(lvl_mem_[i]);
+            const uint8_t c = h.version >= 3 ? h.len_code[i] : 0;
+            uint32_t L = (c >= 2 && c <= 4) ? (w >> (c - 1)) : w;
+            if(L == 0) L = w;
+            blen_[b] = L;
+            bhead_[b] = (c >= 2 && c <= 4) ? (uint32_t)(h.head_code[i] % 8) * (L / 8) : 0;
+            bfold_[b] = 0;
+            bmute_[b] = 0;
+            bexp_[b] = w; // the file had it written out
+            bexpl_[b] = L;
+        }
+        len_edit_b_ = -1;
+        want_w_ = 0;
+        od_armed_ = false;
+        od_stop_req_ = false;
+    }
     static size_t HdrSize(uint32_t v)
     {
         return v == 1 ? kKidLayerHdrV1 : (v == 2 ? kKidLayerHdrV2 : sizeof(KidLayerFileHeader));
@@ -5461,6 +5875,7 @@ public:
                                                : FxNeutral(p);
         }
         fx_gen_++;
+        ReopenLayerLengths(h); // controls-53
         uint16_t mask = (uint16_t)(h.mask & ((1u << lvl_count_) - 1u));
         lay_overdub_ = nullptr;
         loop_.mem = lvl_mem_[0];
@@ -6135,6 +6550,11 @@ public:
         if(size > 64) size = 64;
         isr_blocks_ = isr_blocks_ + 1;
         ApplyLayerPlan(); // loop layers changed in the main loop (controls-23)
+        if(want_w_ != 0) // controls-53: the loop follows its longest layer
+        {
+            ApplyLoopWidth(want_w_);
+            want_w_ = 0;
+        }
 
         for(size_t i = 0; i < size; i++)
         {
@@ -6367,44 +6787,8 @@ public:
             {
                 float l = 0.f, r = 0.f;
                 ReadLoopSample(spd, &l, &r);
-                if(overdub && !od_done_)
-                {
-                    // controls-51 (Steve Dec 14: every layer stops by
-                    // itself after one pass): the layer records one pass,
-                    // plus 40 ms. Its first 40 ms fade in, and the extra
-                    // 40 ms fade out over them, so where the pass meets
-                    // itself there's no click (finding 8).
-                    const float span = (float)(loop_end_frame_ - loop_start_frame_);
-                    const float xf = fminf(sr_ * .04f, span * .25f);
-                    const float t = od_travel_;
-                    od_travel_ += spd < 0.f ? -spd : spd;
-                    if(od_travel_ >= span + xf)
-                        od_done_ = true;
-                    float og = 1.f;
-                    if(t < xf) og = t / xf;
-                    else if(t >= span) og = 1.f - (t - span) / xf;
-                    // Write back at the position just read (loop_pos_ was
-                    // already advanced by ReadLoopSample, so step back one).
-                    const size_t len = loop_.Length();
-                    double wpos = loop_pos_ - spd;
-                    while(wpos >= (float)loop_end_frame_) wpos -= (float)(loop_end_frame_ - loop_start_frame_);
-                    while(wpos < (float)loop_start_frame_) wpos += (float)(loop_end_frame_ - loop_start_frame_);
-                    const size_t p = (size_t)wpos;
-                    int16_t* lay = isr_overdub_mem_;
-                    if(p < len && lay != nullptr && og > 0.f)
-                    {
-                        // The new layer's own buffer gets the record tap
-                        // (the voices as heard; the loop never feeds back
-                        // into itself). One pass: nothing to fade below it.
-                        const float gn = .8f * og;
-                        const int32_t ol = (int32_t)lay[p * 2]
-                                         + (int32_t)(f2s16(daisysp::fclamp(rec_l[i], -1.f, 1.f)) * gn);
-                        const int32_t orr = (int32_t)lay[p * 2 + 1]
-                                          + (int32_t)(f2s16(daisysp::fclamp(rec_r[i], -1.f, 1.f)) * gn);
-                        lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
-                        lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
-                    }
-                }
+                if(overdub && !od_done_ && !od_armed_)
+                    WriteLayerFrame(spd, rec_l[i], rec_r[i]);
                 loop_l[i] = l * loop_vol_;
                 loop_r[i] = r * loop_vol_;
             }
@@ -7160,6 +7544,13 @@ private:
         if(loop_state_ == KidLoopState::RECORDING && close_fold_ && close_len_ > 0
            && loop_.Length() >= close_len_)
             close_target_frames_ = loop_.Length();
+        // controls-53: the first key into an armed layer starts it; each
+        // key after keeps it open (it closes a bar after the last).
+        if(loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
+        {
+            if(od_armed_) BeginLayerAtKey();
+            else od_key_ = od_off_ + od_travel_;
+        }
         // First note while the looper is armed: the loop starts here.
         if(loop_state_ == KidLoopState::ARMED)
             BeginLoopRecord();
@@ -7406,16 +7797,18 @@ private:
         return (loop_pos_ - (double)loop_start_frame_)
                + (double)loop_cycles_ * (double)(loop_end_frame_ - loop_start_frame_);
     }
-    void BentFrame(double p, size_t* i0, size_t* i1, float* fr) const
+    void BentFrame(double p, size_t len, size_t* i0, size_t* i1, float* fr) const
     {
-        const double w = (double)(loop_end_frame_ - loop_start_frame_);
+        // controls-53: wrapped into the layer's own length.
+        const double w = (double)len;
         p -= floor(p / w) * w;
         const double fp = (double)loop_start_frame_ + p;
+        const size_t end = loop_start_frame_ + len;
         size_t i = (size_t)fp;
-        if(i >= loop_end_frame_) i = loop_end_frame_ - 1;
+        if(i >= end) i = end - 1;
         *i0 = i;
         *fr = (float)(fp - (double)i);
-        *i1 = (i + 1 < loop_end_frame_) ? i + 1 : loop_start_frame_;
+        *i1 = (i + 1 < end) ? i + 1 : loop_start_frame_;
     }
     __attribute__((noinline))
     void ReadLoopSample(float spd, float* l, float* r)
@@ -7457,6 +7850,11 @@ private:
         const int n = isr_count_;
         const float step = 1.f / (float)kKidLoopXfadeFrames;
         double u = -1.0; // controls-45: the loop's clock, when a layer is bent
+        const size_t s0 = loop_start_frame_;
+        const size_t wid = loop_end_frame_ - loop_start_frame_;
+        // controls-53: a layer being recorded is silent until it closes.
+        const int16_t* rec_mem = (loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
+                                     ? isr_overdub_mem_ : nullptr;
         for(int k = 0; k < n; k++)
         {
             float g = isr_gain_[k];
@@ -7482,20 +7880,38 @@ private:
                     bend_snap_[b] = 0;
                 }
             }
+            else if(bmute_[b]) // controls-53: out for a length change
+                dip = std::max(0.f, dip - step);
             else if(dip < 1.f)
                 dip = std::min(1.f, dip + step);
             g *= dip;
             if(g == 0.f) continue;
             const int16_t* m = isr_mem_[k];
+            if(m == rec_mem) continue;
             size_t i0 = ipos, i1 = inext;
             float fr = frac;
+            // controls-53: a layer shorter than the loop repeats under it.
+            size_t ln = blen_[b];
+            if(ln == 0 || ln > wid) ln = wid;
             if(bend_rate_[b] != 1.f || bend_off_[b] != 0.0)
             {
                 if(u < 0.0) u = LoopClock();
-                BentFrame(u * (double)bend_rate_[b] + bend_off_[b], &i0, &i1, &fr);
+                BentFrame(u * (double)bend_rate_[b] + bend_off_[b], ln, &i0, &i1, &fr);
+            }
+            else if(ln < wid && ipos >= s0)
+            {
+                const size_t o = (ipos - s0) % ln;
+                i0 = s0 + o;
+                i1 = (o + 1 < ln) ? i0 + 1 : s0;
             }
             float sl = (float)m[i0 * 2] * (1.f - fr) + (float)m[i1 * 2] * fr;
             float sr = (float)m[i0 * 2 + 1] * (1.f - fr) + (float)m[i1 * 2 + 1] * fr;
+            for(int fo = 1; fo < (int)bfold_[b]; fo++) // just closed, not folded yet
+            {
+                const size_t d = (size_t)fo * ln;
+                sl += (float)m[(i0 + d) * 2] * (1.f - fr) + (float)m[(i1 + d) * 2] * fr;
+                sr += (float)m[(i0 + d) * 2 + 1] * (1.f - fr) + (float)m[(i1 + d) * 2 + 1] * fr;
+            }
             const LayerFxRt& f = isr_fx_[k];
             if(f.on)
             {
@@ -8248,8 +8664,36 @@ private:
     float isr_target_[kKidLoopBuffers] = {};
     int isr_count_ = 0;
     int16_t* volatile isr_overdub_mem_ = nullptr;
-    volatile float od_travel_ = 0.f; // controls-51: frames of the loop the layer has covered
-    volatile bool od_done_ = false;  // ...one whole pass: the layer stops
+    // controls-53 (Steve Dec 14: "Go with auto + edit"): a layer is armed
+    // by the yellow tap and starts on the first key, from the bar line
+    // before it; it closes once a whole bar passes with no key, rounded
+    // up to 1, 2, 4 (or 8) bars. ISR state, set up by StartOverdub.
+    volatile double od_travel_ = 0.0; // frames covered since the first key
+    volatile bool od_done_ = false;   // the layer has closed (ISR -> main)
+    volatile bool od_armed_ = false;  // waiting for its first key
+    volatile bool od_stop_req_ = false; // main -> ISR: close it now
+    double od_off_ = 0.0;   // where the first key fell in its bar (frames)
+    double od_t0_ = 0.0;    // the loop clock at the bar line it began on
+    volatile double od_key_ = 0.0; // frames from that bar line to the last key
+    double od_stop_at_ = -1.0; // a stop asked for: closes here, faded
+    int    od_stop_bars_ = 0;
+    size_t od_bf_ = 0;      // a bar of this loop, frames
+    size_t od_lmax_ = 0;    // the longest a layer can be, frames
+    int    od_maxbars_ = 1; // ...in bars
+    // Each buffer's own length (frames from the loop's start), a power of
+    // two bars: a shorter layer repeats under the longest, which is the
+    // loop's length. 0 = the loop's whole length. The ISR reads it.
+    volatile uint32_t blen_[kKidLoopLevels + 1] = {};
+    uint32_t bhead_[kKidLoopLevels + 1] = {}; // where it began, inside its length
+    // A layer just closed is still spread over the recording's whole
+    // length: the ISR sums that many copies until the main loop folds it.
+    volatile uint8_t bfold_[kKidLoopLevels + 1] = {};
+    volatile uint8_t bmute_[kKidLoopLevels + 1] = {}; // dip it out for a length change
+    uint32_t bexp_[kKidLoopLevels + 1] = {};  // filled out to this many frames (main loop)
+    uint32_t bexpl_[kKidLoopLevels + 1] = {}; // ...from this length
+    int    len_edit_b_ = -1; // a shortening waiting for its layer to dip out
+    uint32_t len_edit_to_ = 0;
+    volatile uint32_t want_w_ = 0; // main -> ISR: the loop's new length
     // controls-48: the oldest level, dropped, fading out (main loop only).
     int16_t* drop_mem_ = nullptr;
     uint32_t drop_block_ = 0;
@@ -8266,6 +8710,12 @@ private:
         bend_snap_[b] = 0;
         bend_dip_[b] = 1.f;
         buf_peak_[b] = 0.f;
+        // controls-53: and has no length of its own yet.
+        blen_[b] = 0;
+        bhead_[b] = 0;
+        bfold_[b] = 0;
+        bmute_[b] = 0;
+        bexp_[b] = bexpl_[b] = 0;
     }
     KID_SMALL bool BufFxOn(int b) const
     {
@@ -8283,6 +8733,10 @@ private:
         }
         loop_beat_found_ = false;
         loop_cycles_ = 0;
+        od_armed_ = false;
+        od_stop_req_ = false;
+        len_edit_b_ = -1;
+        want_w_ = 0;
         lvl_count_ = 0;
         lvl_on_ = 0;
         lay_mask_ = 0;

@@ -951,6 +951,24 @@ namespace chompi
                 loop_swallow_ = true;
                 return true;
             }
+            if(encoderID == 0 && loop_held_ && LayerPicked())
+            {
+                // controls-53 (Steve Dec 14: "Go with auto + edit"): hold
+                // blue, tap a layer, turn knob 1: that layer's bars, halved
+                // or doubled, a few clicks a step, playing or stopped. A
+                // shorter layer keeps its start; a longer one repeats. The
+                // loop is as long as its longest layer. Amber at the ends.
+                bars_turned_ = true;
+                bars_acc_ += turns;
+                if(bars_acc_ >= kBarsClicks || bars_acc_ <= -kBarsClicks)
+                {
+                    const int dir = bars_acc_ > 0 ? 1 : -1;
+                    bars_acc_ = 0;
+                    if(!engine_->StepLayerBars(sel_layer_, dir))
+                        Nope(kPthKnob1, true);
+                }
+                return true;
+            }
             if(encoderID == 0 && loop_held_)
             {
                 // Hold blue + turn knob 1 (controls-44, Dec 10, Steve:
@@ -1672,6 +1690,7 @@ namespace chompi
                 last_yellow_tap_ = now;
                 return;
             }
+            const bool was_armed = engine_->IsLayerArmed(); // controls-53
             ToggleLoopRecord();
             if(heard && ls == KidLoopState::PLAYING)
             {
@@ -1681,9 +1700,10 @@ namespace chompi
                 yellow_layer_started_ = engine_->GetLoopState() == KidLoopState::OVERDUBBING;
                 yellow_taps_ = 1;
             }
-            else if(ls == KidLoopState::OVERDUBBING)
+            else if(ls == KidLoopState::OVERDUBBING && !was_armed)
             {
                 // A layer stopped early: a second tap takes it away.
+                // (controls-53: one only armed is gone already.)
                 last_yellow_tap_ = now;
                 yellow_taps_ = 1;
             }
@@ -4154,10 +4174,11 @@ namespace chompi
                 // blinks next to the knob that sets it.
                 SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
             }
-            else if(engine_->IsLoopArmed())
+            else if(engine_->IsLoopArmed() || engine_->IsLayerArmed())
             {
                 // Armed: red blink (300 ms, like TAPE), so a tap on yellow
                 // visibly did something before the first key starts it.
+                // controls-53: a layer too, until its first key.
                 const bool on = ((now_ / 300) % 2) == 0;
                 SetPthLedFloat(kPthLoop, on ? 1.f : 0.f, 0.f, 0.f);
             }
@@ -4166,7 +4187,9 @@ namespace chompi
                 // Layering: solid red, because what he plays is being
                 // kept (controls-30: red always means recording).
                 // controls-51: no fade across the cycle (it read as a
-                // blink, Steve Dec 14); a layer is one pass, then off.
+                // blink, Steve Dec 14). controls-53: armed, it blinks
+                // (above); from the first key it is solid until the layer
+                // closes itself a bar after the last key.
                 SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
             }
             else if(reopening)

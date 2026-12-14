@@ -577,7 +577,7 @@ static void Layers(){
   Check(eng->GetLoopLayersOn() == 4 && LoopHeard(), "tapping them back brings them all back");
   // controls-45: a new layer keeps the muted ones, muted.
   ToggleLayers({2});
-  Tap(LOOP); Wait(500);
+  Tap(LOOP); Wait(100); Press(Key(10)); Wait(100); Release(Key(10)); Wait(300);
   Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->GetLoopLayerCount() == 5 && eng->GetLoopLayersOn() == 4
         && !eng->GetLoopLayerOn(2), "a new layer keeps the muted one, still muted");
   ToggleLayers({4});
@@ -1596,7 +1596,7 @@ static void SilentLoop(){
   // Restore still works until a new recording: hold yellow, tap the key.
   ToggleLayers({0}); Wait(240);
   Check(eng->GetLoopLayersOn() == 1 && LoopHeard() && led_pth[KidPage::kPthPlay][1] > .5f, "a layer turned back on: the loop is back, lights and all");
-  Wait(450); Tap(LOOP); Wait(500); Tap(LOOP); Wait(300);
+  Wait(450); Tap(LOOP); Wait(100); Press(Key(10)); Wait(100); Release(Key(10)); Wait(300); Tap(LOOP); Wait(300);
   Check(!eng->IsLoopSilent() && page->loop_picked_ && eng->GetLoopLayerCount() == 2, "a layer recorded on it puts the knobs back on the loop");
 }
 
@@ -1635,7 +1635,7 @@ static void LoopOrSound(){
   Check(page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::TEMP, "and the trim display shows it");
   // controls-46: the take stopped the loop, and letting go brought it back.
   Check(eng->IsLoopPlaying() && LoopHeard(), "a CHOMPI hold over the loop: it plays again after the take");
-  Wait(450); Tap(LOOP); Wait(500); Tap(LOOP); Wait(300);
+  Wait(450); Tap(LOOP); Wait(100); Press(Key(10)); Wait(100); Release(Key(10)); Wait(300); Tap(LOOP); Wait(300);
   Check(eng->TempWaiting() && page->loop_picked_ && eng->GetLoopLayerCount() == 2, "a layer recorded: the knobs go to the loop; the sound isn't thrown away");
   const float ls0 = eng->GetLoopTrimStartFrac();
   Turn(1,8); Wait(100);
@@ -1770,9 +1770,11 @@ static void FreshLoop(){
   Check(eng->GetLoopState() == KidLoopState::RECORDING && lp[0] == 1.f && lp[1] == 0.f, "recording a fresh loop: solid red");
   Wait(700); Tap(LOOP); Wait(800);
   Check(eng->IsLoopPlaying() && lp[0] == 0.f && lp[1] > 0.f, "playing: yellow is green");
-  Tap(LOOP); Wait(100);
-  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && lp[0] > 0.f && lp[1] == 0.f && lp[2] == 0.f, "a layer records: yellow is red, not green");
-  Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(300);
+  Tap(LOOP);
+  Check(eng->IsLayerArmed() && Red(), "a layer armed: yellow blinks red until the first key (controls-53)");
+  Press(Key(9)); Wait(100);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && !eng->IsLayerArmed() && lp[0] > 0.f && lp[1] == 0.f && lp[2] == 0.f, "a layer records: yellow is red, not green");
+  Wait(100); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2 && eng->IsLoopPlaying() && lp[0] == 0.f && lp[1] > 0.f, "yellow again ends the layer: back to green");
   // Blue stops; yellow then starts fresh, replacing the old loop.
   const int16_t* old0 = eng->GetLoopLevelMem(0);
@@ -1868,11 +1870,11 @@ static void LoopFade(){
     bool gone = true; for(int k = 0; k < eng->isr_count_; k++) if(eng->isr_mem_[k] == first) gone = false;
     Check(gone && !eng->LoopLocked() && eng->isr_count_ == 10, "then it's let go");
     Check(fabsf(eng->GetLayerMix(1) - .7071f) < 2e-3f, "the brought-back layer still ages: one step older, 3 dB down from full");
-    Wait(1200); Tap(LOOP); Wait(300); }
+    Press(Key(10)); Wait(100); Release(Key(10)); Wait(1100); Tap(LOOP); Wait(300); }
   // The 11th (muted oldest) drops too, mute and all.
   { Tap(LOOP); Wait(150);
     Check(eng->GetLoopLayerCount() == 10 && eng->GetLoopLayerOn(0) && eng->GetLoopLayersOn() == 10, "a muted oldest level drops in its turn");
-    Wait(1200); Tap(LOOP); Wait(300); }
+    Press(Key(10)); Wait(100); Release(Key(10)); Wait(1100); Tap(LOOP); Wait(300); }
   // Kept with ten levels and reopened: the tenth's volume and bend come back.
   eng->SetLayerVol(9, .4f); eng->SetLayerVol(0, 1.5f);
   eng->SetLayerBend(9, 2.f); eng->SnapLayerBend(9); Wait(100);
@@ -1918,7 +1920,7 @@ static void LoopKeys(){
   const size_t len = eng->loop_.Length(), sf = eng->GetLoopStartFrame(), ef = eng->loop_end_frame_;
   Check(sf == 0, "(the knobs leave the loop's length alone)");
   std::vector<std::vector<int16_t>> lv(3);
-  for(int i = 0; i < 3; i++) lv[i].assign(eng->GetLoopLevelMem(i), eng->GetLoopLevelMem(i) + len * 2);
+  int bars0[3]; for(int i = 0; i < 3; i++) bars0[i] = eng->GetLayerBars(i);
   // The looper is locked while its levels are written.
   SendLoop(); Press(Key(6));
   { int t = 0; while(!(eng->store_active_ && eng->lay_store_) && t++ < 3000) Wait(1);
@@ -1931,6 +1933,8 @@ static void LoopKeys(){
         && !FileExists("kid_07.lyt"), "CHOMPI, yellow, then a dark key, keeps the loop with a layers file");
   Check(FileSize("kid_07.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
   Check(!eng->LoopLocked(), "and the looper is free again");
+  // controls-53: a shorter layer is written out whole (repeated) on the save.
+  for(int i = 0; i < 3; i++) lv[i].assign(eng->GetLoopLevelMem(i), eng->GetLoopLevelMem(i) + len * 2);
   // A new loop replaces the old one in the looper.
   MuteAll(); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(600); Tap(LOOP); Wait(800);
   Check(eng->GetLoopLayerCount() == 1, "a new one-level loop in the looper");
@@ -1946,7 +1950,9 @@ static void LoopKeys(){
   { bool same = eng->loop_.Length() == len;
     for(int i = 0; i < 3 && same; i++){ const int16_t* m = eng->GetLoopLevelMem(i);
       for(size_t f = 0; f < len * 2 && same; f += 31) same = m[f] == lv[i][f]; }
-    Check(same, "every level comes back exactly as kept"); }
+    Check(same, "every level comes back exactly as kept");
+    bool bars = true; for(int i = 0; i < 3; i++) bars = bars && eng->GetLayerBars(i) == bars0[i];
+    Check(bars, "each layer keeps its own length in bars (controls-53)"); }
   Check(eng->GetLoopStartFrame() == sf && eng->loop_end_frame_ == ef, "with its trim");
   Check(page->loop_picked_ && eng->TempWaiting(), "the knobs are on the loop; the sound on CHOMPI stays (controls-34)");
   ToggleLayers({1});
@@ -2741,7 +2747,7 @@ static void Controls32(){
   // A layer: the knobs move to the loop, and knob 4 to its newest layer,
   // whose echo is its own, live: nothing is baked (controls-36).
   if(eng->IsLoopPaused()){ Tap(PLAY); Wait(600); } // controls-40: the take stopped it
-  Tap(LOOP); Wait(500); Tap(LOOP); Wait(300);
+  Tap(LOOP); Wait(100); Press(Key(10)); Wait(100); Release(Key(10)); Wait(300); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2 && page->loop_picked_ && eng->fx_on_loop_, "a layer recorded: the knobs and the effect are on the loop");
   const int16_t* m0 = eng->GetLoopLevelMem(0);
   const int16_t* m1 = eng->GetLoopLevelMem(1);
@@ -2849,7 +2855,8 @@ static void LoopSend(){
         "CHOMPI, yellow: the muted layer stays");
   Wait(3500);
   Tap(LOOP); Wait(100);
-  Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopState() == KidLoopState::OVERDUBBING, "one tap: a layer starts over it at once");
+  Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->IsLayerArmed(), "one tap: a layer is armed over it");
+  Press(Key(10)); Wait(100); Release(Key(10));
   Wait(400);
   Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopLayerOn(0) && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(2), "a moment later the muted layer is still there, muted");
   Tap(LOOP); Wait(450);
@@ -3104,7 +3111,8 @@ static void Song(){
   if(!eng->IsLoopEmpty()) { eng->EraseLoop(); Wait(100); }
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(3500);
   // A hold during a layer: the layer ends and is kept, then the song records.
-  Wait(450); Press(LOOP); Wait(60); Release(LOOP); Wait(800);
+  Wait(450); Press(LOOP); Wait(60); Release(LOOP); Wait(100);
+  Press(Key(10)); Wait(100); Release(Key(10)); Wait(600);
   Check(eng->GetLoopState()==KidLoopState::OVERDUBBING, "(a layer recording)");
   { const int n = eng->GetLoopLayerCount();
     Wait(450); Press(LOOP); Wait(1050); Release(LOOP); Wait(60);
@@ -3574,7 +3582,81 @@ static void SpeedGreen(){
   Tap(KNOB1_SW); Wait(1500);
   Check(k1[1] > .9f && k1[0] == 0.f && k1[2] == 0.f, "a tap back in tune: green again");
 }
+static void Layers53(){
+  printf("--- controls-53: a layer waits for its first key, finds its own length, and can be changed ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  const size_t beat = eng->BeatFrames(100.f), bar = 4 * beat;
+  const double bar_ms = bar / 48.0;
+  eng->SetLoopBars(1);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying() && eng->loop_.Length() == bar && eng->GetLoopLengthBars() == 1, "(a 1-bar first take)");
+  Check(eng->GetLoopMaxBars() == 4, "at 100 BPM a layer can be up to 4 bars (8 don't fit in memory)");
+  auto WaitClosed = [&](){ for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1); Wait(100); };
+  // Yellow arms; nothing records until a key.
+  Wait(450); Tap(LOOP); Wait(1500);
+  Check(eng->IsLayerArmed() && eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->GetLoopLayerCount() == 2,
+        "yellow arms a layer; it waits for the first key");
+  { const float* y = led_pth[KidPage::kPthLoop]; int red = 0, dark = 0;
+    for(int i = 0; i < 1000; i++){ Wait(1); if(y[0] > .5f && y[1] < .1f) red++; else if(Dark(y)) dark++; }
+    Check(red > 100 && dark > 100, "while armed yellow blinks red"); }
+  // Keys in two bars: a 2-bar layer, longer than the loop: the loop grows.
+  Press(Key(9)); Wait(1);
+  const double kc = eng->od_t0_ + eng->od_off_;
+  const double off_ms = eng->od_off_ / 48.0;
+  Check(!eng->IsLayerArmed() && eng->od_t0_ == floor(eng->od_t0_ / bar) * bar, "the first key starts it, from the bar line before the note");
+  Wait(299); Release(Key(9));
+  Wait((int)(1.5 * bar_ms - off_ms - 300)); Press(Key(10)); Wait(300); Release(Key(10));
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING, "(still recording through its second bar)");
+  WaitClosed();
+  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLayerBars(1) == 2 && eng->GetLayerBars(0) == 1
+        && eng->GetLoopLengthBars() == 2 && eng->loop_.Length() == 2 * bar,
+        "it closes a bar after its last key: 2 bars; the loop grows to 2, the 1-bar loop repeats under it");
+  { const int16_t* m = eng->GetLoopLevelMem(1); const size_t L = 2 * bar;
+    const size_t want = (size_t)fmod(kc, (double)L);
+    int before = 0, after = 0;
+    for(size_t f = want - 2400; f < want; f++) before = std::max(before, abs(m[f * 2]));
+    for(size_t f = want; f < want + 4800; f++) after = std::max(after, abs(m[f * 2]));
+    Check(before < 100 && after > 300, "the note stays where it was played, not moved to the bar line"); }
+  Check(LoopHeard(), "(both heard)");
+  // A 1-bar layer under the 2-bar loop repeats.
+  Wait(450); Tap(LOOP); Wait(300); Press(Key(12)); Wait(40); Release(Key(12)); WaitClosed();
+  Check(eng->GetLoopLayerCount() == 3 && eng->GetLayerBars(2) == 1 && eng->GetLoopLengthBars() == 2,
+        "one key: a 1-bar layer; the loop stays 2 bars");
+  // Yellow again while armed: the armed layer is gone, nothing else.
+  Wait(450); Tap(LOOP); Wait(700); Tap(LOOP); Wait(200);
+  Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopState() == KidLoopState::PLAYING && !eng->IsLayerArmed(),
+        "yellow before any key: the armed layer is let go, the others stay");
+  // Hold blue, tap a layer, knob 1: its bars, while the loop plays.
+  Wait(450); Press(PLAY); Wait(100); Tap(LayerKey(1)); Wait(50);
+  Check(page->sel_layer_ == 1, "(blue held, the 2-bar layer picked)");
+  Turn(0, -3); Wait(100);
+  Check(eng->GetLayerBars(1) == 1 && eng->GetLoopLengthBars() == 1 && eng->IsLoopPlaying(),
+        "knob 1 left halves it: 1 bar, the loop follows, still playing");
+  Turn(0, 3); Wait(100);
+  Check(eng->GetLayerBars(1) == 2 && eng->GetLoopLengthBars() == 2, "right doubles it again (it repeats)");
+  Turn(0, 3); Wait(100);
+  Check(eng->GetLayerBars(1) == 4 && eng->GetLoopLengthBars() == 4 && eng->loop_.Length() == 4 * bar, "and again: 4 bars");
+  { const float* k1 = led_pth[KidPage::kPthKnob1]; Turn(0, 3); int amber = 0;
+    for(int i = 0; i < 300; i++){ Wait(1); if(Amber(k1)) amber++; }
+    Check(eng->GetLayerBars(1) == 4 && amber > 20, "past the most that fits: knob 1 blinks amber, nothing changes"); }
+  Tap(LayerKey(2)); Wait(50); Turn(0, -3); Wait(100);
+  { const float* k1 = led_pth[KidPage::kPthKnob1]; int amber = 0;
+    for(int i = 0; i < 300; i++){ Wait(1); if(Amber(k1)) amber++; }
+    Check(eng->GetLayerBars(2) == 1 && amber > 20, "a 1-bar layer can't go shorter: amber"); }
+  Release(PLAY); Wait(200);
+  Check(eng->IsLoopPlaying() && eng->GetLayerBars(1) == 4, "letting go of blue keeps the change");
+  // The longest layer goes: the loop shrinks back.
+  Tap(PLAY); Wait(1500);
+  Press(PLAY); Wait(100); Tap(LayerKey(1)); Wait(50); Turn(0, -3); Wait(100); Turn(0, -3); Wait(100); Release(PLAY); Wait(100);
+  Check(eng->GetLayerBars(1) == 1 && eng->GetLoopLengthBars() == 1, "stopped: it can be shortened too, back to 1 bar");
+  Press(PLAY); Wait(100); Tap(LayerKey(2)); Wait(50); Turn(0, 3); Wait(100); Turn(0, 3); Wait(100); Release(PLAY); Wait(100);
+  Check(eng->GetLayerBars(2) == 4 && eng->GetLoopLengthBars() == 4, "(the newest made 4 bars)");
+  Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLengthBars() == 1, "yellow double tap drops it: the loop is 1 bar again");
+}
 int main(){
+  if(getenv("ONLY17")){ Layers53(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY2")){ LongTake(); Song(); return fails; }
   if(getenv("ONLY16")){ RecordHeadroom(); SpeedGreen(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY15")){ KnobTaps(); LayerFx(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3595,7 +3677,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44();
+  Bars44(); Layers53();
   Layers45();
   Controls46();
   TrimLights();
