@@ -10,13 +10,16 @@ ENTRY(Reset_Handler)
  *  This was only necessary in TAPE where there was
  *  little memory left, I just left it the same here.
  *  CHOMPI runs out of SRAM, not flash since there is more space
+ *  controls-72 (Dec 15): the program got 4K more (232K -> 236K) from the
+ *  data side, which had about 9K free. Both sides share the 512K AXI SRAM
+ *  the bootloader copies the program into; samples live in SDRAM.
  */
 MEMORY
 {
 	FLASH (RX)    : ORIGIN = 0x08000000, LENGTH = 128K
 	DTCMRAM (RWX) : ORIGIN = 0x20000000, LENGTH = 128K
-	SRAM_EXEC (RWX): ORIGIN = 0x24000000, LENGTH = 232K
-	SRAM (RWX)    : ORIGIN = 0x24000000 + 232K, LENGTH = 280K
+	SRAM_EXEC (RWX): ORIGIN = 0x24000000, LENGTH = 236K
+	SRAM (RWX)    : ORIGIN = 0x24000000 + 236K, LENGTH = 276K
 	RAM_D2 (RWX)  : ORIGIN = 0x30000000, LENGTH = 32K
 	RAM_D2CACHE (RWX)  : ORIGIN = 0x30000000 + 32K, LENGTH = 288K - 32K
 	RAM_D3 (RWX)  : ORIGIN = 0x38000000, LENGTH = 64K

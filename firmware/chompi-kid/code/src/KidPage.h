@@ -2208,7 +2208,7 @@ namespace chompi
                     if(timing_on_)
                         StartTimingFade();
                 }
-                else
+                else if(!engine_->ReopenWasKept()) // controls-72: back at power on, not picked
                     PickLoop(); // yellow lit: the knobs edit it
             }
         }
@@ -2628,6 +2628,7 @@ namespace chompi
                 engine_->BootSelectEmpty(); // controls-55: boot on the theremin
                 // controls-66: an unsaved sound on CHOMPI is back, breathing.
                 const float speed = engine_->BootRestoreChompi();
+                engine_->BootRestoreLoop(); // controls-72: the unsaved loop too, stopped
                 if(speed >= 0.f)
                     SetKeysSpeedKnob(speed);
                 const int slot = engine_->GetPlaySlot();

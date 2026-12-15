@@ -4120,6 +4120,49 @@ static void Controls64(){
           "an unpitched sound stays where it's turned, no green"); }
 }
 
+// controls-72 (Dec 15, Steve: "yeah want it"): the unsaved loop survives a
+// restart, every layer, stopped.
+static void Controls72(){
+  printf("--- controls-72: the unsaved loop survives a restart ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  const int at[] = {0, 600, 1200, 1800};
+  AutoLoopTake(at, 4, 0);
+  Tap(LOOP); Press(Key(10)); Wait(200); Release(Key(10)); Wait(5500);
+  ToggleLayers({1});
+  const int n = eng->GetLoopLayerCount(), on = eng->GetLoopLayersOn();
+  const size_t len = eng->loop_.Length();
+  Check(n == 2 && on == 1, "a loop with a layer, the layer muted");
+  Check(!FileExists("loop.lay"), "not written while it's still changing (2 s quiet first)");
+  Wait(3500);
+  Check(FileExists("loop.lay"), "then written to the card (loop.lay)");
+  std::vector<int16_t> l0(eng->GetLoopLevelMem(0), eng->GetLoopLevelMem(0) + len * 2);
+  std::vector<int16_t> l1(eng->GetLoopLevelMem(1), eng->GetLoopLevelMem(1) + len * 2);
+  std::fill(loopb.begin(), loopb.end(), 0); // the RAM really is lost at power off
+  Reboot(false); Wait(1500);
+  Check(eng->GetLoopLayerCount() == n && eng->GetLoopLayersOn() == on && !eng->GetLoopLayerOn(1) && eng->loop_.Length() == len,
+        "after power on the loop is back: both levels, the layer still muted");
+  Check(memcmp(eng->GetLoopLevelMem(0), l0.data(), len * 4) == 0 && memcmp(eng->GetLoopLevelMem(1), l1.data(), len * 4) == 0,
+        "every level as it was");
+  Check(eng->GetLoopState() == KidLoopState::PAUSED && eng->LoopUnkept(), "stopped, and still unsaved");
+  Tap(PLAY); Wait(300);
+  Check(eng->IsLoopPlaying(), "blue plays it");
+  Wait(3000); Check(FileExists("loop.lay"), "the file stays while it's unsaved");
+  KeepLoopOn(5); Wait(3500);
+  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && !FileExists("loop.lay"), "kept on a key: the file is gone");
+  Reboot(false); Wait(1500);
+  Check(eng->loop_.Empty(), "and power on has no loop in the looper, as before");
+  // A loop that's cleared takes its file with it.
+  AutoLoopTake(at, 4, 0); Wait(3000);
+  Check(FileExists("loop.lay"), "a new loop is written");
+  Tap(PLAY); Wait(600); Tap(LOOP); Wait(80); Tap(LOOP); Wait(3500);
+  Check(eng->loop_.Empty() && !FileExists("loop.lay"), "clearing it removes the file");
+  // A layer recording while the file is written: the write gives way.
+  AutoLoopTake(at, 4, 0); Wait(2050);
+  Tap(LOOP); Press(Key(10)); Wait(200); Release(Key(10)); Wait(5500); Wait(3500);
+  Check(eng->GetLoopLayerCount() == 2 && FileExists("loop.lay"), "a layer added mid-write: the loop is written again once it's still");
+}
+
 // controls-71 (Dec 15, Steve: "when it works well, it feels like a robot
 // starts playing the thing you just played"): a steady first take closes
 // at 2 bars of the beat he plays; an unsteady one at the knob's.
@@ -4363,6 +4406,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY33")){ Controls72(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY32")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY31")){ Controls68(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY30")){ Controls67(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4399,7 +4443,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72();
   Layers45();
   Controls46();
   TrimLights();

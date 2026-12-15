@@ -1555,6 +1555,15 @@ public:
     }
     // controls-66: CHOMPI's unsaved sound, back from the card (see RestoreChompi).
     inline float BootRestoreChompi() { return RestoreChompi(); }
+    // controls-72: at power on, once the keys are loaded: the unsaved loop
+    // back, stopped.
+    void BootRestoreLoop()
+    {
+        FILINFO fi;
+        if(loop_.Empty() && f_stat("loop.lay", &fi) == FR_OK)
+            reopen_request_slot_ = (int)kKidNumSlots;
+    }
+    inline bool ReopenWasKept() const { return reopen_slot_ == (int)kKidNumSlots; }
     // The sound the knobs edit, or -1. Chromatic: the selected slot.
     // Per-key: the slot picked with CHOMPI + key (or just stored), so
     // the knobs never edit a sound nobody chose (Dec 3, Steve: "i want
@@ -5724,6 +5733,7 @@ public:
         PollLong();       // controls-38: a long take or the song, to the card
         PollDryLoad();    // controls-63: a brought key's dry take
         PollChompiKeep(); // controls-66: CHOMPI's unsaved sound, to the card
+        PollLoopKeep();   // controls-72: the unsaved loop, to the card
         if(!store_active_)
             return true;
         if(lay_phase_)
@@ -6332,6 +6342,7 @@ public:
         reopen_flat_ = false;
         char name[16];
         LayName(name, slot);
+        if(slot == kLoopKeepSlot) strcpy(name, kLoopKeepLay); // controls-72
         if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
         {
             UINT br = 0, br2 = 0;
@@ -6349,7 +6360,7 @@ public:
             else
                 f_close(&reopen_file_);
         }
-        if(!ok)
+        if(!ok && slot < kLoopKeepSlot)
         {
             // No layers kept (a loop key from before controls-26): the mix
             // comes back as the first loop, one level.
@@ -6384,7 +6395,8 @@ public:
         if(!ok)
         {
             QueueLog("loop key reopen: no file\r\n");
-            SetStoreResult(StoreResult::FAIL, slot, daisy::System::GetNow() + kStoreFailMs);
+            if(slot < kLoopKeepSlot)
+                SetStoreResult(StoreResult::FAIL, slot, daisy::System::GetNow() + kStoreFailMs);
             return;
         }
         reopen_idx_ = 0;
@@ -6433,7 +6445,8 @@ public:
             f_close(&reopen_file_);
             reopen_active_ = false;
             QueueLog("loop key reopen: read failed\r\n");
-            SetStoreResult(StoreResult::FAIL, reopen_slot_, daisy::System::GetNow() + kStoreFailMs);
+            if(reopen_slot_ < kLoopKeepSlot)
+                SetStoreResult(StoreResult::FAIL, reopen_slot_, daisy::System::GetNow() + kStoreFailMs);
             return;
         }
         reopen_frames_ += want;
@@ -6504,13 +6517,15 @@ public:
         lay_mask_ = mask;
         loop_pad_ = reopen_slot_; // controls-35: its key's loop, as kept
         loop_changed_ = false;
+        const bool kept = reopen_slot_ == kLoopKeepSlot; // controls-72: unsaved, stopped
+        if(kept) loop_pad_ = -1;
         int on = 0;
         for(int i = 0; i < lvl_count_; i++) if(mask & (1u << i)) on++;
         lvl_on_ = on;
         PostLayerPlan();
         ComputeLoopPeaks();
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        loop_state_ = KidLoopState::PLAYING;
+        loop_state_ = kept ? KidLoopState::PAUSED : KidLoopState::PLAYING;
         reopen_active_ = false;
         reopen_count_ = reopen_count_ + 1;
         char line[96];
@@ -6574,7 +6589,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-71";
+    static constexpr const char* kKidFwTag = "controls-72";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9318,6 +9333,99 @@ private:
         dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
         dry_restore_count_++;
     }
+    // ---- controls-72: the unsaved loop survives a restart ----
+    // Steve (Dec 15): "yeah want it" (like CHOMPI's sound, controls-66).
+    // A loop not kept on a key goes to loop.lay on the card, the same
+    // layers file a loop key gets (every level, muted ones too, their
+    // volumes, effects, bends, lengths, the trim, beat and loop volume),
+    // a little at a time from the main loop once the loop has held still
+    // 2 s. Nothing waits on it: a new layer, a key save or anything else
+    // that needs the card or changes the loop just drops the write (the
+    // last whole file stays). Gone once the loop is kept, cleared or
+    // replaced. At power on it comes back stopped, breathing green.
+    static constexpr const char* kLoopKeepLay = "loop.lay";
+    static constexpr const char* kLoopKeepTmp = "loop.lyt";
+    static constexpr int kLoopKeepSlot = (int)kKidNumSlots; // reopen's name for it
+    KID_SMALL uint32_t LoopKeepSig()
+    {
+        if(!LoopUnkept() || (loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::PAUSED))
+            return 0;
+        uint32_t h = 2166136261u;
+        auto mix = [&h](const void* d, size_t n) {
+            for(size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 16777619u;
+        };
+        const uint32_t v[6] = {(uint32_t)lvl_count_, lay_mask_, (uint32_t)loop_.Length(),
+                               (uint32_t)loop_start_frame_, (uint32_t)loop_end_frame_, (uint32_t)loop_bf_};
+        const float f[2] = {loop_vol_target_, beat_str_};
+        mix(v, sizeof(v)); mix(f, sizeof(f));
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            const int b = BufIdx(lvl_mem_[i]);
+            mix(&lvl_mem_[i], sizeof(lvl_mem_[i])); mix(&LvlVol(i), 4);
+            mix(lfx_[b].amt, sizeof(lfx_[b].amt)); mix(&lfx_[b].page, 1);
+            const float bw = bend_want_[b];
+            const uint32_t lh[2] = {(uint32_t)blen_[b], (uint32_t)bhead_[b]};
+            mix(&bw, 4); mix(lh, sizeof(lh));
+        }
+        return h | 1u;
+    }
+    bool LoopKeepBusy() const
+    {
+        return store_active_ || store_request_slot_ >= 0 || IsLoadingSlots() || IsLoopReopening()
+            || LoopLocked() || loop_state_ == KidLoopState::OVERDUBBING || recording_ || lt_mode_ != 0
+            || chompi_writing_ || dry_writing_ || dry_loading_ || IsBaking();
+    }
+    KID_SMALL void PollLoopKeep()
+    {
+        const uint32_t now = daisy::System::GetNow();
+        if(loopk_writing_)
+        {
+            const bool ok = !LoopKeepBusy() && LoopKeepSig() == loopk_sig_;
+            const size_t len = lay_hdr_.length_frames;
+            if(ok && lay_idx_ < lay_count_)
+            {
+                const size_t left = len - lay_frames_;
+                const size_t want = left < kChompiChunkFrames ? left : kChompiChunkFrames;
+                UINT bw = 0;
+                if(f_write(&store_file_, &lay_src_[lay_idx_][lay_frames_ * 2], want * 4, &bw) == FR_OK
+                   && bw == want * 4)
+                {
+                    lay_frames_ += want;
+                    if(lay_frames_ >= len) { lay_idx_++; lay_frames_ = 0; }
+                    if(lay_idx_ < lay_count_) return;
+                }
+            }
+            loopk_writing_ = false;
+            if(f_close(&store_file_) == FR_OK && ok && lay_idx_ >= lay_count_)
+            {
+                f_unlink(kLoopKeepLay);
+                if(f_rename(kLoopKeepTmp, kLoopKeepLay) == FR_OK) loopk_saved_ = loopk_sig_;
+            }
+            else
+                f_unlink(kLoopKeepTmp);
+            return;
+        }
+        if(LoopKeepBusy()) return;
+        const uint32_t sig = LoopKeepSig();
+        if(sig != loopk_seen_) { loopk_seen_ = sig; loopk_seen_at_ = now; return; }
+        if(sig == loopk_saved_ || now - loopk_seen_at_ < 2000) return;
+        loopk_saved_ = sig;
+        if(sig == 0) { f_unlink(kLoopKeepLay); return; }
+        FillLayerHeader();
+        UINT bw = 0;
+        if(f_open(&store_file_, kLoopKeepTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return;
+        if(f_write(&store_file_, &lay_hdr_, sizeof(lay_hdr_), &bw) != FR_OK || bw != sizeof(lay_hdr_))
+        {
+            f_close(&store_file_);
+            f_unlink(kLoopKeepTmp);
+            return;
+        }
+        loopk_saved_ = 0; // until the file is whole
+        loopk_sig_ = LoopKeepSig(); // (filling the header lays the levels out whole)
+        lay_idx_ = 0;
+        lay_frames_ = 0;
+        loopk_writing_ = true;
+    }
     // ---- controls-66: CHOMPI's unsaved sound survives a restart ----
     // Steve (Dec 15): "we should save the sample on chompi to flash so it
     // survives restart". The firmware fills the chip's flash, so it goes
@@ -9456,6 +9564,8 @@ private:
     alignas(32) FIL chompi_file_;
     KidChompiChunk chompi_chunk_;
     bool chompi_writing_ = false;
+    bool loopk_writing_ = false;    // controls-72
+    uint32_t loopk_sig_ = 0, loopk_saved_ = 0, loopk_seen_ = 0, loopk_seen_at_ = 0;
     uint32_t chompi_seen_ = 0, chompi_saved_ = 0, chompi_seen_at_ = 0, chompi_writing_sig_ = 0, chompi_gen_ = 0;
     size_t chompi_done_ = 0;
     KidBuffer dry_;
