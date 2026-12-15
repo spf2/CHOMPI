@@ -15,6 +15,7 @@ static daisysp::Reverb lrev; // the loop's (controls-37)
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
 static std::vector<InterpolatedDelayLine::AudioSample> ldel(kKidDelayFrames), mdel(kKidDelayFrames);
 static std::vector<int16_t> alm(2 * KidEngine::kAlignScratchFrames * 2);
+static std::vector<int16_t> drym(kKidSlotFrames * 2); // controls-63
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
 static std::vector<int16_t> lring(kKidLongRingFrames*2), lscratch(4096*2); // controls-38
 static std::vector<int16_t> livering(kKidLiveRingFrames); // controls-43
@@ -113,7 +114,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   Wait(11000);
@@ -124,7 +125,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   Wait(11000);
@@ -151,7 +152,7 @@ static void Keeping(){
   Check(eng->store_request_slot_ == 4 || eng->StorePending() || eng->SlotHasRecording(4), "one CHOMPI tap, then a dark key held 1 s: it goes there");
   Release(Key(4)); Wait(2500);
   Check(eng->SlotHasRecording(4) && eng->TempWaiting() && eng->GetTempOrigin() == 4, "kept there, and it stays on CHOMPI");
-  Check(FileExists("kid_05.wav"), "and it's saved to the card");
+  Check(FileExists("key_3.wav"), "and it's saved to the card");
   const size_t kept = eng->slots_[4].Length();
   Record(1300);
   Tap(CHOMPI); Tap(Key(4)); Wait(500);
@@ -166,7 +167,7 @@ static void Keeping(){
   Check(eng->slots_[4].Length() == kept && eng->TempWaiting() && eng->GetTempOrigin() < 0,
         "nor a 1.5 s hold (Steve: \"Overwrite 2 s\"), which brings nothing either");
   KeepOver(4); Wait(2500);
-  Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() < kept && eng->GetTempOrigin() == 4 && FileExists("kid_05.wav"),
+  Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() < kept && eng->GetTempOrigin() == 4 && FileExists("key_3.wav"),
         "one tap, then hold a lit key 2 s, sends CHOMPI's sound over it");
   const size_t over = eng->slots_[4].Length();
   ClearWaiting(); Wait(300);
@@ -176,7 +177,7 @@ static void Keeping(){
   Send(); Hold(Key(4), 1500); Wait(500);
   Check(eng->SlotHasRecording(4) && eng->slots_[4].Length() == over, "CHOMPI empty: letting go before 2 s doesn't clear");
   Send(); Hold(Key(4), 2200); Wait(500);
-  Check(!eng->SlotHasRecording(4) && !FileExists("kid_05.wav"), "CHOMPI empty: one tap, then hold a lit key 2 s, clears it");
+  Check(!eng->SlotHasRecording(4) && !FileExists("key_3.wav"), "CHOMPI empty: one tap, then hold a lit key 2 s, clears it");
   Send(); Hold(Key(9), 2200); Wait(500);
   Check(!eng->SlotHasRecording(9), "holding an empty key with nothing to send does nothing");
 }
@@ -373,7 +374,7 @@ static void Loops(){
   { Press(Key(6)); Wait(300); Release(Key(6)); Wait(300); // stream the loop from its file
     Record(1300); KeepOver(6); Wait(3000);
     int rs=-1; uint32_t ru=0; const auto res = eng->GetStoreResult(&rs, &ru);
-    Check(eng->GetSlotSource(6) == KidSlotSource::MIC && res != KidEngine::StoreResult::FAIL && FileExists("kid_07.wav"),
+    Check(eng->GetSlotSource(6) == KidSlotSource::MIC && res != KidEngine::StoreResult::FAIL && FileExists("key_4_5.wav"),
           "a new sound kept over the loop's key replaces it on the card"); }
   Wait(700);
   Hold(LOOP, 900); // under 1 s (controls-41: 1 s records the song)
@@ -714,7 +715,8 @@ static void Knobs(){
   Turn(3, 30);
   const float fx = page->fx_amount_pos_[page->fx_page_];
   Tap(CHOMPI); Tap(Key(3)); Wait(200);
-  Check(fabsf(page->fx_amount_pos_[page->fx_page_] - fx) < 1e-4f, "effects stay put when picking another sound");
+  (void)fx;
+  Check(page->enc_values_[3] == .5f && !eng->FxIsOn(), "controls-63: picking another sound (kept dry) puts knob 4 back to dry");
   Turn(0, 6); Wait(400);
   const float k3 = page->enc_values_[0];
   KeepOver(3); Wait(2500); // controls-24: saved back on key 3
@@ -823,6 +825,7 @@ static void Knobs(){
 // Steve, Dec 4: "the key should turn blue, like the blue sample moved. both
 // blink until write is done, then key turn solid".
 extern bool g_fail_writes;
+extern int g_fail_next_writes;
 static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
 static bool BlueSoon(const float* c){ for(int i = 0; i < 2100; i++){ if(Blue(c)) return true; Wait(1); } return false; }
 static bool DimWhite(const float* c){ return c[0] > .2f && c[0] < .5f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; }
@@ -950,11 +953,11 @@ static void KeepLights(){
   PowerOn(false);
   Record(1200);
   g_fail_writes = true;
-  KeepOn(6); Wait(300);
+  Send(); Hold(Key(6), 1100); // controls-63: the fault is 1 s now, so watch from the save
   { const float* f = led_smt[KidPage::led_map[Key(6)]]; int on = 0, off = 0;
     for(int i = 0; i < 1400; i += 20){ Wait(20); if(RedOnly(f)) on++; else if(Dark(f)) off++; }
     Check(on > 5 && off > 5 && eng->TempWaiting() && eng->GetTempOrigin() < 0,
-          "a failed write: the key blinks red slowly (a fault), and the take stays unsaved on CHOMPI"); }
+          "a failed write: the key blinks red quickly (a fault), and the take stays unsaved on CHOMPI"); }
   g_fail_writes = false; Wait(3000);
 }
 
@@ -1429,7 +1432,7 @@ static void BootFace(){
     delete page; delete eng; eng = new KidEngine(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data());
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -1537,7 +1540,7 @@ static void Controls16(){
 // crossfade "janky and a little slow to switch"): the two lights over the
 // big knob are a white playhead, left for the first half of the loop, right
 // for the second, with a short crossfade at the middle and the wrap; the
-// other way round in reverse; steady green when stopped.
+// other way round in reverse; dark when stopped (controls-63).
 static int PlayheadSwitches(int ms){ int sw=0; bool right=led_pth[6][1] > .5f;
   for(int i=0;i<ms;i++){ Wait(1); const bool r=led_pth[6][1] > .5f; if(r!=right) sw++; right=r; } return sw; }
 static void LoopPlayhead(){
@@ -1563,9 +1566,9 @@ static void LoopPlayhead(){
   Check(s1>=3 && s2>s1, "it goes round faster when the loop is faster");
   Tap(PLAY); for(int i=0;i<3000 && !eng->IsLoopPaused();i++) Wait(1); Wait(100);
   const float* l=led_pth[5]; const float* r=led_pth[6];
-  Check(!eng->IsLoopPlaying() && l[0]==0.f && l[1]>.9f && fabsf(l[1]-r[1])<1e-3f && fabsf(l[2]-r[2])<1e-3f, "stopped: both lights steady green");
-  const float a=l[1]; Wait(300);
-  Check(fabsf(led_pth[5][1]-a)<1e-3f && fabsf(led_pth[6][1]-a)<1e-3f, "and they stay put");
+  Check(!eng->IsLoopPlaying() && l[0]+l[1]+l[2]==0.f && r[0]+r[1]+r[2]==0.f, "controls-63: stopped, both lights are off");
+  Wait(300);
+  Check(led_pth[5][0]+led_pth[5][1]+led_pth[5][2]==0.f && led_pth[6][0]+led_pth[6][1]+led_pth[6][2]==0.f, "and they stay off");
 }
 
 
@@ -1710,7 +1713,7 @@ static void NoUndo(){
   const size_t len4 = eng->slots_[4].Length();
   ClearWaiting(); Wait(300);
   Send(); Hold(Key(4), 2200); Wait(500);
-  Check(!eng->SlotHasRecording(4) && !FileExists("kid_05.wav") && !FileExists("kid_undo.wav"),
+  Check(!eng->SlotHasRecording(4) && !FileExists("key_3.wav") && !FileExists("kid_undo.wav"),
         "CHOMPI empty, then hold a lit key 2 s: it's cleared, its file gone");
   Wait(5200);
   Tap(CHOMPI);
@@ -1742,11 +1745,11 @@ static void PerKeyStraight(){
   in_amp=.3f; Hold(CHOMPI, 1300); in_amp=0;
   const float* k0 = led_smt[KidPage::led_map[Key(0)]]; const float* c = led_pth[KidPage::kPthChompi];
   Wait(2500);
-  Check(!eng->SlotHasRecording(0) && !FileExists("kid_01.wav") && eng->TempWaiting() && BlueSoon(c), "the take waits on CHOMPI (blue), nothing saved");
+  Check(!eng->SlotHasRecording(0) && !FileExists("key_1.wav") && eng->TempWaiting() && BlueSoon(c), "the take waits on CHOMPI (blue), nothing saved");
   KeepOn(0);
   bool blink=false; for(int i=0;i<1200;i++){ Wait(1); if(Blue(k0)) blink=true; }
   Wait(1500);
-  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("kid_01.wav") && blink, "CHOMPI, then a 1 s hold keeps it on the pad, and it stays on CHOMPI (controls-24)");
+  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("key_1.wav") && blink, "CHOMPI, then a 1 s hold keeps it on the pad, and it stays on CHOMPI (controls-24)");
   Check(eng->GetTempOrigin() == 0 && Blue(k0), "the pad is lit blue, the sound on CHOMPI");
   { Press(Key(3)); Wait(100); bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target>0.f) any=true; Release(Key(3)); Wait(400);
     Check(!any, "empty pads stay silent"); }
@@ -1899,7 +1902,7 @@ static void LoopFade(){
   eng->SetLayerVol(9, .4f); eng->SetLayerVol(0, 1.5f);
   eng->SetLayerBend(9, 2.f); eng->SnapLayerBend(9); Wait(100);
   KeepLoopOn(5); Wait(4000);
-  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && FileExists("kid_06.lay"), "the loop kept on a key");
+  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && FileExists("key_4.lay"), "the loop kept on a key");
   Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(1500);
   { float g[10]; eng->LayerTargets(g);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 10 && fabsf(eng->GetLayerVol(9) - .4f) < .02f
@@ -1908,7 +1911,7 @@ static void LoopFade(){
   // A layers file from before controls-48 (version 2, nine levels, its
   // own fade): it comes back playing by age, its volumes as they were.
   { static FIL f; UINT n = 0; static KidLayerFileHeader h __attribute__((aligned(32)));
-    bool ok = f_open(&f, "kid_06.lay", FA_READ) == FR_OK && f_read(&f, &h, sizeof(h), &n) == FR_OK && n == sizeof(h);
+    bool ok = f_open(&f, "key_4.lay", FA_READ) == FR_OK && f_read(&f, &h, sizeof(h), &n) == FR_OK && n == sizeof(h);
     const size_t lb = (size_t)h.length_frames * 4;
     std::vector<uint8_t> lv(lb * 9);
     ok = ok && f_lseek(&f, sizeof(h) + lb) == FR_OK && f_read(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
@@ -1916,7 +1919,7 @@ static void LoopFade(){
     h.version = 2; h.count = 9; h.mask = 0x1ff; h.old_fade = .6f;
     for(int i = 0; i < 8; i++){ h.layer_vol[i] = h.layer_vol[i + 1]; h.bend[i] = h.bend[i + 1]; }
     h.layer_vol[3] = 151; h.layer_vol[8] = 0; h.bend[8] = 0;
-    ok = ok && f_open(&f, "kid_06.lay", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK
+    ok = ok && f_open(&f, "key_4.lay", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK
          && f_write(&f, &h, kKidLayerHdrV2, &n) == FR_OK && n == kKidLayerHdrV2
          && f_write(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
     f_close(&f);
@@ -1949,9 +1952,9 @@ static void LoopKeys(){
     page->ToggleLoopRecord();
     Check(eng->GetLoopLayerCount() == n && eng->GetLoopState() == KidLoopState::PLAYING, "yellow does nothing until the layers are on the card"); }
   Release(Key(6)); Wait(3000);
-  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && FileExists("kid_07.wav") && FileExists("kid_07.lay")
-        && !FileExists("kid_07.lyt"), "CHOMPI, yellow, then a dark key, keeps the loop with a layers file");
-  Check(FileSize("kid_07.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
+  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && FileExists("key_4_5.wav") && FileExists("key_4_5.lay")
+        && !FileExists("key_4_5.lyt"), "CHOMPI, yellow, then a dark key, keeps the loop with a layers file");
+  Check(FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
   Check(!eng->LoopLocked(), "and the looper is free again");
   // controls-53: a shorter layer is written out whole (repeated) on the save.
   for(int i = 0; i < 3; i++) lv[i].assign(eng->GetLoopLevelMem(i), eng->GetLoopLevelMem(i) + len * 2);
@@ -1981,12 +1984,12 @@ static void LoopKeys(){
   Check(eng->GetLoopLayerCount() == 4, "and a new layer goes on top");
   // Save back over the key (2 s).
   KeepLoopOver(6); Wait(3000);
-  Check(FileSize("kid_07.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)4 * len * 4 && !FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones are gone (no undo)");
+  Check(FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)4 * len * 4 && !FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones are gone (no undo)");
   // A plain tap on the key plays the mix (it doesn't reopen).
   { const int n = eng->GetLoopLayerCount(); Tap(Key(6)); Wait(300);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == n, "a plain tap on a loop key just plays it"); }
   // A loop key from before controls-26 (no layers file) reopens as one level.
-  f_unlink("kid_07.lay");
+  f_unlink("key_4_5.lay");
   const size_t mix = eng->GetSlotMeta(6).file_frames;
   Tap(CHOMPI); Tap(Key(5)); Wait(100); // pick something else first
   Tap(CHOMPI); Tap(Key(6)); Wait(800);
@@ -1994,7 +1997,7 @@ static void LoopKeys(){
         "an old loop key (no layers file) reopens as its mix, one level");
   // A sound kept over a loop key deletes its layers file.
   ClearWaiting(); Record(1300); KeepOver(6); Wait(2500);
-  Check(eng->GetSlotSource(6) == KidSlotSource::MIC && !FileExists("kid_07.lay"), "a sound kept over a loop key leaves no layers file");
+  Check(eng->GetSlotSource(6) == KidSlotSource::MIC && !FileExists("key_4_5.lay"), "a sound kept over a loop key leaves no layers file");
   Check(!FileExists("kid_log.txt"), "no kid_log.txt is written (logging off since the PR 6 merge)");
 }
 
@@ -2192,7 +2195,7 @@ static void LayerFx(){
   { const size_t len = eng->loop_.Length(), a = eng->loop_start_frame_, b = eng->loop_end_frame_;
     std::vector<int16_t> dry(len * 2); eng->MixdownLoop(dry.data());
     static FIL f; UINT br = 0; std::vector<int16_t> w((b - a) * 2);
-    bool ok = f_open(&f, "kid_05.wav", FA_READ) == FR_OK && f_lseek(&f, 44) == FR_OK
+    bool ok = f_open(&f, "key_3.wav", FA_READ) == FR_OK && f_lseek(&f, 44) == FR_OK
               && f_read(&f, w.data(), (UINT)(w.size() * 2), &br) == FR_OK && br == w.size() * 2;
     f_close(&f);
     size_t diff = 0; for(size_t i = 0; i < w.size(); i++) if(abs(w[i] - dry[a * 2 + i]) > 64) diff++;
@@ -2262,11 +2265,11 @@ static void FxStack(){
   DialTo(4, .9f); Wait(50);
   Check(eng->GetFxAmount(kFxFilter) < .3f, "the far left darkens the filter");
   Check(eng->GetFxAmount(kFxLofi) == KidEngine::FxNeutral(kFxLofi), "no crunch anywhere on the dial");
-  // Keeping bakes it, then knob 4 is back to dry.
+  // Keeping bakes it into the key; CHOMPI keeps the dry take (controls-63).
   DialTo(0, .8f); Wait(300);
   const uint32_t b0 = eng->BakeCount();
   KeepOn(0); Wait(4000);
-  Check(eng->BakeCount() == b0 + 1 && !eng->FxIsOn() && page->enc_values_[3] == .5f, "keeping bakes the effect into the sound, then knob 4 is dry");
+  Check(eng->BakeCount() == b0 + 1 && eng->FxIsOn() && page->enc_values_[3] != .5f, "controls-63: the key gets the effect baked in, CHOMPI keeps the dry take with knob 4 on it");
 }
 
 static void LoopReverb(){
@@ -2289,7 +2292,7 @@ static void LoopReverb(){
   { const size_t len = eng->loop_.Length(), a = eng->loop_start_frame_, b = eng->loop_end_frame_;
     std::vector<int16_t> dry(len * 2); eng->MixdownLoop(dry.data());
     static FIL f; UINT br = 0; std::vector<int16_t> w((b - a) * 2);
-    bool ok = f_open(&f, "kid_05.wav", FA_READ) == FR_OK && f_lseek(&f, 44) == FR_OK
+    bool ok = f_open(&f, "key_3.wav", FA_READ) == FR_OK && f_lseek(&f, 44) == FR_OK
               && f_read(&f, w.data(), (UINT)(w.size() * 2), &br) == FR_OK && br == w.size() * 2;
     f_close(&f);
     size_t diff = 0; for(size_t i = 0; i < w.size(); i++) if(abs(w[i] - dry[a * 2 + i]) > 64) diff++;
@@ -2706,7 +2709,7 @@ static void Controls40(){
   Press(LOOP); Wait(100); Turn(0, -100); Wait(100); Release(LOOP); Wait(300);
   KeepLoopOn(5); Wait(3500);
   { static FIL f; static KidLayerFileHeader h __attribute__((aligned(32))); UINT br = 0;
-    const FRESULT fo = f_open(&f, "kid_06.lay", FA_READ); FRESULT fr = FR_OK; if(fo == FR_OK){ fr = f_read(&f, &h, sizeof h, &br); f_close(&f); }
+    const FRESULT fo = f_open(&f, "key_4.lay", FA_READ); FRESULT fr = FR_OK; if(fo == FR_OK){ fr = f_read(&f, &h, sizeof h, &br); f_close(&f); }
     const bool ok = fo == FR_OK && fr == FR_OK && br == sizeof h;
     Check(ok && h.beat_str == 1, "the strength is kept with the loop (off)"); }
 
@@ -2804,7 +2807,7 @@ static void Controls32(){
   printf("  kept: window %.3f s, baked %.3f s\n", win / 48000.f, eng->slots_[0].Length() / 48000.f);
   Check(eng->BakeCount() == b0 + 1 && eng->SlotHasRecording(0), "keeping bakes the echo into the sound");
   Check(eng->slots_[0].Length() > win + 4800 && eng->slot_meta_[0].start_trim == 0.f && eng->slot_meta_[0].end_trim == 0.f, "with its echo tail, trims opened");
-  Check(!eng->FxIsOn() && fabsf(page->fx_amount_pos_[page->fx_page_] - KidEngine::FxNeutral(page->fx_page_)) < 1e-4f, "and knob 4 goes back to none, so it isn't heard twice");
+  Check(eng->FxIsOn() && page->enc_values_[3] != .5f && eng->temp_.Length() < eng->slots_[0].Length(), "controls-63: CHOMPI keeps the dry take with knob 4 still on the echo");
   // A layer: the knobs move to the loop, and knob 4 to its newest layer,
   // whose echo is its own, live: nothing is baked (controls-36).
   if(eng->IsLoopPaused()){ Tap(PLAY); Wait(600); } // controls-40: the take stopped it
@@ -3101,7 +3104,7 @@ static void LongTake(){
   Release(Key(5)); Wait(200);
   // Kept: the take's file becomes the key's.
   KeepOn(3); Wait(1500);
-  Check(eng->SlotLong(3) && FileExists("kid_04.wav") && !FileExists("kid_tk.wav"), "kept on a key: its file is renamed, not copied");
+  Check(eng->SlotLong(3) && FileExists("key_2_3.wav") && !FileExists("kid_tk.wav"), "kept on a key: its file is renamed, not copied");
   Check(eng->TempLong() && eng->temp_origin_==3, "CHOMPI keeps it, now as the key's copy, still streamed");
   // Hold-to-record keeps its 7 s cap.
   Record(8000);
@@ -3116,9 +3119,9 @@ static void LongTake(){
   Release(Key(3)); Wait(200);
   // Brought to CHOMPI and sent to another key: copied from the card.
   Tap(CHOMPI); Tap(Key(3)); Wait(300);
-  Check(eng->TempLong() && strcmp(eng->temp_file_, "kid_04.wav")==0, "one tap and the long key: CHOMPI plays its file");
+  Check(eng->TempLong() && strcmp(eng->temp_file_, "key_2_3.wav")==0, "one tap and the long key: CHOMPI plays its file");
   KeepOn(8); Wait(4000);
-  Check(eng->SlotLong(8) && FileExists("kid_09.wav") && eng->slot_meta_[8].file_frames==ff, "sent to another key, it's copied on the card");
+  Check(eng->SlotLong(8) && FileExists("key_5_6.wav") && eng->slot_meta_[8].file_frames==ff, "sent to another key, it's copied on the card");
   // With an effect: baked from the card, the trims open.
   Tap(CHOMPI); Tap(Key(8)); Wait(300);
   Turn(3, 30); Wait(300);
@@ -3131,7 +3134,7 @@ static void LongTake(){
   Tap(CHOMPI); Tap(Key(3)); Wait(300);
   Turn(1, 3); Wait(100); // controls-46: an edit, so a hold can write it back
   KeepOver(3); Wait(4000);
-  Check(eng->SlotLong(3) && FileExists("kid_04.wav") && FileExists("kid_old.wav"), "a long copy saved over its own key");
+  Check(eng->SlotLong(3) && FileExists("key_2_3.wav") && FileExists("kid_old.wav"), "a long copy saved over its own key");
 }
 static void Song(){
   printf("--- the song: hold yellow 1 s (controls-41; three taps in controls-38) ---\n");
@@ -3240,9 +3243,9 @@ static void Signals42(){
   PowerOn(true);
   ArmHF(); Wait(500); in_amp=.3f; Wait(9000); Tap(CHOMPI); in_amp=0; Wait(800);
   KeepOn(3); Wait(1500);
-  Check(eng->SlotLong(3) && FileExists("kid_04.wav"), "(a long sound kept on a key)");
+  Check(eng->SlotLong(3) && FileExists("key_2_3.wav"), "(a long sound kept on a key)");
   ClearWaiting(); Wait(300);
-  f_unlink("kid_04.wav");
+  f_unlink("key_2_3.wav");
   { const float* k = led_smt[KidPage::led_map[Key(3)]]; int on = 0, off = 0;
     Press(Key(3)); for(int i = 0; i < 1400; i += 20){ Wait(20); if(RedOnly(k)) on++; else if(Dark(k)) off++; } Release(Key(3)); Wait(800);
     printf("  missing file: key red %d, off %d\n", on, off);
@@ -3254,7 +3257,7 @@ static void Signals42(){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data());
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->SetCardOk(false);
   eng->BeginSlotLoad();
@@ -4047,7 +4050,113 @@ static void Align59(){
   }
 }
 
+// controls-63 (Steve Dec 15): files named by the key's printed number,
+// the mic's hum cut, quiet takes lifted at most 2x.
+static float Hum50(uint64_t n){ return .3f*sinf(2*(float)M_PI*50.f*(float)n/48000.f); }
+static void Controls63(){
+  printf("--- controls-63: key-numbered files, hum cut, 2x lift ---\n");
+  char b[16];
+  KidEngine::SlotFile(0, "wav", b, sizeof b); const bool n0 = strcmp(b, "key_1.wav") == 0;
+  KidEngine::SlotFile(3, "wav", b, sizeof b); const bool n3 = strcmp(b, "key_2_3.wav") == 0;
+  KidEngine::SlotFile(24, "lay", b, sizeof b); const bool n24 = strcmp(b, "key_15.lay") == 0;
+  Check(n0 && n3 && n24 && KidEngine::SlotFromFileName("KEY_2_3.WAV") == 3 && KidEngine::SlotFromFileName("kid_04.wav") == -1,
+        "names: white key 1 is key_1.wav, the black key between 2 and 3 key_2_3.wav, white key 15 key_15");
+  PowerOn(false);
+  Wait(200); { const float* l=led_pth[5]; const float* r=led_pth[6]; Check(l[0]+l[1]+l[2]==0.f && r[0]+r[1]+r[2]==0.f, "controls-63: no loop, the lights above the purple knob are off"); }
+  { FIL f; UINT bw; f_open(&f, "kid_04.wav", FA_WRITE | FA_CREATE_ALWAYS); const char x[64] = {0}; f_write(&f, x, sizeof x, &bw); f_close(&f); }
+  Record(1300); KeepOn(3); Wait(2000);
+  Check(FileExists("key_2_3.wav") && eng->SlotHasRecording(3), "kept on the black key between 2 and 3: key_2_3.wav");
+  Reboot(false);
+  Check(eng->SlotHasRecording(3) && !eng->SlotHasRecording(2) && FileExists("kid_04.wav"),
+        "after power on it's back on that key; the old kid_04.wav is left on the card, not loaded");
+  Check(fabsf(KidEngine::BalanceGainForPeak(.05f) - 2.f) < 1e-6f && fabsf(KidEngine::BalanceGainForPeak(.5f) - 1.f) < 1e-6f,
+        "a quiet take is lifted at most 2x (was 3x); a normal one isn't touched");
+  PowerOn(false);
+  hz = 220.f; RecordWith(ToneAt, 1300); hz = 0;
+  int p220 = 0; for(size_t f = 0; f < eng->temp_.Length(); f++) p220 = std::max(p220, abs((int)eng->temp_.mem[f*2]));
+  ClearWaiting();
+  RecordWith(Hum50, 1300);
+  int p50 = 0; for(size_t f = eng->temp_.Length() / 2; f < eng->temp_.Length(); f++) p50 = std::max(p50, abs((int)eng->temp_.mem[f*2]));
+  printf("  mic peaks: 220 Hz %d, 50 Hz %d\n", p220, p50);
+  Check(p50 < p220 / 2, "a 50 Hz hum records at under half the level of a 220 Hz tone");
+
+  // controls-63 (Steve Dec 15: "you could save original take and also
+  // cache fx in another copy", "in general we should save dry takes so we
+  // can always get back to original"): a sound kept with an effect keeps
+  // its dry take (key_N.dry) beside the wet copy the key plays; CHOMPI
+  // goes on holding the dry take with knob 4 on the effect, and bringing
+  // the key back does the same. Kept dry: no .dry file, knob 4 dry.
+  auto KnobDark = [](){ return led_pth[4][0] + led_pth[4][1] + led_pth[4][2] < .01f; };
+  auto TempCopy = [](){ return std::vector<int16_t>(eng->temp_.mem, eng->temp_.mem + eng->temp_.Length() * 2); };
+  auto SameAsTemp = [](const std::vector<int16_t>& v){
+    if(v.size() != eng->temp_.Length() * 2) return false;
+    return memcmp(v.data(), eng->temp_.mem, v.size() * 2) == 0; };
+  PowerOn(false);
+  Record(1300); Wait(300);
+  const std::vector<int16_t> dryA = TempCopy();
+  DialTo(0, .6f); Wait(300);
+  const float dialA = page->enc_values_[3];
+  Check(eng->FxIsOn() && !KnobDark(), "(an echo on the take, knob 4 lit)");
+  KeepOn(3); Wait(2500);
+  const bool wetDiffers = !(eng->slots_[3].Length() * 2 == dryA.size()
+                            && memcmp(eng->slots_[3].mem, dryA.data(), dryA.size() * 2) == 0);
+  Check(FileExists("key_2_3.wav") && FileExists("key_2_3.dry") && wetDiffers,
+        "kept with an echo: key_2_3.wav is the wet copy the key plays, key_2_3.dry the take as it was");
+  Check(SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f && eng->FxIsOn() && !KnobDark(),
+        "after the save CHOMPI still holds the dry take, knob 4 still on the echo");
+  ClearWaiting(); Wait(300);
+  Check(!eng->FxIsOn() && page->enc_values_[3] == .5f && KnobDark(), "emptying CHOMPI to the theremin: knob 4 dry");
+  Record(1300); Wait(300); KeepOn(5); Wait(2500);
+  Check(FileExists("key_4.wav") && !FileExists("key_4.dry"), "kept dry: just key_4.wav, it's its own original");
+  DialTo(0, .6f); Wait(300); // an echo on CHOMPI's copy of key 3 ...
+  Send(); Tap(Key(3)); Wait(600);
+  Check(eng->GetTempOrigin() == 3 && SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f && eng->FxIsOn() && !KnobDark(),
+        "bringing key 2_3 back: the dry take on CHOMPI, knob 4 on its own echo (not the one left on)");
+  Tap(KNOB4_SW); Wait(300);
+  Check(!eng->FxIsOn() && SameAsTemp(dryA), "a tap on knob 4: the original take, dry");
+  Send(); Tap(Key(5)); Wait(600);
+  Check(eng->GetTempOrigin() == 5 && !eng->FxIsOn() && page->enc_values_[3] == .5f && KnobDark(),
+        "bringing a key kept dry: knob 4 dry");
+  Reboot(false);
+  Send(); Tap(Key(3)); Wait(600);
+  Check(eng->GetTempOrigin() == 3 && SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f,
+        "after power on too: key 2_3 comes back dry with its echo");
+  Record(1300); Wait(300); KeepOver(3); Wait(2500);
+  Check(!FileExists("key_2_3.dry") && !eng->FxIsOn(), "kept dry over it: its old dry take goes too");
+  // controls-63 (Steve Dec 15: the song's card write failed with a loop
+  // playing): a write error is retried from the last sync; a card that
+  // stays broken still blinks yellow red, five quick times, and logs why.
+  { ClearWaiting(); Wait(500); f_unlink("kid_log.txt");
+    const uint32_t landed = eng->SongLandedCount();
+    Press(LOOP); Wait(1050); Release(LOOP);
+    Check(eng->IsSongRecording(), "song: held 1 s, it records");
+    Press(Key(7)); Wait(2500); g_fail_next_writes = 1; Wait(2500); Release(Key(7)); Wait(1000);
+    Check(eng->IsSongRecording(), "song: one card write error, and it keeps recording");
+    Tap(LOOP); Wait(2000);
+    const float secs = eng->temp_.Length() / 48000.f;
+    printf("  song after a retried write: %.2f s\n", secs);
+    Check(eng->SongLandedCount() == landed + 1 && secs > 6.f && secs < 7.1f, "song: it lands whole after the retry");
+    static FIL f; static char buf[256]; memset(buf, 0, sizeof buf); UINT br = 0; // static: the card's DMA can't reach the stack
+    if(f_open(&f, "kid_log.txt", FA_READ) == FR_OK){ f_read(&f, buf, sizeof buf - 1, &br); f_close(&f); }
+    Check(strstr(buf, "song: write error") != nullptr, "song: the retried error is written to kid_log.txt");
+    ClearWaiting(); Wait(500); f_unlink("kid_log.txt");
+    Press(LOOP); Wait(1050); Release(LOOP); Wait(1000);
+    g_fail_writes = true; // a card that won't write
+    const float* y = led_pth[KidPage::kPthLoop]; int on = 0, off = 0, flips = 0; bool was = false;
+    for(int i = 0; i < 1100; i += 10){ Wait(10); const bool r = y[0] > .9f && y[1] == 0.f && y[2] == 0.f;
+      if(r) on++; else if(y[0] + y[1] + y[2] == 0.f) off++; if(r != was) flips++; was = r; }
+    g_fail_writes = false; Wait(1200); // the log line goes in once the card takes it
+    printf("  failing card: yellow red %d, dark %d, flips %d\n", on, off, flips);
+    Check(!eng->IsSongBusy() && flips >= 8 && flips <= 11, "song: a card that won't write: yellow blinks red five quick times");
+    memset(buf, 0, sizeof buf); br = 0;
+    if(f_open(&f, "kid_log.txt", FA_READ) == FR_OK){ f_read(&f, buf, sizeof buf - 1, &br); f_close(&f); }
+    printf("  log: %s", buf);
+    Check(strstr(buf, "song: retry failed") != nullptr && strstr(buf, "MB free") != nullptr, "song: kid_log.txt says which step failed and the free space"); }
+
+}
+
 int main(){
+  if(getenv("ONLY26")){ Controls63(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY25")){ Align59(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY24")){ Tap57(); Reverse57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY23")){ Blink57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4077,7 +4186,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63();
   Layers45();
   Controls46();
   TrimLights();

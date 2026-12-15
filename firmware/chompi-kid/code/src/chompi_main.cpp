@@ -49,6 +49,7 @@ int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS loop_mem[kKidLoopBuffers * kKidLoopFrames * 2]; // first loop + 8 layers + the mixdown
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
+int16_t DSY_SDRAM_BSS dry_mem[kKidSlotFrames * 2]; // controls-63: a sound's dry take, kept or read back
 // controls-38: long takes and the song pass through a 4 s ring on their
 // way to the card; a long sound kept from the card goes through a chunk.
 alignas(32) int16_t DSY_SDRAM_BSS long_ring_mem[kKidLongRingFrames * 2];
@@ -196,6 +197,7 @@ __attribute__((optimize("Os"))) int main(void)
     engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0], &loop_reverb);
     engine.SetLongMem(&long_ring_mem[0], &long_scratch_mem[0]);
     engine.SetAlignMem(&align_mem[0]);
+    engine.SetDryMem(&dry_mem[0]);
     engine.SetLiveMem(&live_ring_mem[0]);
     engine.SetCardOk(card_ok);
 

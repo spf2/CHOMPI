@@ -14,6 +14,7 @@ std::vector<uint8_t> g_card(128u << 20);
 int g_stack_xfers = 0, g_unaligned_xfers = 0, g_writes = 0, g_reads = 0;
 bool g_fail_bad_buffers = true;
 bool g_fail_writes = false; // a card that stops taking writes
+int g_fail_next_writes = 0; // controls-63: the next N writes fail, then it recovers
 static bool OnStack(const void* p)
 {
     char here;
@@ -42,6 +43,7 @@ DRESULT disk_write(BYTE, const BYTE* buff, DWORD sector, UINT count)
 {
     g_writes++;
     if(g_fail_writes) return RES_ERROR;
+    if(g_fail_next_writes > 0) { g_fail_next_writes--; return RES_ERROR; }
     if(BadBuffer(buff)) return RES_ERROR;
     if((size_t)(sector + count) * 512 > g_card.size()) return RES_PARERR;
     memcpy(&g_card[(size_t)sector * 512], buff, count * 512);

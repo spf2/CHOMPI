@@ -58,8 +58,8 @@ int main(){
   in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(1500); eng->StopTempRecord(); in_amp=0;
   for(int i=0;i<5;i++){ MainLoopPass(); Run(2); }
   eng->RequestKeep(5); for(int i=0;i<400 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
-  printf("  kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
-  Check(FileSize("kid_06.wav") > 44, "the store writes the WAV");
+  printf("  key_4.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("key_4.wav"), FileSize("kid_meta.dat"));
+  Check(FileSize("key_4.wav") > 44, "the store writes the WAV");
   Check(FileSize("kid_meta.dat") > 0, "the store writes kid_meta.dat (not 0 bytes)");
   // change settings the way the page does (RAM now, save requested)
   eng->SelectSlot(5); Run(4);

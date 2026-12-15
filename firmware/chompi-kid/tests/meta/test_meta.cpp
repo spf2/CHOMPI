@@ -37,7 +37,7 @@ int main(){
   in_amp=.3f; eng->StartTempRecord(KidRecordSource::MIC); Run(3000); eng->StopTempRecord(); in_amp=0;
   eng->PollAutoTrim(); Run(10);
   eng->RequestKeep(5); for(int i=0;i<200 && (i<2 || eng->StorePending());i++){ MainLoopPass(); Run(2); }
-  Check(memfs().count("kid_06.wav") && memfs().count("kid_meta.dat"), "storing writes the WAV and kid_meta.dat");
+  Check(memfs().count("key_4.wav") && memfs().count("kid_meta.dat"), "storing writes the WAV and kid_meta.dat");
   eng->SelectSlot(5); Run(4);
   // edit everything a slot keeps
   eng->SetSlotTrim(5, .1f, .2f);

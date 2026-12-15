@@ -82,7 +82,7 @@ static void Scenario(bool perkey){
   Tap(Sw(Hardware::SwId::KEY_26)); // controls-41: one tap, then the key
   Tap(KeyForSlot(slot));
   Wait(2500);
-  printf("  after store: kid_06.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("kid_06.wav"), FileSize("kid_meta.dat"));
+  printf("  after store: key_4.wav %ld bytes, kid_meta.dat %ld bytes\n", FileSize("key_4.wav"), FileSize("kid_meta.dat"));
   Check(eng->SlotHasRecording(slot), "the recording is kept on key 6");
   // Steve's steps: power on, tap CHOMPI then the key (copies it onto
   // CHOMPI), change speed and trim, save it back (one CHOMPI tap, hold

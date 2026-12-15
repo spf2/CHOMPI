@@ -195,6 +195,30 @@ static constexpr float kKidHpGain        = 0.2f; // headphone out gain
 static constexpr float kKidLineGain      = 0.3f; // master/line out gain
 static constexpr float kKidAwakeFloor    = 4e-5f; // never exact silence (+-2e-5, about -94 dBFS)
 static constexpr float kKidMicGain       = 3.0f; // mic preamp gain for recording
+// controls-63: a 2nd-order (Butterworth) high-pass for the mic.
+struct KidHighPass
+{
+    float b0 = 1.f, b1 = 0.f, b2 = 0.f, a1 = 0.f, a2 = 0.f;
+    float x1 = 0.f, x2 = 0.f, y1 = 0.f, y2 = 0.f;
+    void Init(float hz, float sr)
+    {
+        const float w = 2.f * 3.14159265f * hz / sr;
+        const float cw = cosf(w), al = sinf(w) / (2.f * 0.70710678f);
+        const float a0 = 1.f + al;
+        b0 = (1.f + cw) * .5f / a0;
+        b1 = -(1.f + cw) / a0;
+        b2 = b0;
+        a1 = -2.f * cw / a0;
+        a2 = (1.f - al) / a0;
+        x1 = x2 = y1 = y2 = 0.f;
+    }
+    inline float Process(float x)
+    {
+        const float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        return y;
+    }
+};
 static constexpr float kKidMicMonitor    = 0.25f; // mic level in headphones while recording
 static constexpr float kKidLineGainRec   = 1.0f; // line-in record gain
 static constexpr float kKidLineMonitor   = 0.25f; // line-in level in headphones while recording
@@ -594,6 +618,7 @@ public:
         }
 
         dcblock_mic_.Init(samplerate);
+        mic_hp_.Init(80.f, samplerate);
         dcblock_line_l_.Init(samplerate);
         dcblock_line_r_.Init(samplerate);
 
@@ -1292,6 +1317,37 @@ public:
         return b >= 0 ? lfx_[b].amt[page % kFxPages] : fx_amount_[page % kFxPages];
     }
     inline void SetFxBypass(bool b) { fx_bypassed_ = b; }
+    // controls-63 (Dec 15, Steve: "it seems like the fact that you can save
+    // it means it should reset"): a sound brought to CHOMPI (or the
+    // theremin) starts dry. A kept sound's effect is already baked into its
+    // audio, so dry is its own effect. CHOMPI's effects only; a loop
+    // layer's are its own and stay.
+    void ResetSoundFx()
+    {
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
+        fx_page_ = 0;
+        fx_bypassed_ = false;
+        ResetFxParams();
+        chompi_fx_dial_ = .5f;
+    }
+    // ---- controls-63: the dry take kept beside the wet copy ----
+    // (Dec 15, Steve: "you could save original take and also cache fx in
+    // another copy", "in general we should save dry takes so we can always
+    // get back to original"). Knob 4's effect is the one edit a save
+    // renders into a sound's audio; trims, volume, the fades and knob 1
+    // are settings beside it. So a sound kept with an effect writes two
+    // files: key_N.wav, the wet copy the key plays, and key_N.dry, the
+    // take as it was (a WAV, with the knob 4 setting and the take's own
+    // trims in a "kmet" chunk). After the save CHOMPI goes on holding the
+    // dry take with knob 4 where it was; bringing the key back to CHOMPI
+    // reads key_N.dry, so turning knob 4 to dry gives the original.
+    // A sound kept dry is its own original: no .dry file. Long takes
+    // (from the card) still bake, as before.
+    inline void SetDryMem(int16_t* m) { dry_.Init(m, kKidSlotFrames); }
+    inline void SetChompiFxDial(float v) { chompi_fx_dial_ = v; }
+    inline uint32_t DryRestoreCount() const { return dry_restore_count_; }
+    inline float DryRestoreDial() const { return dry_restore_dial_; }
+    inline bool DryLoading() const { return dry_loading_; }
     inline bool GetFxBypass() const { return fx_bypassed_; }
     inline void SetMasterVol(float v) { master_vol_target_ = daisysp::fclamp(v, 0.f, 1.f) * kKidMasterGainCap; }
     inline void SetLoopVol(float v)   { loop_vol_target_ = daisysp::fclamp(v, 0.f, 1.f); }
@@ -1463,7 +1519,10 @@ public:
         if(slot < 0 || slot >= (int)kKidNumSlots || recording_ || store_active_
            || bake_kind_ == BakeKind::TEMP)
             return false;
-        return CopySlotToTemp(slot);
+        if(!CopySlotToTemp(slot))
+            return false;
+        BeginDryLoad(slot); // controls-63: its dry take, if it has one
+        return true;
     }
     bool CopySlotToTemp(int slot)
     {
@@ -1482,7 +1541,7 @@ public:
         // controls-38: a long key's copy plays from the key's own file.
         temp_long_ = slot_meta_[slot].file_frames > 0;
         temp_long_gen_ = temp_.gen;
-        snprintf(temp_file_, sizeof(temp_file_), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        SlotFile(slot, "wav", temp_file_, sizeof(temp_file_));
         temp_vol_set_ = true; // keep its own volume when it's kept
         auto_trim_pending_ = false;
         selected_slot_ = slot;
@@ -2446,8 +2505,13 @@ public:
         if(threshold < max_peak * .05f) threshold = max_peak * .05f;
         if(threshold > max_peak * .25f) threshold = max_peak * .25f;
         if(threshold < .003f) threshold = .003f;
-        const float tail_level = (noise_floor * 2.f > max_peak * .01f)
-                                     ? noise_floor * 2.f : max_peak * .01f;
+        // controls-63 (Steve Dec 15: the hiss "amplifies toward the end"):
+        // the end stops once the decay is within 4x (12 dB) of the hiss,
+        // not 2x, so a fading note's last stretch of plain hiss is cut.
+        // A note still ringing well above the hiss is kept (the 1% of the
+        // peak floor below is unchanged).
+        const float tail_level = (noise_floor * 4.f > max_peak * .01f)
+                                     ? noise_floor * 4.f : max_peak * .01f;
 
         // Runs over the threshold, gaps < `gap` merged. Track the first
         // and second run from the front and the last two from the back,
@@ -2580,8 +2644,8 @@ public:
     //     slot volume stays 1.0, no change at all. Most normal
     //     recordings land here and are untouched.
     //   - Outside the deadband, the gain pulls the peak toward 0.5,
-    //     but clamped to [0.5, 3.0]: a quiet whisper (peak 0.1) is
-    //     lifted 3x to ~0.3 — louder, but still clearly quieter than
+    //     but clamped to [0.5, 2.0] (controls-63; was 3.0): a whisper (peak 0.1) is
+    //     lifted 2x to ~0.2 — louder, but still clearly quieter than
     //     a loud sound; a loud bang (peak 1.0) is cut to 0.5x — tamed,
     //     never silenced. A quiet sound never becomes as loud as a
     //     loud one, so the balance never surprises.
@@ -2593,7 +2657,10 @@ public:
     {
         if(peak >= 0.25f && peak <= 0.7f) return 1.f; // deadband
         if(peak <= 0.f) return 1.f; // silence: nothing to balance
-        return daisysp::fclamp(0.5f / peak, 0.5f, 3.f);
+        // controls-63 (Steve Dec 15, a quiet uke take was "really loud"
+        // and hissy: "build it all"): a quiet take is lifted at most 2x
+        // (was 3x), so its hiss is lifted less.
+        return daisysp::fclamp(0.5f / peak, 0.5f, 2.f);
     }
 
     // ---- looper ---------------------------------------------------------------
@@ -4450,18 +4517,49 @@ public:
     // or the song has ended and all of it is on the card, land it.
     KID_SMALL void PollLong()
     {
+        // controls-63: a failure's log line waits until the card takes it
+        // (a try every half second, for ten seconds).
+        if(lt_log_tries_ > 0 && (int32_t)(daisy::System::GetNow() - lt_log_at_) >= 0)
+        {
+            lt_log_tries_ = AppendLog(lt_log_, true) ? 0 : lt_log_tries_ - 1;
+            lt_log_at_ = daisy::System::GetNow() + 500;
+        }
         const uint8_t mode = lt_mode_;
         if(mode == 0 || (mode == 1 && !lt_spill_ && !lt_end_))
             return;
         UINT bw = 0;
+        // controls-63: after a write error, try again from the last sync
+        // every 50 ms, three times, before giving up.
+        if(lt_broken_)
+        {
+            if((int32_t)(daisy::System::GetNow() - lt_retry_at_) < 0)
+                return;
+            const FRESULT rr = LtRecover();
+            if(rr == FR_OK)
+            {
+                lt_broken_ = false;
+                AppendLog(mode == 2 ? "song: write error, retried\r\n" : "long take: write error, retried\r\n", true);
+            }
+            else if(lt_retries_ >= 3)
+                return LtFail("retry", rr, 0);
+            else
+                lt_retry_at_ = daisy::System::GetNow() + 50;
+            return;
+        }
         if(!lt_open_)
         {
             f_unlink(kLtTmp);
-            if(f_open(&lt_file_, kLtTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
-                return LtFail();
+            const FRESULT fo = f_open(&lt_file_, kLtTmp, FA_CREATE_ALWAYS | FA_WRITE);
+            if(fo != FR_OK)
+                return LtFail("open", fo, 0);
             WriteWavHeader(&lt_file_, 0);
+            f_sync(&lt_file_);
             lt_open_ = true;
             lt_out_ = 0;
+            lt_sync_out_ = 0;
+            lt_sync_r_ = lt_r_;
+            lt_retries_ = 0;
+            lt_broken_ = false;
         }
         // A take: its first 7 s from RAM, then the ring.
         const size_t head = mode == 1 ? lt_base_ : 0;
@@ -4491,12 +4589,32 @@ public:
         }
         if(n > 0)
         {
-            if(f_write(&lt_file_, src, n * 4, &bw) != FR_OK || bw != n * 4)
-                return LtFail();
-            PeakScan(lt_pk_, src, n, lt_out_);
-            lt_out_ += n;
-            if(!from_ram)
-                lt_r_ = lt_r_ + n;
+            FRESULT fw = f_write(&lt_file_, src, n * 4, &bw);
+            if(fw == FR_OK && bw == n * 4)
+            {
+                PeakScan(lt_pk_, src, n, lt_out_);
+                lt_out_ += n;
+                if(!from_ram)
+                    lt_r_ = lt_r_ + n;
+                // controls-63: about once a second the card's directory
+                // catches up, so a write error can go back to here.
+                if(lt_out_ - lt_sync_out_ < (uint32_t)sr_)
+                    return;
+                fw = f_sync(&lt_file_);
+                if(fw == FR_OK)
+                {
+                    lt_sync_out_ = lt_out_;
+                    lt_sync_r_ = lt_r_;
+                    return;
+                }
+            }
+            // controls-63 (Steve Dec 15: the song's card write failed with
+            // a loop playing): a write error gets three more tries from
+            // the last synced point, while the ring still holds it.
+            if(fw == FR_OK || lt_w_ - lt_sync_r_ >= kKidLongRingFrames)
+                return LtFail("write", fw, bw);
+            lt_broken_ = true;
+            lt_retry_at_ = daisy::System::GetNow() + 50;
             return;
         }
         // All of it is on the card: the header gets its length, and it
@@ -4507,8 +4625,11 @@ public:
         lt_open_ = false;
         CloseSlotStreams(kKidTempTag);
         f_unlink(kLtWav);
-        if(!ok || f_rename(kLtTmp, kLtWav) != FR_OK)
-            return LtFail();
+        if(!ok)
+            return LtFail("close", FR_DISK_ERR, 0);
+        const FRESULT fr = f_rename(kLtTmp, kLtWav);
+        if(fr != FR_OK)
+            return LtFail("rename", fr, 0);
         LtLand(lt_out_);
     }
 private:
@@ -4521,6 +4642,7 @@ private:
         lt_out_ = 0;
         lt_spill_ = false;
         lt_end_ = false;
+        lt_broken_ = false;
         memset(lt_pk_, 0, sizeof(lt_pk_));
     }
     inline bool LtPush(int16_t l, int16_t r)
@@ -4561,9 +4683,51 @@ private:
         return true;
     }
   private:
-    KID_SMALL void LtFail()
+    // Reopens the file and cuts it back to the last synced point; the
+    // writes after it come again from the ring (or a take's RAM head).
+    KID_SMALL FRESULT LtRecover()
+    {
+        lt_retries_++;
+        if(lt_w_ - lt_sync_r_ >= kKidLongRingFrames)
+            return FR_DENIED; // the ring has moved on
+        f_close(&lt_file_);
+        FRESULT fr = f_open(&lt_file_, kLtTmp, FA_OPEN_EXISTING | FA_WRITE);
+        if(fr != FR_OK)
+            return fr;
+        fr = f_lseek(&lt_file_, 44 + (FSIZE_t)lt_sync_out_ * 4);
+        if(fr == FR_OK)
+            fr = f_truncate(&lt_file_);
+        if(fr != FR_OK)
+        {
+            f_close(&lt_file_);
+            lt_open_ = false;
+            return fr;
+        }
+        lt_out_ = lt_sync_out_;
+        lt_r_ = lt_sync_r_;
+        return FR_OK;
+    }
+    // controls-63 (Steve Dec 15: the song's card write failed with a loop
+    // playing): one line in kid_log.txt, always, with the step, FatFS's
+    // code, how far it got and the card's free space, so the cause can be
+    // read off the card.
+    KID_SMALL void LtFail(const char* step, int fr, uint32_t bw)
     {
         const uint8_t mode = lt_mode_;
+        {
+            DWORD fre = 0;
+            FATFS* fs = nullptr;
+            const bool got = f_getfree("", &fre, &fs) == FR_OK && fs != nullptr;
+            const unsigned long free_mb = got ? (unsigned long)(((uint64_t)fre * fs->csize * 512u) >> 20) : 0ul;
+            const unsigned long tenths = (unsigned long)(lt_w_ * 10ull / (uint32_t)sr_);
+            char* line = lt_log_;
+            snprintf(line, sizeof(lt_log_), "%s: %s failed, code %d, this write %lu B, %lu B on card, %lu.%lu s in, %lu MB free%s\r\n",
+                     mode == 2 ? "song" : "long take", step, fr, (unsigned long)bw,
+                     (unsigned long)(lt_out_ * 4), tenths / 10, tenths % 10, free_mb,
+                     got ? "" : " (?)");
+            lt_log_tries_ = 20;
+            lt_log_at_ = daisy::System::GetNow();
+        }
         recording_ = false;
         lt_end_ = true;
         if(lt_open_) f_close(&lt_file_);
@@ -4574,6 +4738,7 @@ private:
         lt_fail_until_ = daisy::System::GetNow() + kFaultMs;
         lt_fail_song_ = mode == 2;
         lt_mode_ = 0;
+        lt_broken_ = false;
         lt_spill_ = false;
         lt_end_ = false;
         if(mode == 1)
@@ -4668,7 +4833,7 @@ public:
     {
         if(slot < 0 || slot >= (int)kKidNumSlots) return -1;
         char name[16];
-        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        SlotFile(slot, "wav", name, sizeof(name));
         return ClaimStreamFile(name, slot);
     }
     // controls-38: any file, tagged (a slot, or kKidTempTag for CHOMPI's
@@ -4918,19 +5083,10 @@ public:
             {
                 if(fno.fattrib & AM_DIR)
                     continue;
-                // Expect "kid_NN.wav" (or "KID_NN.WAV"): parse the number.
-                const char* n = fno.fname;
-                if((n[0] == 'k' || n[0] == 'K')
-                   && (n[1] == 'i' || n[1] == 'I')
-                   && (n[2] == 'd' || n[2] == 'D')
-                   && n[3] == '_'
-                   && n[4] >= '0' && n[4] <= '9'
-                   && n[5] >= '0' && n[5] <= '9')
-                {
-                    const int s = (n[4] - '0') * 10 + (n[5] - '0') - 1;
-                    if(s >= 0 && s < (int)kKidNumSlots)
-                        load_exists_ |= (1u << s);
-                }
+                // controls-63: "key_2_3.wav" (any case) is that key's.
+                const int s = SlotFromFileName(fno.fname);
+                if(s >= 0)
+                    load_exists_ |= (1u << s);
             }
             f_closedir(&dir);
         }
@@ -4956,7 +5112,7 @@ public:
                 return false;
             }
             char name[16];
-            snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(load_slot_ + 1));
+            SlotFile(load_slot_, "wav", name, sizeof(name));
             if(f_open(&load_file_, name, FA_READ) != FR_OK)
             {
                 // File vanished between the scan and the open (or the
@@ -5048,7 +5204,7 @@ public:
     // page blinks the key red, slowly, for kFaultMs. The sample still
     // plays from RAM, but it won't survive a power cycle.
     static constexpr uint32_t kStoreOkMs = 2000;
-    static constexpr uint32_t kFaultMs = 1800;
+    static constexpr uint32_t kFaultMs = 1000; // controls-63: five quick red blinks (was three slow, 1.8 s)
     static constexpr uint32_t kStoreFailMs = kFaultMs;
     inline StoreResult GetStoreResult(int* slot, uint32_t* until) const
     {
@@ -5124,6 +5280,7 @@ public:
         // Over a sound: its file is moved out of the way first.
         if(SlotHasRecording(slot))
             MoveSlotAside(slot);
+        DropDry(slot); // controls-63: a dry take left from before goes
         if(store_kind_ == StoreKind::TEMP)
         {
             // Mic recording: RAM-loaded. Copy to the slot, inherit the temp's
@@ -5165,6 +5322,9 @@ public:
             store_src_offset_ = 0;
             store_total_frames_ = frames;
             lay_store_ = false;
+            if(dry_stashed_ && !TempLong())
+                RestoreDryToTemp(); // controls-63: CHOMPI keeps the dry take
+            dry_stashed_ = false;
             if(TempLong())
                 return BeginLongStore(slot);
         }
@@ -5214,8 +5374,8 @@ public:
         // Write the WAV in the background (tmp file, then rename, so a power
         // cut mid-write can never corrupt the previous good file).
         char tmp[16], name[16];
-        snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(slot + 1));
-        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        SlotFile(slot, "tmp", tmp, sizeof(tmp));
+        SlotFile(slot, "wav", name, sizeof(name));
         strcpy(store_final_name_, name);
         store_t0_ = daisy::System::GetNow();
         if(f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
@@ -5267,8 +5427,9 @@ public:
     // still on the older file lets go of CHOMPI. Nothing brings it back.
     void MoveSlotAside(int slot)
     {
+        DropDry(slot); // controls-63
         char name[16];
-        snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+        SlotFile(slot, "wav", name, sizeof(name));
         CloseSlotStreams(slot);
         if(TempLong())
         {
@@ -5336,9 +5497,16 @@ public:
         // mixdown the key plays is rendered with them.
         if(store_request_kind_ == StoreRequest::KEEP && !store_bake_checked_)
         {
+            if(dry_writing_ || dry_write_pending_)
+                return false; // controls-63: the last dry take is still going out
+            AbortDryLoad();
             store_bake_checked_ = true;
+            dry_stashed_ = false;
             if(!store_keep_loop_ && RequestBake(BakeKind::TEMP))
+            {
+                StashDry(); // controls-63: the take before the bake
                 return false;
+            }
             if(store_keep_loop_ && StartMixJob())
                 return false;
         }
@@ -5361,6 +5529,7 @@ public:
     {
         PollLoopReopen(); // controls-26: a loop key read back runs here too
         PollLong();       // controls-38: a long take or the song, to the card
+        PollDryLoad();    // controls-63: a brought key's dry take
         if(!store_active_)
             return true;
         if(lay_phase_)
@@ -5387,11 +5556,12 @@ public:
             {
                 f_close(&store_file_);
                 char tmp[16];
-                snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+                SlotFile(store_slot_, "tmp", tmp, sizeof(tmp));
                 f_unlink(tmp);
                 store_active_ = false;
                 store_kind_ = StoreKind::NONE;
                 lay_store_ = false;
+                dry_writing_ = dry_write_pending_ = false;
                 SetStoreResult(StoreResult::FAIL, store_slot_,
                                daisy::System::GetNow() + kStoreFailMs);
                 return true;
@@ -5406,7 +5576,7 @@ public:
             // Atomic-ish publish: the tmp file becomes the slot file.
             f_unlink(store_final_name_);
             char tmp[16];
-            snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+            SlotFile(store_slot_, "tmp", tmp, sizeof(tmp));
             f_rename(tmp, store_final_name_);
             store_wav_ms_ = daisy::System::GetNow() - store_t0_;
             // controls-26: a loop goes on to write its layers.
@@ -5419,6 +5589,15 @@ public:
                 LayName(lay, store_slot_);
                 f_unlink(lay);
             }
+            // controls-63: a sound kept with an effect then writes its
+            // dry take (key_N.dry) from the stash.
+            if(dry_write_pending_)
+            {
+                dry_write_pending_ = false;
+                if(BeginDryWrite())
+                    return false;
+            }
+            dry_writing_ = false;
             FinishStore();
             return true;
         }
@@ -5432,9 +5611,8 @@ public:
     KID_SMALL bool BeginLongStore(int slot)
     {
         char tmp[16];
-        snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(slot + 1));
-        snprintf(store_final_name_, sizeof(store_final_name_), "kid_%02d.wav",
-                 (int)(uint8_t)(slot + 1));
+        SlotFile(slot, "tmp", tmp, sizeof(tmp));
+        SlotFile(slot, "wav", store_final_name_, sizeof(store_final_name_));
         store_t0_ = daisy::System::GetNow();
         const bool fx = FxIsOn() && !fx_on_loop_;
         CloseSlotStreams(kKidTempTag);
@@ -5572,7 +5750,7 @@ public:
         f_lseek(&store_file_, 0);
         WriteWavHeader(&store_file_, total);
         char tmp[16];
-        snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+        SlotFile(store_slot_, "tmp", tmp, sizeof(tmp));
         if(f_close(&store_file_) != FR_OK)
             return LongStoreFail(false);
         f_unlink(store_final_name_);
@@ -5613,7 +5791,7 @@ public:
             f_close(&load_file_);
             f_close(&store_file_);
             char tmp[16];
-            snprintf(tmp, sizeof(tmp), "kid_%02d.tmp", (int)(uint8_t)(store_slot_ + 1));
+            SlotFile(store_slot_, "tmp", tmp, sizeof(tmp));
             f_unlink(tmp);
         }
         slot_meta_[store_slot_].file_frames = 0;
@@ -5690,9 +5868,45 @@ public:
         static const float k[6] = {1.f, 2.f, .5f, -1.f, -2.f, -.5f};
         return c < 6 ? k[c] : 1.f;
     }
+    // controls-63 (Steve Dec 15: "let's number the wavs so we can find
+    // them again. the white keys have numbers. so let's use those numbers
+    // for the slots. for black keys, maybe do 2_3"): a key's files are
+    // named for the number printed on it, key_1.wav to key_15.wav, a black
+    // key by the two white keys around it (key_2_3.wav). The old
+    // kid_NN.wav files aren't read or touched (no migration, his call).
+    static const char* SlotKeyName(int slot)
+    {
+        static const char* const kNames[kKidNumSlots] = {
+            "1", "1_2", "2", "2_3", "3", "4", "4_5", "5", "5_6", "6", "6_7", "7",
+            "8", "8_9", "9", "9_10", "10", "11", "11_12", "12", "12_13", "13", "13_14", "14", "15"};
+        return (slot >= 0 && slot < (int)kKidNumSlots) ? kNames[slot] : "x";
+    }
+    static void SlotFile(int slot, const char* ext, char* out, size_t n)
+    {
+        snprintf(out, n, "key_%s.%s", SlotKeyName(slot), ext);
+    }
+    // The slot whose file this is ("key_2_3.wav", any case), else -1.
+    static int SlotFromFileName(const char* f)
+    {
+        for(int s = 0; s < (int)kKidNumSlots; s++)
+        {
+            char want[16];
+            SlotFile(s, "wav", want, sizeof(want));
+            int i = 0;
+            for(; want[i] != 0; i++)
+            {
+                char c = f[i];
+                if(c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                if(c != want[i]) break;
+            }
+            if(want[i] == 0 && f[i] == 0)
+                return s;
+        }
+        return -1;
+    }
     static void LayName(char* out, int slot)
     {
-        snprintf(out, 16, "kid_%02d.lay", (int)(uint8_t)(slot + 1));
+        SlotFile(slot, "lay", out, 16);
     }
     // The key's file (and its layers) are on the card: save the metadata.
     // If it can't be written, the save failed as far as a power cycle is
@@ -5735,7 +5949,7 @@ public:
     // The layer store's files: the key's.
     void LayStoreNames(char* tmp, char* lay) const
     {
-        snprintf(tmp, 16, "kid_%02d.lyt", (int)(uint8_t)(store_slot_ + 1));
+        SlotFile(store_slot_, "lyt", tmp, 16);
         LayName(lay, store_slot_);
     }
     bool BeginLayerStore()
@@ -5945,7 +6159,7 @@ public:
         {
             // No layers kept (a loop key from before controls-26): the mix
             // comes back as the first loop, one level.
-            snprintf(name, sizeof(name), "kid_%02d.wav", (int)(uint8_t)(slot + 1));
+            SlotFile(slot, "wav", name, sizeof(name));
             uint32_t bytes = 0;
             if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
             {
@@ -6166,7 +6380,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-43";
+    static constexpr const char* kKidFwTag = "controls-63";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -6373,24 +6587,26 @@ public:
     }
     // A short text log on the card (kid_log.txt), for problems that are
     // otherwise invisible. Capped at 16 KB. Main loop only.
-    void AppendLog(const char* line)
+    bool AppendLog(const char* line, bool always = false)
     {
+        (void)always;
 #if !KID_LOG
-        (void)line;
-        return;
+        if(!always)
+            return true;
 #endif
         FIL& f = log_file_;
         if(f_open(&f, "kid_log.txt", FA_OPEN_ALWAYS | FA_WRITE) != FR_OK)
-            return;
+            return false;
+        bool ok = true;
         if(f_size(&f) < 16384)
         {
             f_lseek(&f, f_size(&f));
             const UINT n = (UINT)strlen(line);
             UINT bw = 0;
             memcpy(log_buf_, line, n < sizeof(log_buf_) ? n : sizeof(log_buf_));
-            f_write(&f, log_buf_, n < sizeof(log_buf_) ? n : sizeof(log_buf_), &bw);
+            ok = f_write(&f, log_buf_, n < sizeof(log_buf_) ? n : sizeof(log_buf_), &bw) == FR_OK;
         }
-        f_close(&f);
+        return f_close(&f) == FR_OK && ok;
     }
     // kid_meta.dat, or kid_meta.tmp if a save was cut off between
     // removing the old file and renaming the new one (the tmp was
@@ -6960,6 +7176,11 @@ public:
         const bool rec_on = loop_state_ == KidLoopState::RECORDING
                          || loop_state_ == KidLoopState::OVERDUBBING;
         const float rec_top = loop_state_ == KidLoopState::RECORDING ? 1.f : kRecTop;
+        // controls-63: the limiter aims 2% under the top. A crest still
+        // rising while the gain comes down could overshoot its aim by a
+        // hair and touch the clamp for a few samples (seen once the mic's
+        // hum cut changed a take's shape).
+        const float rec_aim = rec_top * .98f;
         if(rec_on)
             for(size_t i = 0; i < size; i++)
             {
@@ -6967,7 +7188,7 @@ public:
                 if(a >= loop_rec_env_) { loop_rec_env_ = a; loop_rec_hold_ = kRecHold; }
                 else if(loop_rec_hold_ > 0) loop_rec_hold_--;
                 else loop_rec_env_ *= kRecRelease;
-                const float t = loop_rec_env_ > rec_top ? rec_top / loop_rec_env_ : 1.f;
+                const float t = loop_rec_env_ > rec_aim ? rec_aim / loop_rec_env_ : 1.f;
                 loop_rec_g_ = t < loop_rec_g_ ? fmaxf(t, loop_rec_g_ - 1.f / (float)kRecAhead) : t;
                 const int j = loop_rec_at_;
                 const float dl = loop_rec_dl_[j][0], dr = loop_rec_dl_[j][1];
@@ -7133,8 +7354,10 @@ public:
                 }
                 else
                 {
+                    // controls-63: below 80 Hz cut (the CHOMPI's own hum
+                    // near 57 Hz, heard in every take, even silence).
                     in_l[i] = in_r[i] =
-                        dcblock_mic_.Process(in[0][i] * kKidMicGain);
+                        mic_hp_.Process(dcblock_mic_.Process(in[0][i] * kKidMicGain));
                 }
             }
         }
@@ -8716,8 +8939,10 @@ private:
     // Walks RIFF chunks; finds fmt (must be PCM 16-bit stereo 48 kHz) and data.
     // Leaves the file positioned at the start of the data chunk.
     // Returns false if the file isn't a WAV we can play.
-    bool ParseWavHeader(FIL* f, uint32_t* data_bytes)
+    bool ParseWavHeader(FIL* f, uint32_t* data_bytes, void* kmet = nullptr,
+                        uint32_t kmet_size = 0, bool* got_kmet = nullptr)
     {
+        if(got_kmet) *got_kmet = false;
         uint8_t hdr[12];
         UINT br = 0;
         if(f_read(f, hdr, 12, &br) != FR_OK || br < 12)
@@ -8752,6 +8977,14 @@ private:
                 *data_bytes = size;
                 have_data = true;
             }
+            else if(kmet != nullptr && size == kmet_size && memcmp(ch, "kmet", 4) == 0)
+            {
+                // controls-63: a dry take's knob 4 setting and trims.
+                if(f_read(f, kmet, size, &br) != FR_OK || br < size)
+                    return false;
+                if(size & 1) f_lseek(f, f_tell(f) + 1);
+                if(got_kmet) *got_kmet = true;
+            }
             else
             {
                 // Skip unknown chunk (chunks are word-aligned).
@@ -8761,6 +8994,193 @@ private:
         }
         return have_fmt && have_data;
     }
+
+    // ---- controls-63: the dry take (see SetDryMem) ----
+    struct __attribute__((packed)) KidDryChunk
+    {
+        float   dial;        // knob 4's dial when kept (.5 = dry)
+        float   sound_start, sound_end, start_trim, end_trim;
+        uint8_t has_pitch;
+        uint8_t reserved[3];
+        float   pitch_freq, pitch_cents, attack, decay;
+        float   wave_peaks[kKidWaveSlices];
+    };
+    void DropDry(int slot)
+    {
+        if(dry_loading_ && dry_load_slot_ == slot) AbortDryLoad();
+        char d[16];
+        SlotFile(slot, "dry", d, sizeof(d));
+        f_unlink(d);
+    }
+    void StashDry()
+    {
+        if(dry_.mem == nullptr || temp_.Empty() || TempLong()) return;
+        const size_t n = temp_.Length() < dry_.capacity_frames ? temp_.Length() : dry_.capacity_frames;
+        std::copy(&temp_.mem[0], &temp_.mem[n * 2], &dry_.mem[0]);
+        dry_.length_frames = n;
+        dry_meta_ = temp_meta_;
+        for(int p = 0; p < kFxPages; p++) dry_amt_[p] = fx_amount_[p];
+        dry_dial_ = chompi_fx_dial_;
+        dry_stashed_ = true;
+    }
+    // After the wet copy went to the key: CHOMPI back on the dry take,
+    // with the effect it had (the key plays the wet copy).
+    void RestoreDryToTemp()
+    {
+        temp_.Clear();
+        const size_t n = dry_.Length();
+        std::copy(&dry_.mem[0], &dry_.mem[n * 2], &temp_.mem[0]);
+        temp_.length_frames = n;
+        const float vol = temp_meta_.volume;
+        temp_meta_ = dry_meta_;
+        temp_meta_.volume = vol;
+        temp_meta_.source = KidSlotSource::EMPTY;
+        for(int p = 0; p < kFxPages; p++) fx_amount_[p] = dry_amt_[p];
+        chompi_fx_dial_ = dry_dial_;
+        dry_restore_dial_ = dry_dial_;
+        dry_restore_count_++;
+        dry_write_pending_ = true;
+    }
+    bool BeginDryWrite()
+    {
+        if(dry_.mem == nullptr || dry_.Empty()) return false;
+        char tmp[16];
+        SlotFile(store_slot_, "tmp", tmp, sizeof(tmp));
+        SlotFile(store_slot_, "dry", store_final_name_, sizeof(store_final_name_));
+        if(f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+            return false;
+        KidDryChunk c;
+        memset(&c, 0, sizeof(c));
+        c.dial = dry_dial_;
+        c.sound_start = dry_meta_.sound_start;
+        c.sound_end = dry_meta_.sound_end;
+        c.start_trim = dry_meta_.start_trim;
+        c.end_trim = dry_meta_.end_trim;
+        c.has_pitch = dry_meta_.has_pitch ? 1 : 0;
+        c.pitch_freq = dry_meta_.pitch_freq;
+        c.pitch_cents = dry_meta_.pitch_cents;
+        c.attack = dry_meta_.attack;
+        c.decay = dry_meta_.decay;
+        for(size_t i = 0; i < kKidWaveSlices; i++) c.wave_peaks[i] = dry_meta_.wave_peaks[i];
+        const uint32_t data_bytes = (uint32_t)(dry_.Length() * 4);
+        uint8_t hdr[36];
+        memcpy(hdr, "RIFF", 4);
+        WriteU32(hdr + 4, 4 + 24 + 8 + (uint32_t)sizeof(c) + 8 + data_bytes);
+        memcpy(hdr + 8, "WAVE", 4);
+        memcpy(hdr + 12, "fmt ", 4);
+        WriteU32(hdr + 16, 16);
+        WriteU16(hdr + 20, 1);
+        WriteU16(hdr + 22, 2);
+        WriteU32(hdr + 24, 48000);
+        WriteU32(hdr + 28, 48000 * 4);
+        WriteU16(hdr + 32, 4);
+        WriteU16(hdr + 34, 16);
+        UINT bw = 0;
+        f_write(&store_file_, hdr, 36, &bw);
+        uint8_t ch[8];
+        memcpy(ch, "kmet", 4);
+        WriteU32(ch + 4, (uint32_t)sizeof(c));
+        f_write(&store_file_, ch, 8, &bw);
+        f_write(&store_file_, &c, sizeof(c), &bw);
+        memcpy(ch, "data", 4);
+        WriteU32(ch + 4, data_bytes);
+        f_write(&store_file_, ch, 8, &bw);
+        store_src_ = &dry_;
+        store_src_offset_ = 0;
+        store_total_frames_ = dry_.Length();
+        store_frames_written_ = 0;
+        dry_writing_ = true;
+        return true;
+    }
+    void AbortDryLoad()
+    {
+        if(!dry_loading_) return;
+        f_close(&dry_file_);
+        dry_loading_ = false;
+    }
+    void BeginDryLoad(int slot)
+    {
+        AbortDryLoad();
+        if(dry_.mem == nullptr || dry_writing_ || dry_write_pending_ || TempLong()) return;
+        char n[16];
+        SlotFile(slot, "dry", n, sizeof(n));
+        if(f_open(&dry_file_, n, FA_READ) != FR_OK) return;
+        uint32_t bytes = 0;
+        bool got = false;
+        if(!ParseWavHeader(&dry_file_, &bytes, &dry_chunk_, (uint32_t)sizeof(dry_chunk_), &got) || !got)
+        {
+            f_close(&dry_file_);
+            return;
+        }
+        dry_load_total_ = bytes / 4;
+        if(dry_load_total_ > dry_.capacity_frames) dry_load_total_ = dry_.capacity_frames;
+        dry_load_done_ = 0;
+        dry_load_slot_ = slot;
+        dry_load_gen_ = temp_.gen;
+        dry_loading_ = true;
+    }
+    // A chunk a main-loop pass; then CHOMPI swaps to the dry take and the
+    // page puts knob 4 on its effect. Dropped if CHOMPI moved on (a new
+    // take, another key) or knob 4 was turned meanwhile.
+    void PollDryLoad()
+    {
+        if(!dry_loading_) return;
+        if(temp_.gen != dry_load_gen_ || GetTempOrigin() != dry_load_slot_ || recording_
+           || IsBaking() || fabsf(chompi_fx_dial_ - .5f) > 1e-4f)
+        {
+            AbortDryLoad();
+            return;
+        }
+        const size_t left = dry_load_total_ - dry_load_done_;
+        const size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
+        if(want > 0)
+        {
+            UINT br = 0;
+            if(f_read(&dry_file_, &dry_.mem[dry_load_done_ * 2], want * 4, &br) != FR_OK || br == 0)
+            {
+                AbortDryLoad();
+                return;
+            }
+            dry_load_done_ += br / 4;
+            if(dry_load_done_ < dry_load_total_) return;
+        }
+        f_close(&dry_file_);
+        dry_loading_ = false;
+        const size_t n = dry_load_done_;
+        if(n == 0) return;
+        StopAllVoices();
+        temp_waiting_ = false;
+        temp_.Clear();
+        std::copy(&dry_.mem[0], &dry_.mem[n * 2], &temp_.mem[0]);
+        temp_.length_frames = n;
+        const KidDryChunk& c = dry_chunk_;
+        temp_meta_.sound_start = c.sound_start;
+        temp_meta_.sound_end = c.sound_end;
+        temp_meta_.start_trim = c.start_trim;
+        temp_meta_.end_trim = c.end_trim;
+        temp_meta_.has_pitch = c.has_pitch != 0;
+        temp_meta_.pitch_freq = c.pitch_freq;
+        temp_meta_.pitch_cents = c.pitch_cents;
+        temp_meta_.attack = c.attack;
+        temp_meta_.decay = c.decay;
+        for(size_t i = 0; i < kKidWaveSlices; i++) temp_meta_.wave_peaks[i] = c.wave_peaks[i];
+        temp_waiting_ = true;
+        dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
+        dry_restore_count_++;
+    }
+    KidBuffer dry_;
+    KidSlotMeta dry_meta_;
+    float dry_amt_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
+    float dry_dial_ = .5f;
+    float chompi_fx_dial_ = .5f;
+    float dry_restore_dial_ = .5f;
+    uint32_t dry_restore_count_ = 0;
+    bool dry_stashed_ = false, dry_write_pending_ = false, dry_writing_ = false, dry_loading_ = false;
+    alignas(32) FIL dry_file_;
+    KidDryChunk dry_chunk_;
+    size_t dry_load_total_ = 0, dry_load_done_ = 0;
+    int dry_load_slot_ = -1;
+    uint32_t dry_load_gen_ = 0;
 
     void WriteWavHeader(FIL* f, size_t frames)
     {
@@ -9051,6 +9471,7 @@ private:
     DjFilter filter_;
     chompi::Warble warble_;
     daisysp::DcBlock dcblock_mic_;
+    KidHighPass mic_hp_; // controls-63: 80 Hz, mic only
     daisysp::DcBlock dcblock_line_l_;
     daisysp::DcBlock dcblock_line_r_;
     chompi::Limiter lim_l_, lim_r_;
@@ -9358,6 +9779,14 @@ private:
     size_t    lt_base_ = 0;           // a take's frames in RAM before the ring
     size_t    lt_out_ = 0;            // frames written to the file
     bool      lt_open_ = false;
+    uint32_t  lt_sync_out_ = 0;   // controls-63: frames on the card at the last sync
+    uint32_t  lt_sync_r_ = 0;     // ...and the ring's read point then
+    uint8_t   lt_retries_ = 0;
+    bool      lt_broken_ = false; // a write failed; LtRecover runs next
+    char      lt_log_[128] = {0}; // controls-63: the failure's log line, until written
+    uint8_t   lt_log_tries_ = 0;
+    uint32_t  lt_log_at_ = 0;
+    uint32_t  lt_retry_at_ = 0;
     bool      rec_long_ok_ = false;   // the next take may spill (hands-free)
     uint8_t   lt_pk_[kKidLongPeaks] = {};
     uint8_t   job_pk_[kKidLongPeaks + 16] = {};

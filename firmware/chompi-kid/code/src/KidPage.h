@@ -1255,6 +1255,7 @@ namespace chompi
             int dir = 0;
         };
         KnobSpin knob_spin_[6];
+        uint32_t seen_dry_restore_ = 0; // controls-63
         int knob_mult_ = 1; // the last turn's speed-up (1..4), for knob 1's note grid
         static const uint32_t kAccelResetMs = 200;
         // Speed knobs (1 and 5): .01 per click, but a third of that in the
@@ -2153,6 +2154,22 @@ namespace chompi
                 for(int p = 0; p < kFxPages; p++) fx_amount_pos_[p] = engine_->GetFxAmount(p);
                 enc_values_[3] = FxDialFromAmounts(fx_amount_pos_);
             }
+            // controls-63: CHOMPI back on a dry take (after a save, or a
+            // key's dry take read back): knob 4, and its light, on the
+            // effect it was kept with.
+            if(engine_->DryRestoreCount() != seen_dry_restore_)
+            {
+                seen_dry_restore_ = engine_->DryRestoreCount();
+                if(engine_->FxBuf() < 0)
+                {
+                    enc_values_[3] = engine_->DryRestoreDial();
+                    ApplyKnob(3);
+                }
+                last_trim_target_ = TrimTarget::NONE; // its own trims
+                SyncTrimKnobs();
+            }
+            if(engine_->FxBuf() < 0 && !engine_->IsBaking())
+                engine_->SetChompiFxDial(enc_values_[3]);
             // ---- a loop key landed back in the looper (controls-26) ----
             if(engine_->LoopReopenCount() != seen_reopen_count_)
             {
@@ -2489,6 +2506,7 @@ namespace chompi
                 engine_->SelectSlot(e); // an empty key: the theremin
             }
             SetKeysSpeedKnob(.5f);
+            ResetSoundFxDry(); // controls-63: the theremin starts dry
             ResetCommonPageState();
             HideTimingDisplay();
         }
@@ -2562,9 +2580,23 @@ namespace chompi
             return !engine_->SlotHasRecording(slot) && DarkKeyCount() <= 1;
         }
 
+        // controls-63: CHOMPI's effects back to dry, knob 4 (and its light)
+        // with them when it's on CHOMPI now; if it's on a loop layer it
+        // reads CHOMPI's dry effects when it comes back (FxKey changes).
+        void ResetSoundFxDry()
+        {
+            engine_->ResetSoundFx();
+            if(engine_->FxBuf() >= 0)
+                return;
+            for(int p = 0; p < kFxPages; p++)
+                fx_amount_pos_[p] = KidEngine::FxNeutral(p);
+            fx_page_ = 0;
+            enc_values_[3] = .5f; // the dial's dry middle
+        }
         void ApplySoundSettings(const KidSoundSettings& st)
         {
             SetKeysSpeedKnob(st.speed_knob);
+            ResetSoundFxDry();
             last_settings_ = CurrentSoundSettings();
             engine_->SetCurrentSettings(last_settings_);
         }
@@ -3630,7 +3662,7 @@ namespace chompi
         // kind of 500-like error that's not the users mistake") ----
         // Amber double blink on what he pressed: that did nothing (an
         // empty pad, nothing to save, the last dark key, a 10th layer,
-        // the loop busy). Slow red blink for kFaultMs on what's involved:
+        // the loop busy). Quick red blink for kFaultMs on what's involved:
         // something broke that isn't his fault (the card). Solid red is
         // recording only.
         struct Signal
@@ -3642,8 +3674,10 @@ namespace chompi
         Signal nope_, fault_;
         static constexpr float kNopeR = 1.f, kNopeG = .45f, kNopeB = 0.f; // amber
         static const uint32_t kNopeBlinkMs = 90;   // on, off, on, off: 360 ms
-        static const uint32_t kFaultOnMs = 400;    // red 400 ms, dark 200 ms, three times
-        static const uint32_t kFaultPeriodMs = 600; // (a 7 s take's last second flickers at 100 ms)
+        // controls-63 (Steve Dec 15: "faster flash and 5 times for error
+        // would be clearer"): red 120 ms, dark 80 ms, five times (1 s).
+        static const uint32_t kFaultOnMs = 120;
+        static const uint32_t kFaultPeriodMs = 200;
         void Nope(int led, bool pth)
         {
             nope_.led = led;
@@ -4566,8 +4600,8 @@ namespace chompi
             // the left LED to the right one as the loop runs from its start
             // to its end, then snaps back: it follows the loop's own
             // position, so it glides faster at a faster speed, and in
-            // reverse it runs right to left. Stopped or silent: both steady
-            // green.
+            // reverse it runs right to left. Stopped or silent: both dark
+            // (controls-63).
             r = kLoopR; g = kLoopG; b = kLoopB;
             if(LoopHeard())
             {
@@ -4589,8 +4623,11 @@ namespace chompi
             }
             else
             {
-                SetPthLedFloat(5, r, g, b);
-                SetPthLedFloat(6, r, g, b);
+                // controls-63 (Steve Dec 15: "if there's no loop playing,
+                // the lights above purple knob should be off, not bright
+                // green"): no loop, or a stopped one, leaves them dark.
+                SetPthLedFloat(5, 0.f, 0.f, 0.f);
+                SetPthLedFloat(6, 0.f, 0.f, 0.f);
             }
 
             // Knob 6 (volume): white = master, green = loop volume,
