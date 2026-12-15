@@ -1186,6 +1186,11 @@ public:
     static void InitReverb(daisysp::Reverb* r, float sr)
     {
         r->Init(sr);
+        // controls-57 (Steve Dec 15: "when first turn fx to left there's a
+        // lot of static but it goes away"): the reverb's memory isn't zeroed
+        // at power on (fast RAM the start-up code leaves as it was), so the
+        // first reverb turn played that leftover as noise until it rang out.
+        r->Clear();
         r->SetInputGain(.3f);
         r->SetLowpass(1.f);
         r->SetTime(kKidReverbTime);
@@ -1668,16 +1673,19 @@ public:
     // sound keeps it as a take: a kid's quick "press and shout". The tap's
     // own click (the first 0.3 s) and the release click (the last 0.1 s)
     // don't count, and the release click is cut off. Main loop.
-    KID_SMALL bool KeepLoudPreroll()
+    // controls-57: ignore > 0 (a press over a playing loop) also skips
+    // what the mic heard before the loop dipped, and cuts it from the take.
+    KID_SMALL bool KeepLoudPreroll(size_t ignore = 0)
     {
         if(!prerolling_ || hf_armed_ || recording_ || preroll_.mem == nullptr) return false;
+        const size_t skip = ignore > kHfIgnoreFrames ? ignore : (size_t)kHfIgnoreFrames;
         const size_t tail = (size_t)(sr_ * .1f);
         size_t len = preroll_.Length();
-        if(len <= kHfIgnoreFrames + tail) return false;
+        if(len <= skip + tail) return false;
         len -= tail;
         const int thr = (int)(kHfThreshold * 32767.f);
         bool loud = false;
-        for(size_t j = kHfIgnoreFrames * 2; j < len * 2 && !loud; j++)
+        for(size_t j = skip * 2; j < len * 2 && !loud; j++)
         {
             const int v = preroll_.mem[j];
             loud = v > thr || v < -thr;
@@ -1685,7 +1693,7 @@ public:
         if(!loud) return false;
         preroll_.length_frames = len;
         StartTempRecord(preroll_source_);
-        CutPressClick();
+        CutPressClick(ignore);
         StopTempRecord();
         return true;
     }
@@ -1697,17 +1705,20 @@ public:
     // it never comes here. Main loop: the ISR writes well past these.
     static constexpr size_t kPressClickFrames = 2880; // 60 ms
     static constexpr size_t kPressFadeFrames = 480;   // 10 ms
-    KID_SMALL void CutPressClick()
+    // controls-57: frames > 0 silences that much instead (a press over a
+    // playing loop: what the mic heard before the loop dipped), line-in too.
+    KID_SMALL void CutPressClick(size_t frames = 0)
     {
-        if(record_source_ != KidRecordSource::MIC
-           || temp_.Length() < kPressClickFrames + kPressFadeFrames)
+        const size_t cut = frames > 0 ? frames : kPressClickFrames;
+        if((frames == 0 && record_source_ != KidRecordSource::MIC)
+           || temp_.Length() < cut + kPressFadeFrames)
             return;
         int16_t* m = temp_.mem;
-        std::fill(m, m + kPressClickFrames * 2, (int16_t)0);
+        std::fill(m, m + cut * 2, (int16_t)0);
         for(size_t i = 0; i < kPressFadeFrames; i++)
         {
             const float g = (float)(i + 1) / (float)(kPressFadeFrames + 1);
-            int16_t* f = m + (kPressClickFrames + i) * 2;
+            int16_t* f = m + (cut + i) * 2;
             f[0] = (int16_t)(f[0] * g);
             f[1] = (int16_t)(f[1] * g);
         }
@@ -3849,14 +3860,31 @@ public:
         const int m = bfold_[b];
         if(L > 0 && m > 1)
         {
+            // controls-57 (Steve Dec 14: "still distorting on boomy samples
+            // when creating a layer on a loop"): a long ringing note runs
+            // past the layer's end and folds back onto its start, where the
+            // two add up. That sum was clipped flat. Now, if it would pass
+            // full scale, the whole layer is turned down just enough: one
+            // gain, no clipping.
             int16_t* s = lay_overdub_ + loop_start_frame_ * 2;
-            for(size_t i = L * 2; i < (size_t)m * L * 2; i++)
+            int32_t pk = 0;
+            for(size_t d = 0; d < L * 2; d++)
             {
-                const size_t d = i % (L * 2);
-                const int32_t v = (int32_t)s[d] + (int32_t)s[i];
-                s[d] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
-                s[i] = 0;
+                int32_t v = 0;
+                for(int k = 0; k < m; k++) v += s[d + (size_t)k * L * 2];
+                if(v < 0) v = -v;
+                if(v > pk) pk = v;
             }
+            const float g = pk > 32000 ? 32000.f / (float)pk : 1.f;
+            for(size_t d = 0; d < L * 2; d++)
+            {
+                int32_t v = 0;
+                for(int k = 0; k < m; k++) v += s[d + (size_t)k * L * 2];
+                const float x = (float)v * g;
+                s[d] = (int16_t)(x > 32767.f ? 32767.f : (x < -32768.f ? -32768.f : x));
+            }
+            for(size_t i = L * 2; i < (size_t)m * L * 2; i++)
+                s[i] = 0;
         }
         bfold_[b] = 0;
         bexp_[b] = bexpl_[b] = 0;
@@ -6903,6 +6931,7 @@ public:
 
         // --- master: the loop, with its echo (controls-36: the layers'
         // other effects are already on them) ---
+        StepLoopFxGate(size);
         RunLoopReverb(loop_l, loop_r, size); // before the echo clears the sends
         RunLoopEcho(loop_l, loop_r, size);
         // controls-51 (Steve Dec 14, finding 28): a CHOMPI press over the
@@ -8095,6 +8124,13 @@ private:
     void RunLoopReverb(float* ll, float* lr, size_t size)
     {
         if(lrev_ == nullptr || mix_job_) return;
+        if(LoopFxGateShut())
+        {
+            if(lrev_on_) lrev_->Clear(); // paused: the tail is gone, once
+            lrev_on_ = false;
+            lrev_tail_ = 0;
+            return;
+        }
         if(lrev_target_ > .001f)
             lrev_tail_ = (int32_t)(sr_ * 8.f);
         else if(lrev_tail_ <= 0)
@@ -8115,10 +8151,21 @@ private:
             float sl = i < lsend_n_ ? lrsend_l_[i] : 0.f;
             float sr = i < lsend_n_ ? lrsend_r_[i] : 0.f;
             lrev_->Process(&sl, &sr);
-            ll[i] += sl * out;
-            lr[i] += sr * out;
+            ll[i] += sl * out * lfx_gate_;
+            lr[i] += sr * out * lfx_gate_;
         }
     }
+    // controls-57 (Steve Dec 15: "pause loop causes echo"): while the loop
+    // is paused or winding down, its echo and reverb fade out in about
+    // 0.1 s and are cleared, so a pause is quiet and a resume starts with
+    // no old echo. Run once a block, before the reverb and echo.
+    void StepLoopFxGate(size_t size)
+    {
+        const bool paused = loop_state_ == KidLoopState::PAUSED || loop_pause_pending_;
+        const float step = (float)size / (sr_ * .1f);
+        lfx_gate_ = paused ? fmaxf(0.f, lfx_gate_ - step) : fminf(1.f, lfx_gate_ + step);
+    }
+    inline bool LoopFxGateShut() const { return lfx_gate_ <= 0.f; }
     // The loop's echo: what the layers sent this block, at the loop's
     // volume. It rings on 4 s after the last echo is turned down, then is
     // cleared (so turning one up later doesn't replay old audio).
@@ -8126,6 +8173,15 @@ private:
     void RunLoopEcho(float* ll, float* lr, size_t size)
     {
         if(!ldel_ok_) return;
+        if(LoopFxGateShut())
+        {
+            if(lbus_on_) ldel_.FullClear(); // paused: the echo is gone, once
+            lbus_on_ = false;
+            lbus_lvl_ = 0.f;
+            lbus_tail_ = 0;
+            lsend_n_ = 0;
+            return;
+        }
         if(lbus_target_ > .001f)
             lbus_tail_ = (int32_t)(sr_ * 4.f);
         else if(lbus_tail_ <= 0)
@@ -8156,8 +8212,8 @@ private:
                 (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                 (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
             ldel_.Write(w);
-            ll[i] += dl * out;
-            lr[i] += dr * out;
+            ll[i] += dl * out * lfx_gate_;
+            lr[i] += dr * out * lfx_gate_;
         }
         lsend_n_ = 0;
     }
@@ -9040,6 +9096,7 @@ private:
     float    lrev_target_ = 0.f;
     int32_t  lrev_tail_ = 0;
     bool     lrev_on_ = false;
+    float    lfx_gate_ = 1.f; // controls-57: loop echo/reverb, 0 while paused
     size_t   lsend_n_ = 0;
     float    lbus_lvl_ = 0.f, lbus_target_ = 0.f;
     int32_t  lbus_tail_ = 0;

@@ -2575,8 +2575,13 @@ static void Controls40(){
   Tap(PLAY); Wait(700);
   Check(eng->IsLoopPlaying() && LoopHeard(), "blue brings it back");
   ArmHF(); Wait(100);
-  Check(eng->IsHandsFreeArmed() && eng->preroll_source_ == KidRecordSource::RESAMPLE, "hands-free over a loop still resamples it (no mic)");
-  Tap(CHOMPI); Wait(100);
+  // controls-57 (Steve Dec 14: "if loop is playing and you triple click to
+  // record a sound, loop doesn't stop"): it stops and the mic listens.
+  Wait(400);
+  Check(eng->IsHandsFreeArmed() && eng->preroll_source_ == KidRecordSource::MIC && eng->IsLoopPaused(),
+        "hands-free over a loop stops the loop and listens to the mic");
+  Tap(CHOMPI); Wait(300);
+  Check(!eng->IsHandsFreeArmed() && eng->IsLoopPlaying() && LoopHeard(), "disarmed: the loop comes back");
 
   // controls-41: no undo. A take thrown off CHOMPI is gone.
   PowerOn(false);
@@ -3613,6 +3618,122 @@ static std::vector<int16_t> LayerNote(float vol){
   for(size_t f = 0; f < L; f++) v[f] = m[(eng->loop_start_frame_ + f) * 2];
   return v;
 }
+// controls-57 (Steve Dec 14: "still distorting on boomy samples when creating
+// a layer on a loop"): a long low note played late in a 1-bar layer rings past
+// its end and folds onto its start. That sum was clipped flat.
+static void Boomy57(){
+  printf("--- a boomy note that rings past a layer's end isn't clipped (controls-57) ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  hz = 55.f; RecordWith(ToneAt, 2000); hz = 0;
+  eng->temp_meta_.volume = 3.f;
+  eng->SetLoopBars(1);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  const size_t W = eng->LoopWidth();
+  Wait(450); Tap(LOOP);
+  for(int i=0;i<10000;i++){ const double q=(eng->loop_pos_-(double)eng->loop_start_frame_)/(double)W; if(q>.6) break; Wait(1); }
+  Press(Key(7)); Wait(300); Release(Key(7));
+  for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1); Wait(100);
+  const int n = eng->GetLoopLayerCount();
+  const int16_t* m = eng->GetLoopLevelMem(n - 1);
+  int pk = 0, flat = 0;
+  for(size_t f = 0; f < W * 2; f++){ const int v = abs(m[eng->loop_start_frame_ * 2 + f]); if(v > pk) pk = v; if(v >= 32700) flat++; }
+  printf("  layer peak %.3f, samples at the top %d\n", pk / 32768.f, flat);
+  Check(n == 2 && eng->GetLayerBars(1) == 1 && pk > 16000 && flat == 0, "the layer is turned down to fit, not clipped");
+}
+// controls-57 (Dec 15, Steve: "pause loop causes echo"): a layer with echo
+// and reverb; blue pauses. The loop's echo and reverb fade out and clear
+// at once: the pause is quiet, and the resume has no old echo in it.
+static void Pause57(){
+  printf("--- a pause is quiet: the loop's echo and reverb stop with it (controls-57) ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 2, "(a loop and one layer)");
+  DialTo(0, .8f); Wait(5000);
+  Check(eng->lbus_on_ && eng->lbus_lvl_ > .05f, "(the newest layer's echo rings)");
+  std::vector<float> c; cap = &c;
+  Tap(PLAY); Wait(1500); cap = nullptr;
+  float late = 0; for(size_t i = 4800 * 7; i < c.size(); i++) late = fmaxf(late, fabsf(c[i]));
+  printf("  after 0.7 s paused: peak %.5f\n", late);
+  Check(eng->GetLoopState() == KidLoopState::PAUSED && late < 1e-4f, "paused: no echo rings on");
+  bool any = false; for(auto& x : ldel) if(x.l || x.r) { any = true; break; }
+  Check(!any && !eng->lbus_on_, "and the echo is cleared, so a resume starts clean");
+  Tap(PLAY); Wait(600);
+  Check(eng->IsLoopPlaying() && eng->lfx_gate_ > .99f, "blue again: the loop and its effects come back");
+}
+// controls-57 (Dec 15, Steve: "when first turn fx to left there's a lot of
+// static but it goes away"): the reverb lives in fast RAM that power on
+// doesn't zero. Its set-up clears it, so the first turn is clean.
+static void RevStatic57(){
+  printf("--- the reverb starts silent, whatever was in its memory (controls-57) ---\n");
+  static daisysp::Reverb r;
+  unsigned char* b = (unsigned char*)&r; for(size_t i = 0; i < sizeof(r); i++) b[i] = (unsigned char)(i * 37 + 11);
+  KidEngine::InitReverb(&r, 48000.f);
+  r.SetAmount(1.f);
+  float pk = 0; for(int i = 0; i < 48000; i++){ float l = 0, rr = 0; r.Process(&l, &rr); pk = fmaxf(pk, fmaxf(fabsf(l), fabsf(rr))); }
+  printf("  a second of silence through it: peak %.6f\n", pk);
+  Check(pk < 1e-6f, "silence in, silence out: no burst of static on the first turn");
+}
+// controls-57 (Dec 15, Steve: "chompi blinking blue seems to get weaker over
+// time"): in the firmware the breath and the pick blink keep their full
+// brightness, minute after minute.
+static void Blink57(){
+  printf("--- CHOMPI's blue keeps its brightness over time (controls-57) ---\n");
+  PowerOn(false);
+  Record(1200); Wait(200);
+  const float* c = led_pth[KidPage::kPthChompi];
+  float lo = 2, hi = 0;
+  for(int w = 0; w < 30; w++){ float pk = 0; for(int i = 0; i < 2000; i++){ Wait(1); pk = fmaxf(pk, c[2]); } lo = fminf(lo, pk); hi = fmaxf(hi, pk); }
+  Check(lo > .95f && hi - lo < .01f, "an unsaved take breathes to full blue every breath for a minute");
+  KeepOn(3); Wait(2000);
+  for(int w = 0; w < 3; w++){ Tap(CHOMPI); float pk = 0; for(int i = 0; i < 3000; i++){ Wait(1); pk = fmaxf(pk, c[2]); } Check(pk > .95f, "the pick window blinks full blue each time"); Wait(1000); }
+}
+// controls-57 (Dec 15, Steve: "tapping chompi to pick a sound pauses loop but
+// i want to keep playing"): a tap over a playing loop leaves it alone; a
+// longer press (still a tap) only dips it, and it keeps its place.
+static void Tap57(){
+  printf("--- a CHOMPI tap over a playing loop keeps it playing (controls-57) ---\n");
+  PowerOn(false);
+  Record(1200); KeepOn(3); Wait(2500);
+  Turn(2, -100);
+  eng->SetLoopBars(1);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying(), "(a loop plays)");
+  Press(CHOMPI); Wait(30);
+  Check(!eng->loop_duck_ && eng->IsLoopPlaying(), "CHOMPI pressed: the loop keeps playing, full");
+  double p0 = eng->loop_pos_; Release(CHOMPI); Wait(100);
+  Check(eng->IsLoopPlaying() && eng->loop_pos_ != p0 && !eng->loop_duck_, "a tap: the loop plays on");
+  Wait(3200); // the pick window closes
+  Press(CHOMPI); Wait(600);
+  Check(eng->loop_duck_ && eng->IsLoopPlaying() && !eng->loop_pause_pending_, "held 0.6 s: the loop only dips, still running");
+  Release(CHOMPI); Wait(100);
+  Check(!eng->loop_duck_ && eng->IsLoopPlaying() && !eng->IsRecording(), "let go: it comes back where it is, nothing recorded");
+}
+// controls-57 (Dec 15, Steve: "i can't tune a reverse sound. always flashing
+// between two keys, no way to set to chromatic when reversed"): backwards,
+// knob 1's clicks land on the in-tune grid too, and a tap tunes it.
+static void Reverse57(){
+  printf("--- a sound played backwards can be tuned (controls-57) ---\n");
+  PowerOn(false);
+  hz = 300.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300);
+  Tap(KNOB1_SW); Wait(300);
+  const float t = page->TunedSpeed();
+  auto Off = [&](){ return 12.f * log2f(eng->GetSpeedMagnitude() / t); };
+  Check(!eng->GetReverse() && fabsf(Off()) < .01f, "(in tune, forwards)");
+  int g = 0; while(!eng->GetReverse() && g < 400){ Turn(0, -1); Wait(40); g++; }
+  Check(eng->GetReverse(), "(turned left until it plays backwards)");
+  bool grid = true;
+  for(int i = 0; i < 6; i++){ Turn(0, 1); Wait(300); if(!eng->GetReverse()) break;
+    const float o = Off(); if(fabsf(o * 4.f - roundf(o * 4.f)) > .04f) grid = false; }
+  Check(grid, "backwards, each click lands on a quarter step of the in-tune note, so 4 clicks are a whole note");
+  if(!eng->GetReverse()){ while(!eng->GetReverse()){ Turn(0, -1); Wait(40); } }
+  Tap(KNOB1_SW); Wait(300);
+  Check(eng->GetReverse() && fabsf(Off()) < .05f, "a tap: in tune, still backwards");
+  Tap(KNOB1_SW); Wait(300);
+  Check(!eng->GetReverse() && fabsf(Off()) < .05f, "a second tap: in tune, forwards");
+}
 static void RecordClean54(){
   printf("--- a loud note keeps its shape in a layer (controls-54) ---\n");
   const std::vector<int16_t> q = LayerNote(1.f), l = LayerNote(3.f);
@@ -3740,6 +3861,11 @@ static void Layers53(){
   Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLengthBars() == 1, "yellow double tap drops it: the loop is 1 bar again");
 }
 int main(){
+  if(getenv("ONLY24")){ Tap57(); Reverse57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY23")){ Blink57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY22")){ RevStatic57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY21")){ Pause57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY20")){ Boomy57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY19")){ Boot55(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY18")){ RecordClean54(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY17")){ Layers53(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3763,7 +3889,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57();
   Layers45();
   Controls46();
   TrimLights();

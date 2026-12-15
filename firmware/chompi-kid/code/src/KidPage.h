@@ -307,12 +307,19 @@ namespace chompi
                     // starts the moment you press CHOMPI" sgtm): over a
                     // playing loop too. The loop ducks out at once while
                     // CHOMPI is down, so the mic doesn't take it in.
+                    // controls-57 (Steve Dec 14: "tapping chompi to pick a
+                    // sound pauses loop but i want to keep playing"): the
+                    // loop plays on through a tap. Only a press that can't
+                    // be a quick tap (0.4 s) dips it, and only a hold (1 s)
+                    // stops it; the take drops what the mic heard before
+                    // the dip.
+                    chompi_over_loop_ = false;
                     if(!engine_->IsRecording() && !engine_->IsLoopRecording()
                        && !engine_->IsLoopArmed())
                     {
                         if(LoopHeard())
                         {
-                            engine_->SetLoopDuck(true);
+                            chompi_over_loop_ = true;
                             engine_->BeginPreroll(hw_->jack_detect.Read() ? KidRecordSource::LINE_IN
                                                                           : KidRecordSource::MIC);
                         }
@@ -343,7 +350,7 @@ namespace chompi
                     }
                     else if(now - chompi_press_time_ >= kShortTakeMs
                             && now - chompi_press_time_ < kChompiHoldMs
-                            && engine_->KeepLoudPreroll())
+                            && engine_->KeepLoudPreroll(chompi_over_loop_ ? kLoopDipFrames : 0))
                     {
                         // controls-40: a short press that caught a loud
                         // sound is a take, not a tap.
@@ -405,7 +412,21 @@ namespace chompi
                             if(!engine_->IsLoopRecording() && !engine_->IsLoopArmed())
                             {
                                 engine_->CancelPreroll();
-                                engine_->ArmHandsFree(PickRecordSource());
+                                // controls-57 (Steve Dec 14: "if loop is playing
+                                // and you triple click to record a sound, loop
+                                // doesn't stop"): it stops, like a hold, and
+                                // the mic (or line-in) listens; the loop comes
+                                // back from the top when the take ends or the
+                                // arm ends. It used to record the loop.
+                                if(LoopHeard())
+                                {
+                                    engine_->QuickPauseLoop();
+                                    hf_resume_ = true;
+                                    engine_->ArmHandsFree(hw_->jack_detect.Read() ? KidRecordSource::LINE_IN
+                                                                                  : KidRecordSource::MIC);
+                                }
+                                else
+                                    engine_->ArmHandsFree(PickRecordSource());
                                 loop_picked_ = false;
                                 return true;
                             }
@@ -1279,6 +1300,13 @@ namespace chompi
             const float p_before = p;
             for(int i = 0; i < n; i++)
                 p = KidEngine::BendStep(p, dir, top_p);
+            // controls-57 (Steve Dec 14: "i can't tune a reverse sound.
+            // always flashing between two keys"): the quarter-note clicks
+            // keep to the sound's in-tune grid on both sides. Crossing into
+            // reverse used to land off it (the reverse side is measured
+            // from another point), so no click there ever landed on a note.
+            p = OnTuneGrid(p);
+            if(p > top_p) p -= .25f; // the grid rounded past the top
             if(fabsf(p - p_before) < 1e-4f)
             {
                 Nope(kPthKnob1, true); // controls-43: at either end
@@ -1288,6 +1316,26 @@ namespace chompi
             enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
             ApplyKnob(0);
             bend_knob_ = enc_values_[0];
+        }
+        // The in-tune speed (1x when the pitch isn't known).
+        float TunedSpeed() const
+        {
+            float base = 0.f;
+            return engine_->GetGuideBaseMidi(&base) ? KidEngine::TunedSpeedForBase(base) : 1.f;
+        }
+        // controls-57: a bend position moved onto the quarter-note grid
+        // that holds the in-tune speed, forward or backwards, where the
+        // clicks are quarter notes (from 0.5x up). Lower it's a growl.
+        float OnTuneGrid(float p) const
+        {
+            const float sp = KidEngine::SpeedFromTunePath(p);
+            if(fabsf(sp) < KidEngine::kBendFineFrom - .0001f) return p;
+            const bool rev = sp < 0.f;
+            const float a = rev ? -p - KidEngine::kTuneRevGap : p;
+            const float at = KidEngine::TunePathFromSpeed(TunedSpeed());
+            float g = at + .25f * roundf((a - at) * 4.f);
+            g = daisysp::fclamp(g, 0.f, rev ? KidEngine::kTuneTop : KidEngine::kTuneTop4);
+            return rev ? -g - KidEngine::kTuneRevGap : g;
         }
         // Knob 1's position for the keys' pitch, applied at once (no
         // landing on a note pending from an earlier turn).
@@ -1493,7 +1541,18 @@ namespace chompi
                         ApplyKnob(0);
                     }
                     else if((engine_->TempWaiting() && !loop_picked_) || SynthPicked()) // controls-24: only CHOMPI's sound
-                        SetKeysSpeedKnob(TunedKeysKnob()); // in tune, else 1x
+                    {
+                        // controls-57 (Steve Dec 14: "no way to set to
+                        // chromatic when reversed"): backwards, the reset is
+                        // in tune backwards; once there, it's forward.
+                        bool rev = false;
+                        const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
+                        const float t = TunedSpeed();
+                        if(rev && fabsf(12.f * log2f(mag / t)) > .05f)
+                            SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(-t));
+                        else
+                            SetKeysSpeedKnob(TunedKeysKnob()); // in tune, else 1x
+                    }
                     break;
                 case 1:
                 case 2:
@@ -1847,6 +1906,13 @@ namespace chompi
         void TickHolds()
         {
             const uint32_t now = now_;
+            // controls-57: a hands-free take over a loop is over (or the
+            // arm ended): the loop comes back from the top.
+            if(hf_resume_ && !engine_->IsHandsFreeArmed() && !engine_->IsRecording())
+            {
+                hf_resume_ = false;
+                engine_->ResumeLoopFromTop();
+            }
 
             // ---- controls-41: yellow held 1 s records the song ----
             if(yellow_holding_ && !yellow_song_hold_ && now - yellow_press_time_ >= kSongHoldMs)
@@ -1965,14 +2031,14 @@ namespace chompi
             // at 1 s): once the press can't be a tap (0.4 s), the loop
             // stops and the mic starts listening, so the take keeps what
             // came after that, as a hold with no loop keeps it from the press.
-            if(chompi_held_ && !chompi_hold_recorded_ && !resume_loop_
+            // controls-57: over a loop it only dips (the loop keeps its
+            // place, and comes back if this turns out to be a tap); the
+            // hold at 1 s stops it.
+            if(chompi_held_ && !chompi_hold_recorded_ && chompi_over_loop_
                && !engine_->IsRecording() && !engine_->IsLoopRecording()
-               && !engine_->IsLoopArmed() && LoopHeard()
+               && !engine_->IsLoopArmed()
                && now - chompi_press_time_ >= kShortTakeMs)
-            {
-                engine_->QuickPauseLoop();
-                resume_loop_ = true; // controls-46: back on the release
-            }
+                engine_->SetLoopDuck(true);
             if(chompi_held_ && !chompi_hold_recorded_
                && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
@@ -1980,14 +2046,16 @@ namespace chompi
                 // controls-40: a hold over a playing loop stops it and
                 // records the mic (or line-in); blue brings the loop back.
                 // Song record on yellow still captures the output.
-                if(resume_loop_ || LoopHeard())
+                if(chompi_over_loop_ || LoopHeard())
                 {
                     engine_->QuickPauseLoop();
                     resume_loop_ = true; // controls-46: back on the release
                     engine_->StartTempRecord(hw_->jack_detect.Read()
                                                  ? KidRecordSource::LINE_IN
                                                  : KidRecordSource::MIC);
-                    engine_->CutPressClick(); // the press's click (and the duck)
+                    // The press's click, and (controls-57) the loop the mic
+                    // heard before the dip.
+                    engine_->CutPressClick(chompi_over_loop_ ? kLoopDipFrames : 0);
                 }
                 else
                 {
@@ -4859,6 +4927,9 @@ namespace chompi
         int layer_key_idx_ = 0;
         uint32_t layer_key_time_ = 0;
         bool layer_key_long_ = false;
+        bool chompi_over_loop_ = false; // controls-57: CHOMPI pressed while the loop played
+        bool hf_resume_ = false;        // controls-57: hands-free stopped the loop
+        static constexpr size_t kLoopDipFrames = 21120; // 0.44 s: the press before the dip, plus the dip's fade
         // controls-45: a layer's bend being turned (press-and-turn on the
         // big knob), its layer, and where it is on the speed curve.
         bool bending_ = false;
