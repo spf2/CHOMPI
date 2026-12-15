@@ -94,13 +94,13 @@ static void DialTo(int seg, float f){ int ix = 0; for(int i = 0; i < KidPage::kF
 // Option B: CHOMPI, then hold a key 1 s keeps the waiting sound there.
 static void Send(){ Wait(450); Tap(CHOMPI); } // controls-41: one tap, then a dark key saves / a lit key held 2 s takes it
 static void ArmHF(){ Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); } // three taps: hands-free (controls-33)
-static void KeepOn(int slot){ Send(); Tap(Key(slot)); Wait(700); } // a dark key takes it at once
+static void KeepOn(int slot){ Send(); Hold(Key(slot), 1100); Wait(700); } // controls-62: a dark key held 1 s takes it
 static void KeepOver(int slot){ Send(); Hold(Key(slot), 2200); } // over a lit key: 2 s
 // controls-41 (Dec 8): CHOMPI, then yellow, sends the loop out (a dark key
 // takes it at once, a lit one after a 2 s hold). The wait first keeps an
 // earlier tap from counting as a double tap.
 static void SendLoop(){ Wait(450); Tap(CHOMPI); Tap(LOOP); }
-static void KeepLoopOn(int slot){ SendLoop(); Tap(Key(slot)); Wait(700); }
+static void KeepLoopOn(int slot){ SendLoop(); Hold(Key(slot), 1100); Wait(700); } // controls-62: 1 s hold
 static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
 // controls-41: two CHOMPI taps empty it (after the third tap's window).
@@ -145,8 +145,10 @@ static void Keeping(){
   Send(); Wait(3200);
   Check(!eng->SlotHasRecording(4) && eng->TempWaiting(), "one CHOMPI tap and no key: nothing is kept");
   ClearWaiting(); Record(2500);
-  Send(); Press(Key(4)); Wait(30);
-  Check(eng->store_request_slot_ == 4 || eng->StorePending() || eng->SlotHasRecording(4), "one CHOMPI tap, then a dark key: it goes there at once, on the press");
+  Send(); Press(Key(4)); Wait(900);
+  Check(!eng->SlotHasRecording(4) && !eng->StorePending(), "controls-62: one CHOMPI tap, then a dark key: nothing kept before 1 s");
+  Wait(130);
+  Check(eng->store_request_slot_ == 4 || eng->StorePending() || eng->SlotHasRecording(4), "one CHOMPI tap, then a dark key held 1 s: it goes there");
   Release(Key(4)); Wait(2500);
   Check(eng->SlotHasRecording(4) && eng->TempWaiting() && eng->GetTempOrigin() == 4, "kept there, and it stays on CHOMPI");
   Check(FileExists("kid_05.wav"), "and it's saved to the card");
@@ -896,9 +898,13 @@ static void KeepLights(){
   Check(Blue(k) && k[2] > .9f, "two taps, then a dark key: the key lights full blue at once");
   bool passed = false; bool blinked = false; int ms = 20;
   for(; ms < 9000; ms++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true;
-    if(eng->StorePending() && k[0] + k[1] + k[2] < .01f) blinked = true; if(ms > 300 && !eng->StorePending()) break; }
+    if(eng->StorePending() && k[0] + k[1] + k[2] < .01f) blinked = true; if(ms > 1300 && !eng->StorePending()) break; }
+  Check(Blue(k) && k[2] > .9f, "controls-62: still held after the save, the key stays steady blue");
   Release(Key(5)); Wait(40);
   Check(!passed && !blinked, "no light runs along the keys and the key doesn't blink while it's written");
+  { int offs = 0, ons = 0; bool was = true; for(int i = 0; i < 2300; i++){ Wait(1); const bool on = Blue(k) && k[2] > .9f; if(on != was){ if(on) ons++; else offs++; } was = on; }
+    printf("  after the lift: %d blinks off, %d back on\n", offs, ons);
+    Check(offs >= 3 && ons >= 3, "controls-62: let go, and the key blinks blue (the blinks start on the lift)"); }
   Check(Blue(c) && eng->GetTempOrigin() == 5 && eng->SlotHasRecording(5) && !Blue(k), "once written, it looks like any key with a sound; CHOMPI blue, the sound still on it");
   // Over a lit key: it drains over the 2 s hold; let go early and it
   // snaps back (controls-51).
@@ -2308,7 +2314,7 @@ static void LastSpare(){
   Record(1300); Wait(2500);
   snprintf(w, sizeof w, "%s: a new take waits on CHOMPI, not on the last dark key", m);
   Check(eng->TempWaiting() && eng->GetTempOrigin() < 0 && !eng->SlotHasRecording(24), w);
-  Send(); Press(Key(24));
+  Send(); Press(Key(24)); Wait(1000); // controls-62: a 1 s hold keeps
   const float* k = led_smt[KidPage::led_map[Key(24)]];
   int amber = 0, red = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 10)){ if(Amber(k)) amber++; else if(RedOnly(k)) red++; } }
   Release(Key(24)); Wait(1500);
@@ -2529,8 +2535,12 @@ static void Controls41(){
   PowerOn(false);
   Record(1300);
   const size_t la = eng->temp_.Length();
-  Send(); Tap(Key(2)); Wait(2500);
-  Check(eng->SlotHasRecording(2) && eng->GetTempOrigin() == 2, "one tap, then a dark key: kept there");
+  Send(); Tap(Key(2)); Wait(500);
+  Check(!eng->SlotHasRecording(2) && !eng->TempWaiting(), "controls-62: one tap, then a quick tap on a dark key keeps nothing: the theremin is on CHOMPI");
+  Record(1300);
+  const size_t la2 = eng->temp_.Length(); (void)la2;
+  Send(); Hold(Key(2), 1100); Wait(2500);
+  Check(eng->SlotHasRecording(2) && eng->GetTempOrigin() == 2, "one tap, then a dark key held 1 s: kept there");
   Record(1800);
   const size_t lb = eng->temp_.Length();
   Send(); Tap(Key(2)); Wait(500);
@@ -2628,8 +2638,8 @@ static void Controls40(){
   const size_t lb = eng->temp_.Length();
   Tap(CHOMPI);
   Check(!SawOrange(Key(0), 1000), "after a CHOMPI tap the first dark key isn't orange");
-  Tap(Key(0)); Wait(1500);
-  Check(eng->SlotHasRecording(0) && eng->slots_[0].Length() == lb, "a tap on it saves the take there");
+  Hold(Key(0), 1100); Wait(1500);
+  Check(eng->SlotHasRecording(0) && eng->slots_[0].Length() == lb, "a 1 s hold on it saves the take there (controls-62)");
   Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(550);
   Check(!eng->TempWaiting(), "two CHOMPI taps empty CHOMPI");
   Record(1300);
@@ -2877,7 +2887,7 @@ static void LoopSend(){
     Check(cb < .01f && cg < .01f, "CHOMPI goes dark: the loop is what goes (controls-52)"); }
   Wait(1200);
   Check(page->now_ < page->select_armed_until_ && page->send_loop_, "2.5 s after yellow, still open");
-  Press(Key(10)); Wait(20);
+  Press(Key(10)); Wait(1020); // controls-62: a 1 s hold keeps
   // (the blink may be in its off half at the press: one step back on is fine)
   Wait(60);
   { int flips = 0; bool was = y[1] > .5f; for(int i = 0; i < 540; i++){ Wait(1); const bool on = y[1] > .5f; if(on != was) flips++; was = on; }
@@ -2916,8 +2926,8 @@ static void LoopSend(){
   SendLoop(); Wait(10);
   Check(eng->IsLoopPaused() && eng->GetLoopLayerCount() == 3 && page->send_loop_ && page->now_ < page->select_armed_until_,
         "stopped: CHOMPI, yellow opens the send and keeps the loop");
-  Tap(Key(16)); Wait(3000);
-  Check(eng->GetSlotSource(16) == KidSlotSource::LOOP, "and a dark key takes it");
+  Hold(Key(16), 1100); Wait(3000);
+  Check(eng->GetSlotSource(16) == KidSlotSource::LOOP, "and a dark key held 1 s takes it");
   // A loop key comes back to yellow.
   Tap(PLAY); Wait(500);
   Record(1300);
@@ -3209,8 +3219,8 @@ static void Signals42(){
   // One sound: CHOMPI empty, then a dark key.
   PowerOn(false);
   { Send(); const float* k = led_smt[KidPage::led_map[Key(8)]];
-    Press(Key(8)); const int n = AmberBlinks(k); Release(Key(8)); Wait(3000);
-    Check(n == 2 && !eng->SlotHasRecording(8), "CHOMPI empty, then a dark key: amber twice, nothing saved"); }
+    Press(Key(8)); Wait(1000); const int n = AmberBlinks(k); Release(Key(8)); Wait(3000);
+    Check(n == 2 && !eng->SlotHasRecording(8), "CHOMPI empty, then a dark key held 1 s: amber twice, nothing saved"); }
   // Blue with no loop.
   { const float* b = led_pth[KidPage::kPthPlay];
     Press(PLAY); Wait(60); Release(PLAY); const int n = AmberBlinks(b);
