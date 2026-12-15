@@ -159,9 +159,15 @@ static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // controls-68 (Steve Dec 15, a held uke chord: "it's like it's playing
 // again"): a looped stretch of a plucked note is brighter where it starts
 // than where it ends (the high strings die first), so each pass sounded
-// like a new pluck. A pitched sound that fades faster than this while
-// held rings out once, like the real string; steady (sung) notes loop.
-static constexpr float  kKidSusRingDbS    = 3.f;
+// like a new pluck. controls-69 (Steve: "sustain doesn't sustain at all
+// anymore"; 68 let a pluck ring out once): a pitched sound that fades
+// faster than kKidSusPluckDbS loops a short stretch (~0.1 s) from 40% into
+// its tail, past the bright start: too short for the overtones to change,
+// so the held note stays one colour. Held, it fades at kKidSusPluckDbS
+// (slower than the string), so holding is longer than a tap.
+static constexpr float  kKidSusPluckDbS   = 3.f;
+static constexpr float  kKidSusPluckSkip  = .4f;
+static constexpr float  kKidSusPluckLoopSec = .15f;
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
 static constexpr float kKidDelayMinSec = 0.1f;
@@ -2358,7 +2364,7 @@ public:
         t1b -= (int32_t)(.03f * bps + .5f);
         if(t1b <= t0b)
             return;
-        const float T0 = (float)(s + t0b * B);
+        float T0 = (float)(s + t0b * B);
         const float T1 = (float)(s + t1b * B);
         // How the level moves across the tail: a straight line through
         // ln(level), so a slow swell or wobble doesn't throw it off.
@@ -2387,20 +2393,24 @@ public:
         float lnk = lev < 0.f ? lev : 0.f;
         out->lnk = lnk;
         out->lev = lev;
-        const float avail = T1 - T0;
+        float avail = T1 - T0;
         // Pitched: whole periods, cut where the waveform matches.
         if(key.f0 >= 40.f && key.f0 <= 4000.f)
         {
-            if(lev < -kKidSusRingDbS * 0.11512925f / sr_)
+            const float pl = kKidSusPluckDbS * 0.11512925f / sr_;
+            const bool pluck = lev < -pl;
+            if(pluck)
             {
-                out->ring = true; // controls-68: a pluck rings out
-                return;
+                T0 += avail * kKidSusPluckSkip;
+                avail *= 1.f - kKidSusPluckSkip;
+                if(avail > kKidSusPluckLoopSec * sr_) avail = kKidSusPluckLoopSec * sr_;
+                out->lnk = -pl;
             }
             const float P = sr_ / key.f0;
             // Too short a steady part (a word that dies away fast, like
             // "key"): a short loop is a stutter, so the held key loops
             // the whole sound instead.
-            if(avail < kKidSusMinLoopSec * sr_)
+            if(!pluck && avail < kKidSusMinLoopSec * sr_)
                 return;
             // Start on a rising zero crossing just after the attack.
             int32_t ls = (int32_t)T0;
@@ -6520,7 +6530,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-68";
+    static constexpr const char* kKidFwTag = "controls-69";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -7203,11 +7213,7 @@ public:
                        && c.len == (uint32_t)voice.src->Length()
                        && c.s == (int32_t)voice.start_frame
                        && c.e == (int32_t)voice.end_frame;
-                    // controls-68: a plucked note held plays once and
-                    // rings out, as a tap does (no loop, no replay).
-                    if(same && c.ring && !voice.wrapped)
-                        voice.held = false;
-                    else if(c.ok && same
+                    if(c.ok && same
                        && c.le <= voice.end_frame
                        && c.ls - c.xf >= voice.start_frame)
                     {
