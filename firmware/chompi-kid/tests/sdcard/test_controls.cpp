@@ -3009,7 +3009,7 @@ static void YellowClear(){
   // should delete it from buffer just like with a bad sample", "just the
   // new layer"): two quick taps take the newest layer away, playing or
   // stopped; the last one empties the loop.
-  printf("--- two yellow taps take the newest layer away (controls-52) ---\n");
+  printf("--- two yellow taps: newest layer playing, whole loop stopped (controls-52/75) ---\n");
   PowerOn(false);
   Turn(2, -100);
   const float* y = led_pth[KidPage::kPthLoop];
@@ -3021,18 +3021,15 @@ static void YellowClear(){
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(200);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1,
         "playing: two quick taps take the newest layer away; the loop plays on");
-  // Stopped, two levels: the newest goes, the loop stays stopped.
+  // controls-75 (Steve Dec 15, "i have to double tap repeatedly"): stopped,
+  // two quick taps clear the whole loop at once.
   Wait(450); Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(6000);
-  Check(eng->GetLoopLayerCount() == 2, "(another layer)");
+  Wait(450); Tap(LOOP); Press(Key(11)); Wait(200); Release(Key(11)); Wait(6000);
+  Check(eng->GetLoopLayerCount() == 3, "(two more layers: three levels)");
   Tap(PLAY); Wait(1500);
-  Wait(450); Tap(LOOP); Tap(LOOP); Wait(200);
-  Check(!eng->IsLoopEmpty() && eng->GetLoopLayerCount() == 1 && !eng->IsLoopPlaying() && !eng->IsLoopArmed(),
-        "stopped: two quick taps take the newest layer away, still stopped");
-  Wait(800);
-  Check(!eng->IsLoopArmed() && eng->GetLoopLayerCount() == 1, "and no new loop arms");
-  // The last one: the loop is gone.
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(20);
-  Check(eng->IsLoopEmpty() && eng->GetLoopLayerCount() == 0 && !page->loop_picked_, "the last layer: the loop is gone, the knobs off it");
+  Check(eng->IsLoopEmpty() && eng->GetLoopLayerCount() == 0 && !page->loop_picked_,
+        "stopped: two quick taps clear the whole loop at once, the knobs off it");
   Wait(800);
   Check(eng->IsLoopEmpty() && !eng->IsLoopArmed(), "and no new loop arms");
   { float top = 0.f; for(int i = 0; i < 2500; i++){ Wait(1); top = fmaxf(top, y[0] + y[1] + y[2]); }
@@ -3926,6 +3923,7 @@ static void Layers53(){
   Check(eng->GetLayerBars(1) == 1 && eng->GetLoopLengthBars() == 2, "stopped: it can be shortened too, back to 1 bar (the loop is its longest, 2)");
   Press(PLAY); Wait(100); PickKey(2); Wait(50); Turn(0, 3); Wait(100); Release(PLAY); Wait(100);
   Check(eng->GetLayerBars(2) == 4 && eng->GetLoopLengthBars() == 4, "(the newest made 4 bars)");
+  Tap(PLAY); Wait(300); // playing: a double tap takes just the newest
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLengthBars() == 1, "yellow double tap drops it: the loop is 1 bar again");
 }
@@ -4487,7 +4485,7 @@ static void Controls63(){
     Check(eng->SongLandedCount() == landed + 1 && secs > 6.f && secs < 7.1f, "song: it lands whole after the retry");
     static FIL f; static char buf[256]; memset(buf, 0, sizeof buf); UINT br = 0; // static: the card's DMA can't reach the stack
     if(f_open(&f, "kid_log.txt", FA_READ) == FR_OK){ f_read(&f, buf, sizeof buf - 1, &br); f_close(&f); }
-    Check(strstr(buf, "song: write error") != nullptr, "song: the retried error is written to kid_log.txt");
+    Check(strstr(buf, "error, code 1, retried") != nullptr, "song: the card's own error code is written to kid_log.txt with the retry");
     ClearWaiting(); Wait(500); f_unlink("kid_log.txt");
     Press(LOOP); Wait(1050); Release(LOOP); Wait(1000);
     g_fail_writes = true; // a card that won't write
@@ -4500,7 +4498,8 @@ static void Controls63(){
     memset(buf, 0, sizeof buf); br = 0;
     if(f_open(&f, "kid_log.txt", FA_READ) == FR_OK){ f_read(&f, buf, sizeof buf - 1, &br); f_close(&f); }
     printf("  log: %s", buf);
-    Check(strstr(buf, "song: retry failed") != nullptr && strstr(buf, "MB free") != nullptr, "song: kid_log.txt says which step failed and the free space"); }
+    printf("  log: %s", buf);
+    Check(strstr(buf, " failed, code 1,") != nullptr && strstr(buf, "code 7") == nullptr && strstr(buf, "MB free") != nullptr, "song: kid_log.txt names the card's own error and step and the free space"); }
 
 }
 

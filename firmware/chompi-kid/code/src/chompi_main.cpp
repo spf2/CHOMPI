@@ -32,6 +32,7 @@ UserInterface ui;
 KidEngine engine;
 
 SdmmcHandler sdmmc;
+extern SD_HandleTypeDef hsd1; // libDaisy's SD handle (per/sdmmc.cpp)
 FatFSInterface fsi;
 
 daisysp::Reverb DSY_DTCMRAM_BSS reverb;
@@ -169,6 +170,13 @@ __attribute__((optimize("Os"))) int main(void)
     sd_cfg.speed = SdmmcHandler::Speed::FAST;
     sd_cfg.width = SdmmcHandler::BusWidth::BITS_4;
     sdmmc.Init(sd_cfg);
+    // controls-75 (Steve Dec 15: every song write failed, 0 B on the card):
+    // libDaisy leaves the SD card's hardware flow control off, so when the
+    // card's DMA can't fetch from SDRAM fast enough (a loop and effects
+    // playing) the write fails with a FIFO underrun. With it on, the card
+    // clock pauses until the data is there. Read when the card mounts
+    // (HAL_SD_ConfigWideBusOperation), so it is set before f_mount.
+    hsd1.Init.HardwareFlowControl = SDMMC_HARDWARE_FLOW_CONTROL_ENABLE;
     System::Delay(100);
     fsi.Init(FatFSInterface::Config::MEDIA_SD);
     System::Delay(100);

@@ -4774,15 +4774,21 @@ public:
         {
             if((int32_t)(daisy::System::GetNow() - lt_retry_at_) < 0)
                 return;
+            // controls-75: the card's own error and step go in the log
+            // (code 7 used to be this code's "ring moved on", which hid
+            // it), and three tries in a row without a sync is the end.
+            if(lt_retries_ >= 3 || lt_w_ - lt_sync_r_ >= kKidLongRingFrames)
+                return LtFail(lt_err_step_, lt_err_code_, 0);
             const FRESULT rr = LtRecover();
             if(rr == FR_OK)
             {
                 lt_broken_ = false;
-                AppendLog(mode == 2 ? "song: write error, retried\r\n" : "long take: write error, retried\r\n", true);
+                char line[64];
+                snprintf(line, sizeof(line), "%s: %s error, code %d, retried\r\n",
+                         mode == 2 ? "song" : "long take", lt_err_step_, (int)lt_err_code_);
+                AppendLog(line, true);
             }
-            else if(lt_retries_ >= 3)
-                return LtFail("retry", rr, 0);
-            else
+            else // the log keeps the write's own error; reopening is only a try
                 lt_retry_at_ = daisy::System::GetNow() + 50;
             return;
         }
@@ -4793,7 +4799,12 @@ public:
             if(fo != FR_OK)
                 return LtFail("open", fo, 0);
             WriteWavHeader(&lt_file_, 0);
-            f_sync(&lt_file_);
+            const FRESULT fh = f_sync(&lt_file_);
+            if(fh != FR_OK)
+            {
+                f_close(&lt_file_);
+                return LtFail("header", fh, 0);
+            }
             lt_open_ = true;
             lt_out_ = 0;
             lt_sync_out_ = 0;
@@ -4830,6 +4841,7 @@ public:
         if(n > 0)
         {
             FRESULT fw = f_write(&lt_file_, src, n * 4, &bw);
+            lt_err_step_ = "write";
             if(fw == FR_OK && bw == n * 4)
             {
                 PeakScan(lt_pk_, src, n, lt_out_);
@@ -4841,10 +4853,12 @@ public:
                 if(lt_out_ - lt_sync_out_ < (uint32_t)sr_)
                     return;
                 fw = f_sync(&lt_file_);
+                lt_err_step_ = "sync";
                 if(fw == FR_OK)
                 {
                     lt_sync_out_ = lt_out_;
                     lt_sync_r_ = lt_r_;
+                    lt_retries_ = 0; // it got on: three fresh tries
                     return;
                 }
             }
@@ -4852,7 +4866,8 @@ public:
             // a loop playing): a write error gets three more tries from
             // the last synced point, while the ring still holds it.
             if(fw == FR_OK || lt_w_ - lt_sync_r_ >= kKidLongRingFrames)
-                return LtFail("write", fw, bw);
+                return LtFail(lt_err_step_, fw, bw);
+            lt_err_code_ = (uint8_t)fw;
             lt_broken_ = true;
             lt_retry_at_ = daisy::System::GetNow() + 50;
             return;
@@ -4928,8 +4943,6 @@ private:
     KID_SMALL FRESULT LtRecover()
     {
         lt_retries_++;
-        if(lt_w_ - lt_sync_r_ >= kKidLongRingFrames)
-            return FR_DENIED; // the ring has moved on
         f_close(&lt_file_);
         FRESULT fr = f_open(&lt_file_, kLtTmp, FA_OPEN_EXISTING | FA_WRITE);
         if(fr != FR_OK)
@@ -6631,7 +6644,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-74";
+    static constexpr const char* kKidFwTag = "controls-75";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10222,6 +10235,8 @@ private:
     uint32_t  lt_sync_r_ = 0;     // ...and the ring's read point then
     uint8_t   lt_retries_ = 0;
     bool      lt_broken_ = false; // a write failed; LtRecover runs next
+    uint8_t   lt_err_code_ = 0;   // controls-75: the card's last error (FatFS code)
+    const char* lt_err_step_ = "write"; // and the step it came from
     char      lt_log_[128] = {0}; // controls-63: the failure's log line, until written
     uint8_t   lt_log_tries_ = 0;
     uint32_t  lt_log_at_ = 0;

@@ -1794,9 +1794,25 @@ namespace chompi
                 // (It used to throw the whole loop away, only when
                 // stopped; a whole new loop is still blue, then yellow.)
                 const bool started = yellow_layer_started_;
+                const bool stopped = yellow_deferred_; // only a stopped loop waits out the window
                 yellow_taps_ = 0;
                 yellow_deferred_ = false;
                 yellow_layer_started_ = false;
+                // controls-75 (Steve Dec 15: "i have to double tap
+                // repeatedly"; "yes"): on a stopped loop two quick taps
+                // clear the whole loop at once. Playing, still just the
+                // newest layer.
+                if(stopped)
+                {
+                    if(engine_->LoopLocked())
+                    {
+                        Nope(kPthLoop, true); // busy saving or loading
+                        return;
+                    }
+                    engine_->EraseLoop();
+                    FocusSample();
+                    return;
+                }
                 if(started) engine_->RemoveNewestLevel(false);
                 if(!engine_->RemoveNewestLevel())
                 {
