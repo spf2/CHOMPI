@@ -53,6 +53,8 @@ int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps
 // way to the card; a long sound kept from the card goes through a chunk.
 alignas(32) int16_t DSY_SDRAM_BSS long_ring_mem[kKidLongRingFrames * 2];
 alignas(32) int16_t DSY_SDRAM_BSS long_scratch_mem[4096 * 2];
+// controls-59: scratch for lining a new layer up in place (head + ring).
+int16_t DSY_SDRAM_BSS align_mem[2 * KidEngine::kAlignScratchFrames * 2];
 // controls-43: the live note's ring (8 KB, read every 100 ms while recording).
 int16_t DSY_DTCMRAM_BSS live_ring_mem[kKidLiveRingFrames];
 
@@ -193,6 +195,7 @@ __attribute__((optimize("Os"))) int main(void)
                 &preroll_mem[0]);
     engine.SetLoopEchoMem(&loop_del_mem[0], &mix_del_mem[0], &loop_reverb);
     engine.SetLongMem(&long_ring_mem[0], &long_scratch_mem[0]);
+    engine.SetAlignMem(&align_mem[0]);
     engine.SetLiveMem(&live_ring_mem[0]);
     engine.SetCardOk(card_ok);
 

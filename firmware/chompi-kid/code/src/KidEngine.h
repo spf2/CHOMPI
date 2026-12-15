@@ -2975,7 +2975,8 @@ public:
     // Returns true if anything moves.
     __attribute__((noinline))
     static bool AutoBeatShifts(const int16_t* m, size_t cs_, size_t ce_, const size_t* on,
-                               int n, float g, float sr, float str, int32_t* sh)
+                               int n, float g, float sr, float str, int32_t* sh,
+                               int32_t win = 0)
     {
         const int32_t cs = (int32_t)cs_, ce = (int32_t)ce_;
         if(n < 1 || g < sr * .05f || ce <= cs) return false;
@@ -2986,6 +2987,9 @@ public:
             const float o = (float)on[i];
             const float t = (float)(int32_t)(o / g + .5f) * g; // nearest half beat
             int32_t s = (int32_t)((t - o) * str);
+            // controls-59: a layer's press further than win from the grid
+            // stays as played.
+            if(win > 0 && (t - o > (float)win || o - t > (float)win)) s = 0;
             if(s > -min_move && s < min_move) s = 0;
             if(s != 0)
             {
@@ -3068,6 +3072,133 @@ public:
             }
         }
     }
+    // controls-59: the same as AutoBeatApply over one loop window m[0, N),
+    // but in place, with only a little memory: head and ring hold R frames
+    // each (stereo). Every shift must be within R - 1 frames. Pieces are
+    // walked in order from where the first one starts; what a piece reads
+    // that was already written comes from the ring (the last R frames as
+    // they were) or, past the end, from the head (the first R frames as
+    // they were). Shifts stay under R minus a crossfade. Same sums in the same order, so the same result.
+    __attribute__((noinline, optimize("O2")))
+    static bool AutoBeatApplyInPlace(int16_t* m, size_t N_, const size_t* on, int n,
+                                     const int32_t* sh, float sr, int16_t* head,
+                                     int16_t* ring, int32_t R)
+    {
+        const int32_t N = (int32_t)N_;
+        if(n < 1 || N <= 0) return false;
+        const int32_t xf = (int32_t)(sr * kAutoBeatXfade);
+        for(int i = 0; i < n; i++) // the tail of the last piece reads xf further
+            if(sh[i] >= R - xf || sh[i] <= -(R - xf)) return false;
+        if(N <= 2 * R) return false;
+        const float inv = 1.f / (float)(xf + 1);
+        auto S = [&](int i) { return (int32_t)on[i] + sh[i] - xf; };
+        auto Wd = [&](int i) {
+            const int32_t o = (int32_t)on[i];
+            const int32_t o_next = (i + 1 < n) ? (int32_t)on[i + 1] : (int32_t)on[0] + N;
+            const int32_t d_next = o_next + ((i + 1 < n) ? sh[i + 1] : sh[0]);
+            const int32_t src_len = o_next - o, dst_len = d_next - (o + sh[i]);
+            return xf + (src_len < dst_len ? src_len : dst_len);
+        };
+        const int32_t X0 = S(0);
+        auto wrap = [&](int32_t p) {
+            while(p < 0) p += N;
+            while(p >= N) p -= N;
+            return p;
+        };
+        for(int32_t j = 0; j < R; j++)
+        {
+            const int32_t p = wrap(X0 + j);
+            head[j * 2] = m[p * 2];
+            head[j * 2 + 1] = m[p * 2 + 1];
+        }
+        // The frame of channel c at unwrapped place r, as it was, while
+        // the walk is at u.
+        auto rd = [&](int32_t r, int32_t u, int c) -> int16_t {
+            if(r >= X0 + N) return head[(r - X0 - N) * 2 + c];
+            if(r >= X0 && r < u) return ring[((r - X0) % R) * 2 + c];
+            return m[wrap(r) * 2 + c];
+        };
+        auto add = [&](float* v, int i, int32_t k, int32_t r, int32_t u) {
+            const int32_t W = Wd(i);
+            if(k < 0 || k >= W) return;
+            float gn = 1.f;
+            if(k < xf) gn = (float)(k + 1) * inv;
+            else if(k >= W - xf) gn = (float)(W - k) * inv;
+            for(int c = 0; c < 2; c++)
+            {
+                float x = v[c] + gn * (float)rd(r - sh[i], u, c);
+                x += x >= 0.f ? .5f : -.5f;
+                v[c] = (float)(int16_t)(x > 32767.f ? 32767.f : (x < -32768.f ? -32768.f : x));
+            }
+        };
+        int cur = 0;
+        for(int32_t u = X0; u < X0 + N; u++)
+        {
+            while(cur + 1 < n && S(cur + 1) <= u) cur++;
+            float v[2] = {0.f, 0.f};
+            if(cur > 0) add(v, cur - 1, u - S(cur - 1), u, u);
+            add(v, cur, u - S(cur), u, u);
+            if(u < X0 + xf) add(v, n - 1, u + N - S(n - 1), u + N, u);
+            const int32_t p = wrap(u);
+            const int32_t q = ((u - X0) % R) * 2;
+            ring[q] = m[p * 2];
+            ring[q + 1] = m[p * 2 + 1];
+            m[p * 2] = (int16_t)v[0];
+            m[p * 2 + 1] = (int16_t)v[1];
+        }
+        return true;
+    }
+    // controls-59 (Steve Dec 14: "can we guess when to auto align
+    // analogously to how we guess when to auto tune?"; "Build it"): a new
+    // layer is lined up as it closes. Each press within 60 ms of a half
+    // beat is pulled onto it at the auto beat strength (hold yellow + knob
+    // 1); a press further off stays as played; a ringing note isn't moved;
+    // a layer whose presses are mostly further off (swing, triplets) is
+    // left alone. In place, once: a later strength change doesn't redo it.
+    static constexpr float kLayerAlignWin = .060f; // s
+    static constexpr int32_t kAlignScratchFrames = 3200;
+    KID_SMALL bool AlignNewLayer(int16_t* s, size_t L)
+    {
+        if(align_mem_ == nullptr || beat_str_ <= 0.f || loop_bf_ == 0 || L == 0) return false;
+        int n = lay_on_n_;
+        if(n > kOnsetMax) n = kOnsetMax;
+        for(int i = 0; i < n; i++) lay_on_[i] %= L;
+        n = AutoBeatPrepare(lay_on_, n, 0, L, sr_);
+        if(n < 1) return false;
+        const float g = (float)loop_bf_ * .5f;
+        float wf = sr_ * kLayerAlignWin;
+        if(wf > g * .25f) wf = g * .25f;
+        const float cap = (float)kAlignScratchFrames - sr_ * kAutoBeatXfade - 2.f;
+        if(wf > cap) wf = cap;
+        const int32_t win = (int32_t)wf;
+        int off = 0;
+        for(int i = 0; i < n; i++)
+        {
+            const float o = (float)lay_on_[i];
+            const float t = (float)(int32_t)(o / g + .5f) * g;
+            if(t - o > (float)win || o - t > (float)win) off++;
+        }
+        if(off * 2 > n) return false; // mostly off the grid: as played
+        if(!AutoBeatShifts(s, 0, L, lay_on_, n, g, sr_, beat_str_, beat_shift_, win))
+            return false;
+        return AutoBeatApplyInPlace(s, L, lay_on_, n, beat_shift_, sr_, align_mem_,
+                                    align_mem_ + kAlignScratchFrames * 2, kAlignScratchFrames);
+    }
+    // ISR: a key went down while a layer records (after BeginLayerAtKey):
+    // where it is over the longest the layer can be.
+    void LogLayerOnset()
+    {
+        const int n = lay_on_n_;
+        if(n >= kOnsetMax || od_lmax_ == 0) return;
+        double t = LoopClock();
+        const double lm = (double)od_lmax_;
+        t -= floor(t / lm) * lm;
+        lay_on_[n] = (size_t)t;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        lay_on_n_ = n + 1;
+    }
+    inline void SetAlignMem(int16_t* m) { align_mem_ = m; } // 2 x kAlignScratchFrames stereo
+    inline uint32_t GetLayerAlignCount() const { return layer_align_count_; }
     // controls-40 (Dec 7, study, Steve: "All of them"): the strength is a
     // setting, hold blue + turn knob 1, 0 (off) to 100%, saved with the
     // loop. The first take as played is kept in a free level buffer
@@ -3290,6 +3421,7 @@ public:
         od_stop_at_ = -1.0;
         od_stop_req_ = false;
         od_done_ = false;
+        lay_on_n_ = 0; // controls-59
         od_armed_ = true;
         loop_state_ = KidLoopState::OVERDUBBING;
         loop_peaks_dirty_ = true; // the overdub changes the waveform
@@ -3887,6 +4019,8 @@ public:
                 s[i] = 0;
         }
         bfold_[b] = 0;
+        if(L > 0 && AlignNewLayer(lay_overdub_ + loop_start_frame_ * 2, L))
+            layer_align_count_++; // controls-59
         bexp_[b] = bexpl_[b] = 0;
         mix_done_ = false;
         loop_peaks_dirty_ = true;
@@ -7622,6 +7756,7 @@ private:
         {
             if(od_armed_) BeginLayerAtKey();
             else od_key_ = od_off_ + od_travel_;
+            LogLayerOnset(); // controls-59
         }
         // First note while the looper is armed: the loop starts here.
         if(loop_state_ == KidLoopState::ARMED)
@@ -8980,6 +9115,10 @@ private:
     int beat_n_ = 0;                         // how many of beat_on_
     float beat_str_ = kAutoBeatStrength;     // controls-40: 0 = off
     int16_t* beat_orig_ = nullptr;           // the first take as played, while kept
+    size_t lay_on_[kOnsetMax];               // controls-59: the new layer's presses
+    volatile int lay_on_n_ = 0;
+    int16_t* align_mem_ = nullptr;           // SDRAM scratch for the in-place align
+    uint32_t layer_align_count_ = 0;
     bool beat_apply_ = false;                // a strength change waits
     uint32_t beat_block_ = 0;
     volatile size_t close_len_ = 0; // >0: the ISR cuts the take to this

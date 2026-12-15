@@ -14,6 +14,7 @@ static daisysp::Reverb rev;
 static daisysp::Reverb lrev; // the loop's (controls-37)
 static std::vector<InterpolatedDelayLine::AudioSample> del(kKidDelayFrames);
 static std::vector<InterpolatedDelayLine::AudioSample> ldel(kKidDelayFrames), mdel(kKidDelayFrames);
+static std::vector<int16_t> alm(2 * KidEngine::kAlignScratchFrames * 2);
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
 static std::vector<int16_t> lring(kKidLongRingFrames*2), lscratch(4096*2); // controls-38
 static std::vector<int16_t> livering(kKidLiveRingFrames); // controls-43
@@ -112,7 +113,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   Wait(11000);
@@ -123,7 +124,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   Wait(11000);
@@ -1410,7 +1411,7 @@ static void BootFace(){
     delete page; delete eng; eng = new KidEngine(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -2465,11 +2466,12 @@ static void AutoBeat(){
     const float g = eng->loop_bf_ * .5f;
     printf("  2nd note at %.4f s (played .66), 4th at %.4f s (played 1.74); grid %.4f / %.4f\n", a / sr, b / sr, roundf(a / g) * g / sr, roundf(b / g) * g / sr);
     Check(a > 0 && a / sr > .605f && a / sr < .63f && b / sr > 1.77f && b / sr < 1.795f, "the late and the early note are now 15 ms off, not 60"); }
-  // A layer, played late: left as played (controls-32, first take only).
+  // A layer, played late: left as played (controls-32). controls-59: a
+  // layer is lined up only within 60 ms of the grid, so this one is 80 ms.
   const int16_t* base = eng->GetLoopLevelMem(0);
   std::vector<int16_t> base_copy(base, base + eng->loop_.Length() * 2);
   Tap(LOOP); // layering
-  { const double want = 1.26 * sr; int t = 0; // two beats + 60 ms
+  { const double want = 1.28 * sr; int t = 0; // two beats + 80 ms
     while(!(eng->loop_pos_ >= want && eng->loop_pos_ < want + 200) && t++ < 6000) Wait(1); }
   const size_t o = (size_t)eng->loop_pos_;
   Press(Key(12)); Wait(40); Release(Key(12));
@@ -2477,8 +2479,8 @@ static void AutoBeat(){
   { const int16_t* lay = eng->GetLoopLevelMem(1);
     const int x = AbOnset(lay, (size_t)(o - 4800), (size_t)(o + 4800), 300);
     printf("  layer hit pressed at %.4f s, heard at %.4f s\n", o / sr, x / sr);
-    Check(eng->GetAutoBeatCount() == c0 + 1, "a layer isn't straightened");
-    Check(x >= (int)o && x - (int)o < 600, "its hit stays where it was played");
+    Check(eng->GetAutoBeatCount() == c0 + 1, "a layer isn't straightened by the first take's auto beat");
+    Check(x >= (int)o && x - (int)o < 600, "80 ms off the beat: its hit stays where it was played");
     bool same = true; const int16_t* b0 = eng->GetLoopLevelMem(0);
     for(size_t f = 0; f < base_copy.size() && same; f++) same = b0[f] == base_copy[f];
     Check(same, "the first take is untouched"); }
@@ -3230,7 +3232,7 @@ static void Signals42(){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data());
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->SetCardOk(false);
   eng->BeginSlotLoad();
@@ -3882,7 +3884,109 @@ static void Layers53(){
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLengthBars() == 1, "yellow double tap drops it: the loop is 1 bar again");
 }
+// controls-59 (Steve Dec 14: "can we guess when to auto align analogously
+// to how we guess when to auto tune?"; "Build it"): a new layer is lined up
+// as it closes: presses within 60 ms of a half beat pulled on at the auto
+// beat strength, further ones left, mostly off-grid layers left alone.
+static void Align59(){
+  printf("--- controls-59: new layers line up on the beat as they close ---\n");
+  const float sr = 48000.f;
+  { // The in-place line-up is the same as the two-buffer one, wrap included.
+    std::vector<int16_t> head(3200 * 2), ring(3200 * 2);
+    bool same = true;
+    for(int c = 0; c < 4 && same; c++){
+      const size_t N = 3 * 48000;
+      std::vector<int16_t> src(N * 2);
+      for(size_t f = 0; f < N; f++) src[f*2] = (int16_t)(3000.f * sinf(f * .013f)), src[f*2+1] = (int16_t)(2000.f * sinf(f * .021f));
+      size_t on[5]; int32_t sh[5]; int n;
+      if(c == 0){ size_t o[] = {1000, 30000, 60000, 100000, 143000}; int32_t s[] = {-2000, 1500, 0, -2500, 2600}; n = 5; for(int i=0;i<n;i++){ on[i]=o[i]; sh[i]=s[i]; } }
+      else if(c == 1){ on[0] = 70000; sh[0] = 2200; n = 1; }
+      else if(c == 2){ on[0] = 100; sh[0] = -2800; on[1] = 140000; sh[1] = 2800; n = 2; }
+      else { size_t o[] = {5000, 20000, 90000}; int32_t s[] = {2000, 2000, -1000}; n = 3; for(int i=0;i<n;i++){ on[i]=o[i]; sh[i]=s[i]; } }
+      for(int i = 0; i < n; i++) AbClick(src, on[i]);
+      std::vector<int16_t> want(N * 2, 0), got = src;
+      KidEngine::AutoBeatApply(src.data(), want.data(), N, 0, N, on, n, sh, sr);
+      const bool ok = KidEngine::AutoBeatApplyInPlace(got.data(), N, on, n, sh, sr, head.data(), ring.data(), 3200);
+      int bad = 0; for(size_t j = 0; j < N * 2; j++) if(got[j] != want[j]) bad++;
+      printf("  case %d: %d samples differ\n", c, bad);
+      same = ok && bad == 0;
+    }
+    Check(same, "in place, with a 25 KB scratch, it comes out sample for sample as before");
+  }
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  const size_t beat = eng->BeatFrames(100.f), bar = 4 * beat;
+  const double g = beat * .5;
+  eng->SetLoopBars(1);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(100); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying() && eng->loop_.Length() == bar, "(a 1-bar loop at 100 BPM)");
+  auto WaitClosed = [&](){ for(int i = 0; i < 15000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1); Wait(100); };
+  // One layer: keys at these ms after its bar line; returns where each went.
+  auto Layer = [&](std::initializer_list<int> ms, std::vector<double>* played, std::vector<int>* moved){
+    Wait(450); Tap(LOOP); Wait(100);
+    for(int t : ms){
+      const double want = t * 48.0;
+      for(int i = 0; i < 6000; i++){ const double c = fmod(eng->LoopClock(), (double)bar); if(c >= want && c < want + 48) break; Wait(1); }
+      Press(Key(12)); Wait(30); Release(Key(12));
+      if(played) played->push_back(eng->lay_on_[eng->lay_on_n_ - 1]);
+      Wait(120);
+    }
+    WaitClosed();
+    if(played && moved){
+      const int16_t* m = eng->GetLoopLevelMem(eng->GetLoopLayerCount() - 1) + eng->loop_start_frame_ * 2;
+      const size_t L = eng->blen_[eng->BufIdx((int16_t*)m - eng->loop_start_frame_ * 2)];
+      for(double p : *played){
+        const size_t o = (size_t)p % L;
+        const int x = AbOnset(m, o > 6000 ? o - 6000 : 0, o + 6000, 300);
+        moved->push_back(x < 0 ? 99999 : x - (int)o);
+      }
+    }
+  };
+  // Near the grid: 40 ms late, 32 ms early; and one 100 ms late.
+  { std::vector<double> p; std::vector<int> mv; const uint32_t c0 = eng->GetLayerAlignCount();
+    Layer({340, 868, 1300}, &p, &mv); // .3 s +40, .9 s -32, 1.2 s +100
+    printf("  pressed %.1f / %.1f / %.1f ms off the half beat; heard %.1f / %.1f / %.1f ms later\n",
+           (fmod(p[0], g) > g/2 ? fmod(p[0], g) - g : fmod(p[0], g)) / 48, (fmod(p[1], g) > g/2 ? fmod(p[1], g) - g : fmod(p[1], g)) / 48,
+           (fmod(p[2], g) > g/2 ? fmod(p[2], g) - g : fmod(p[2], g)) / 48, mv[0] / 48., mv[1] / 48., mv[2] / 48.);
+    Check(eng->GetLayerAlignCount() == c0 + 1, "a layer played near the beat is lined up when it closes");
+    // (a note is heard a few ms after its press: the unmoved one says how many)
+    const int d = mv[2];
+    Check(d >= 0 && d < 12 * 48, "100 ms off: left where it was played");
+    Check(mv[0] - d < -28 * 48 && mv[0] - d > -32 * 48, "40 ms late: pulled 30 ms toward the beat (75%)");
+    Check(mv[1] - d > 22 * 48 && mv[1] - d < 26 * 48, "32 ms early: pulled 24 ms toward the beat");
+  }
+  // Swing-like: most presses 100 ms off the half beat: the layer is left alone.
+  { std::vector<double> p; std::vector<int> mv; const uint32_t c0 = eng->GetLayerAlignCount();
+    Layer({200, 805, 1400}, &p, &mv); // 100 ms off, 5 ms late, 100 ms off
+    printf("  swing: heard %.1f / %.1f / %.1f ms after\n", mv[0] / 48., mv[1] / 48., mv[2] / 48.);
+    Check(eng->GetLayerAlignCount() == c0, "a layer mostly off the grid (swing, triplets) is left as played");
+    Check(mv[0] >= 0 && mv[0] < 12 * 48 && mv[2] >= 0 && mv[2] < 12 * 48, "(its notes where they were played)");
+  }
+  // Strength 0 (hold yellow + knob 1 all the way down): left as played.
+  { std::vector<double> p; std::vector<int> mv; const float s0 = eng->GetBeatStrength();
+    eng->SetBeatStrength(0.f); Wait(20);
+    const uint32_t c0 = eng->GetLayerAlignCount();
+    Layer({340}, &p, &mv);
+    printf("  strength 0: heard %.1f ms after\n", mv[0] / 48.);
+    Check(eng->GetLayerAlignCount() == c0 && mv[0] >= 0 && mv[0] < 12 * 48, "auto beat off: a layer stays as played");
+    eng->SetBeatStrength(s0); Wait(20);
+  }
+  // Up to the 10th layer and past it (the oldest drops): still lined up.
+  while(eng->GetLoopLayerCount() < 9) Layer({620}, nullptr, nullptr);
+  { std::vector<double> p; std::vector<int> mv; const uint32_t c0 = eng->GetLayerAlignCount();
+    Layer({340}, &p, &mv);
+    printf("  10th layer: %d layers, moved %.1f ms\n", eng->GetLoopLayerCount(), mv[0] / 48.);
+    Check(eng->GetLoopLayerCount() == 10 && eng->GetLayerAlignCount() == c0 + 1 && mv[0] < -15 * 48, "the 10th layer is lined up too");
+    p.clear(); mv.clear();
+    Layer({940}, &p, &mv);
+    Check(eng->GetLoopLayerCount() == 10 && eng->GetLayerAlignCount() == c0 + 2 && mv[0] < -15 * 48, "and the 11th, as the oldest drops");
+  }
+  { LoopHeard(); // short blips, quiet: just that it plays
+    Check(eng->IsLoopPlaying() && out_peak > .002f, "(the loop plays on)"); }
+}
+
 int main(){
+  if(getenv("ONLY25")){ Align59(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY24")){ Tap57(); Reverse57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY23")){ Blink57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY22")){ RevStatic57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -3911,7 +4015,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59();
   Layers45();
   Controls46();
   TrimLights();
