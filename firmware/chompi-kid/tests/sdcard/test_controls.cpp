@@ -4097,6 +4097,36 @@ static void Controls64(){
     Check(!pitched && fabsf(eng->GetSpeedMagnitude() - sp) < 1e-5f && !GreenOnly(led_pth[KidPage::kPthKnob1]),
           "an unpitched sound stays where it's turned, no green"); }
 }
+static void Controls67(){
+  printf("--- controls-67: the mic's hiss is cleaned from a take's quiet highs ---\n");
+  PowerOn(false);
+  const size_t n = 48000 * 3;
+  uint32_t seed = 1; auto rnd = [&seed](){ seed = seed * 1664525u + 1013904223u; return ((seed >> 9) & 0xffff) / 32768.f - 1.f; };
+  std::vector<int16_t> orig(n);
+  for(size_t f = 0; f < n; f++){
+    const float hiss = 12.f * rnd();
+    const float bright = f < 48000 ? 3000.f * rnd() : 0.f;                       // 1 s of loud noise: bright sound
+    const float tone = f >= 48000 ? 6000.f * expf(-(float)(f - 48000) / 48000.f) * sinf(f * 2.f * 3.14159f * 262.f / 48000.f) : 0.f; // a fading low note
+    orig[f] = (int16_t)(hiss + bright + tone);
+  }
+  eng->temp_.Clear();
+  for(size_t f = 0; f < n; f++){ eng->temp_.mem[f*2] = eng->temp_.mem[f*2+1] = orig[f]; }
+  eng->temp_.length_frames = n; eng->record_source_ = KidRecordSource::MIC;
+  eng->CleanHiss();
+  auto hf = [](const int16_t* m, size_t step, size_t a, size_t b){ double e = 0; for(size_t f = a + 3; f < b; f++){ const double d = (double)m[f*step] - 3.0*m[(f-1)*step] + 3.0*m[(f-2)*step] - m[(f-3)*step]; e += d*d; } return 10*log10(e / (b - a) + 1e-9); };
+  const double b0 = hf(orig.data(), 1, 4800, 43200), b1 = hf(eng->temp_.mem, 2, 4800, 43200);
+  const double t0 = hf(orig.data(), 1, 96000, 140000), t1 = hf(eng->temp_.mem, 2, 96000, 140000);
+  double low0 = 0, low1 = 0; for(size_t f = 96000; f < 140000; f++){ low0 += (double)orig[f]*orig[f]; low1 += (double)eng->temp_.mem[f*2]*eng->temp_.mem[f*2]; }
+  printf("  bright part highs %.1f -> %.1f dB; fading note's highs %.1f -> %.1f dB; its level %.2f dB\n", b0, b1, t0, t1, 10*log10(low1/low0));
+  Check(fabs(b1 - b0) < .5, "a bright sound (lots of highs) is left as recorded");
+  Check(t0 - t1 > 8, "under a fading low note the hiss's highs drop by more than 8 dB");
+  Check(fabs(10*log10(low1/low0)) < .3, "the note itself is untouched");
+  for(size_t f = 0; f < n; f++){ eng->temp_.mem[f*2] = eng->temp_.mem[f*2+1] = orig[f]; }
+  eng->record_source_ = KidRecordSource::LINE_IN; eng->CleanHiss();
+  bool same = true; for(size_t f = 0; f < n; f++) if(eng->temp_.mem[f*2] != orig[f]) same = false;
+  Check(same, "a line-in take isn't touched (only the CHOMPI mic has this hiss)");
+  eng->record_source_ = KidRecordSource::MIC;
+}
 static void Controls66(){
   printf("--- controls-66: CHOMPI's unsaved sound survives a restart ---\n");
   PowerOn(false);
@@ -4237,6 +4267,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY30")){ Controls67(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY29")){ Controls66(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY28")){ Controls65(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY27")){ Controls64(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4270,7 +4301,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67();
   Layers45();
   Controls46();
   TrimLights();

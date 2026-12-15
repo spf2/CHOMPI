@@ -1889,8 +1889,59 @@ public:
         if(temp_waiting_)
         {
             RunAutoTrim(); // statistical, non-destructive: presets the offsets
+            CleanHiss();   // controls-67
             RunPitchDetect(); // YIN, on the sound auto-trim just found
             MarkTakeNote();
+        }
+    }
+    // controls-67 (Steve Dec 15, "Add the filter"): the CHOMPI mic's own
+    // hiss is the same in every take (the mic part's noise, fixed 10x
+    // preamp, no gain to change). Once, as a mic take closes, its top
+    // (above ~3 kHz) is turned down wherever the take has no highs of
+    // its own over that hiss: a uke's fading note, a drum's tail. A
+    // strum's attack, a bell's ring and anything bright pass as recorded.
+    // The highs are found with a steep filter, so the note's own body
+    // never holds the gate open. Main loop only; nothing at playback.
+    KID_SMALL void CleanHiss()
+    {
+        const size_t len = temp_.Length(), blk = 512, nb = len / blk;
+        if(record_source_ != KidRecordSource::MIC || nb < 2 || nb > 1400) return;
+        int16_t* m = temp_.mem;
+        const float a = .324f;          // one pole at 3 kHz
+        const float thr = 512.f * 27.f * 27.f; // 6x the mic's hiss, over a block
+        for(int pass = 0; pass < 2; pass++)
+        {
+            float l1 = 0.f, l2 = 0.f, h1 = 0.f, h2 = 0.f, e = 0.f, gp = trim_peaks_[0];
+            for(size_t f = 0; f < len; f++)
+            {
+                const size_t b = f / blk < nb ? f / blk : nb - 1;
+                const float x = m[f * 2];
+                l1 += a * (x - l1);
+                l2 += a * (l1 - l2);
+                const float hi = x - l2;
+                if(pass == 0)
+                {
+                    h1 += a * (hi - h1);
+                    const float d1 = hi - h1;
+                    h2 += a * (d1 - h2);
+                    e += (d1 - h2) * (d1 - h2);
+                    if(f % blk == blk - 1 && f / blk < nb)
+                    {
+                        trim_peaks_[b] = e < thr ? e / thr : 1.f; // (level/thr)^2: 1:3 below
+                        e = 0.f;
+                    }
+                }
+                else
+                {
+                    gp += (trim_peaks_[b] - gp) * .002f; // ~10 ms glide
+                    m[f * 2] = m[f * 2 + 1] = (int16_t)daisysp::fclamp(l2 + gp * hi, -32768.f, 32767.f);
+                }
+            }
+            if(pass == 0) // open a block early, close over ~50 ms
+            {
+                for(size_t k = 1; k < nb; k++) trim_peaks_[k] = fmaxf(trim_peaks_[k], trim_peaks_[k - 1] * .8f);
+                for(size_t k = nb - 1; k > 0; k--) trim_peaks_[k - 1] = fmaxf(trim_peaks_[k - 1], trim_peaks_[k] * .5f);
+            }
         }
     }
     // Main loop: run a deferred auto-trim (set when the temp buffer filled
@@ -1925,6 +1976,7 @@ public:
             if(temp_waiting_ && !temp_.Empty())
             {
                 RunAutoTrim();
+                CleanHiss();
                 RunPitchDetect();
                 MarkTakeNote();
             }
@@ -4747,7 +4799,7 @@ private:
         {
             temp_long_ = false;
             temp_waiting_ = temp_.Length() > 0;
-            if(temp_waiting_) { RunAutoTrim(); RunPitchDetect(); }
+            if(temp_waiting_) { RunAutoTrim(); CleanHiss(); RunPitchDetect(); }
         }
     }
     // The long sound lands on CHOMPI: its first 7 s are the RAM preview
@@ -6383,7 +6435,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-66";
+    static constexpr const char* kKidFwTag = "controls-67";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
