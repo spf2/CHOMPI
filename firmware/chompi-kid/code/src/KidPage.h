@@ -1207,7 +1207,7 @@ namespace chompi
                 return true;
             }
             if(encoderID == 4)
-                enc_values_[4] = StepSpeedKnob(enc_values_[4], turns);
+                enc_values_[4] = LoopSpeedTurn(enc_values_[4], turns);
             else
                 enc_values_[encoderID] = daisysp::fclamp(
                     enc_values_[encoderID] + (float)turns * (encoderID == 3 ? kFxDialStep : .01f), 0.f, 1.f);
@@ -1264,6 +1264,47 @@ namespace chompi
             }
             return v;
         }
+        // controls-74 (Steve Dec 15: "how do i know if i'm at half
+        // speed? is purple quantized?", then "yes"): the loop's speed
+        // stops at exactly half, normal and double speed. A turn that
+        // crosses one lands on it with a quick white flash on the two
+        // purple lights, and the next click in the same turn stays there,
+        // so it's easy to land on. (A picked layer's bend snaps on its own.)
+        float LoopSpeedTurn(float v, int16_t turns)
+        {
+            static const float kStops[3] = {KidEngine::kSpeedHalfEdge, .5f, 1.f};
+            const int dir = turns > 0 ? 1 : -1;
+            const uint32_t now = daisy::System::GetNow();
+            if(dir != stop_dir_) stop_held_ = false;
+            stop_dir_ = dir;
+            for(int i = 0; i < (turns > 0 ? turns : -turns); i++)
+            {
+                if(stop_held_) // just landed: this click stays on the stop
+                {
+                    stop_held_ = false;
+                    continue;
+                }
+                const float n = daisysp::fclamp(v + dir * KidEngine::SpeedKnobStep(v, dir), 0.f, 1.f);
+                float land = n;
+                for(float st : kStops)
+                    if(dir > 0 ? (st > v + 1e-4f && st <= n + 1e-4f) : (st < v - 1e-4f && st >= n - 1e-4f))
+                        land = st;
+                bool hit = false;
+                for(float st : kStops) if(fabsf(land - st) < 1e-4f && fabsf(v - st) >= 1e-4f) hit = true;
+                if(hit)
+                {
+                    land = land < .4f ? KidEngine::kSpeedHalfEdge : (land < .75f ? .5f : 1.f);
+                    stop_held_ = true;
+                    reset_flash_until_[4] = now + kStopFlashMs;
+                    reset_flash_len_[4] = kStopFlashMs;
+                }
+                v = land;
+            }
+            return v;
+        }
+        bool stop_held_ = false;
+        int stop_dir_ = 0;
+        static const uint32_t kStopFlashMs = 80;
         // Knob 1 turn. controls-51 (Steve Dec 14: "maybe knob bends and it
         // stays bent until you reset, then it's back on key", "whatever
         // sounds good is fine"): a free, smooth bend, a quarter semitone a
@@ -1541,6 +1582,7 @@ namespace chompi
         void ResetLoopSpeed()
         {
             enc_values_[4] = .5f; // centre = 1x
+            stop_held_ = false; // controls-74: the next click moves
             ApplyKnob(4);
         }
         // controls-51: a knob tap resets it, with a shorter flash than
@@ -4651,7 +4693,19 @@ namespace chompi
             int vol_slot = -1;
             const VolTarget vol_target = GetVolTarget(&vol_slot);
             const float vol = daisysp::fclamp(enc_values_[5], 0.f, 1.f);
-            if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP
+            if(loop_held_ && vol_target == VolTarget::MASTER && !engine_->IsLoopEmpty())
+            {
+                // controls-74 (Steve Dec 15: "when you hold it down it
+                // should change colors so you know what it's changing the
+                // volume of - green for loop, blue for sample"): under held
+                // blue the knob sets the loop's volume (or the picked
+                // layer's), so its light is green at that volume.
+                const float lv = daisysp::fclamp(LayerPicked() ? engine_->GetLayerMix(sel_layer_)
+                                                               : loop_vol_, 0.f, 1.f);
+                const float br = kRingFloor + (1.f - kRingFloor) * lv;
+                SetPthLedFloat(kPthVol, kLoopR * br, kLoopG * br, kLoopB * br);
+            }
+            else if(vol_target == VolTarget::SAMPLE || vol_target == VolTarget::TEMP
                || vol_target == VolTarget::PLAY)
             {
                 const float br = kRingFloor + (1.f - kRingFloor) * vol;

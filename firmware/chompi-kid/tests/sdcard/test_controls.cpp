@@ -3705,8 +3705,10 @@ static void Boomy57(){
   const int16_t* m = eng->GetLoopLevelMem(n - 1);
   int pk = 0, flat = 0;
   for(size_t f = 0; f < W * 2; f++){ const int v = abs(m[eng->loop_start_frame_ * 2 + f]); if(v > pk) pk = v; if(v >= 32700) flat++; }
-  printf("  layer peak %.3f, samples at the top %d\n", pk / 32768.f, flat);
-  Check(n == 2 && eng->GetLayerBars(1) == 1 && pk > 16000 && flat == 0, "the layer is turned down to fit, not clipped");
+  printf("  layer peak %.3f, samples at the top %d, %d bars\n", pk / 32768.f, flat, eng->GetLayerBars(1));
+  // controls-74: the ringing note keeps the layer open, so it may run a
+  // bar longer than the loop; either way nothing is clipped.
+  Check(n == 2 && eng->GetLayerBars(1) >= 1 && pk > 16000 && flat == 0, "the layer is turned down to fit, not clipped");
 }
 // controls-57 (Dec 15, Steve: "pause loop causes echo"): a layer with echo
 // and reverb; blue pauses. The loop's echo and reverb fade out and clear
@@ -4157,6 +4159,68 @@ static void Controls73(){
     if(a < 1.f) Check(sp < s1 * a * 1.15f && sp > s1 * a * .8f, "back at normal speed it plays faster (shorter by the speed)");
   }
 }
+// controls-74 (Dec 15, Steve's controls-73 test: "how do i know if i'm at
+// half speed?", "the sample can get truncated even though it should
+// really echo through the loop", "when you hold it down it should change
+// colors ... green for loop"; then "yes").
+static void Controls74(){
+  printf("--- controls-74: purple stops, layers wait for the sound, the volume light ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  const int at[] = {0, 600, 1200, 1800};
+  AutoLoopTake(at, 4, 0);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - 1.f) < 1e-3f, "(the loop at normal speed)");
+  Turn(4, -14);
+  Check(eng->GetLoopSpeedMagnitude() > .52f, "14 slow clicks left: not yet half");
+  const uint32_t f0 = page->reset_flash_until_[4];
+  Turn(4, -1);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - .5f) < 1e-4f && !eng->GetLoopReverse(), "the 15th lands exactly on half speed");
+  Check(page->reset_flash_until_[4] != f0, "and the purple lights flash");
+  Turn(4, -1);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - .5f) < 1e-4f, "the next click stays on half speed");
+  Turn(4, -1);
+  Check(eng->GetLoopSpeedMagnitude() < .5f, "the one after goes on below it");
+  Turn(4, 2);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - .5f) < 1e-4f, "turning back lands on half again");
+  Turn(4, 15);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - 1.f) < 1e-4f, "on up: normal speed is a stop too");
+  Turn(4, 1);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - 1.f) < 1e-4f, "(held for a click)");
+  Turn(4, 60);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - 2.f) < 1e-3f, "and double speed");
+  { const uint32_t f1 = page->reset_flash_until_[4]; Turn(4, 3);
+    Check(page->reset_flash_until_[4] == f1, "turning on past the end doesn't flash again"); }
+  Tap(KNOB5_SW); Wait(500);
+  Check(fabsf(eng->GetLoopSpeedMagnitude() - 1.f) < 1e-3f, "(a purple tap: normal speed)");
+  // The volume light under held blue: green, at the loop's volume.
+  Check(White(led_pth[KidPage::kPthVol]), "the volume light is white (master)");
+  Press(PLAY); Wait(100); Turn(5, -10); Wait(60);
+  const float g1 = led_pth[KidPage::kPthVol][1];
+  Check(GreenOnly(led_pth[KidPage::kPthVol]), "hold blue: the volume light turns green");
+  Turn(5, 10); Wait(60);
+  Check(GreenOnly(led_pth[KidPage::kPthVol]) && led_pth[KidPage::kPthVol][1] > g1 + .05f, "and it brightens as the loop gets louder");
+  Release(PLAY); Wait(200);
+  Check(White(led_pth[KidPage::kPthVol]), "let go of blue: white again");
+  // A held key keeps the layer open: the sound isn't cut a bar after the press.
+  PowerOn(false);
+  Turn(2, -100);
+  hz = 220.f; RecordWith(ToneAt, 6500); hz = 0;
+  eng->SetLoopBars(1);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  const size_t W = eng->LoopWidth();
+  Wait(300); Tap(LOOP); Wait(100);
+  Press(Key(7)); Wait(5500); Release(Key(7));
+  for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1); Wait(100);
+  const int n = eng->GetLoopLayerCount();
+  const int bars = n == 2 ? eng->GetLayerBars(1) : 0;
+  const size_t L = (size_t)bars * W;
+  const int16_t* m = eng->GetLoopLevelMem(n - 1);
+  size_t lit = 0;
+  for(size_t f = 0; f < L; f += 480) if(abs(m[(eng->loop_start_frame_ + f) * 2]) > 300) lit++;
+  printf("  loop bar %.2f s, layer %d bars, sound in %.2f s of it\n", W / 48000.f, bars, lit * .01f);
+  Check(n == 2 && bars == 4, "a key held 5.5 s over a 2.4 s loop: the layer grows to 4 bars");
+  Check(lit * 480 > (size_t)(5.0f * 48000), "and the whole held sound is in it, not cut a bar after the press");
+}
 static void Controls72(){
   printf("--- controls-72: the unsaved loop survives a restart ---\n");
   PowerOn(false);
@@ -4441,6 +4505,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY35")){ Controls74(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY34")){ Controls73(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY33")){ Controls72(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY32")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4479,7 +4544,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72(); Controls73();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72(); Controls73(); Controls74();
   Layers45();
   Controls46();
   TrimLights();

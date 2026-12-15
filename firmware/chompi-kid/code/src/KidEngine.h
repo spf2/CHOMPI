@@ -4225,12 +4225,23 @@ public:
     // where the loop is, over the longest a layer can be (folded down to
     // its own length when it closes). It closes a whole bar after the
     // last key (40 ms faded into that), or at the bar he stopped it in.
+    static constexpr float kLayerSoundOn = .003f; // controls-74: about -50 dB
     __attribute__((noinline)) void WriteLayerFrame(float spd, float rl, float rr)
     {
         int16_t* lay = isr_overdub_mem_;
         if(lay == nullptr || od_bf_ == 0 || od_lmax_ == 0) return;
         const double bfd = (double)od_bf_;
         const double e = od_off_ + od_travel_;
+        // controls-74 (Steve Dec 15: "the sample can get truncated even
+        // though it should really echo through the loop ... it doesn't
+        // seem to consider the length of the sample, only when the user
+        // taps keys"): a sound still playing into the layer (a held key,
+        // a long sample, its echo) counts like a key, so the layer closes
+        // a bar after it goes quiet, not a bar after the last press.
+        {
+            const float al = rl < 0.f ? -rl : rl, ar = rr < 0.f ? -rr : rr;
+            if((al > ar ? al : ar) > kLayerSoundOn) od_key_ = e;
+        }
         const double xf = (double)(sr_ * .04f);
         const int kb = (int)(od_key_ / bfd);
         int cb = kb + 2;
@@ -6620,7 +6631,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-73";
+    static constexpr const char* kKidFwTag = "controls-74";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
