@@ -1486,6 +1486,8 @@ public:
         while(e > 0 && SlotHasRecording(e)) e--;
         selected_slot_ = e;
     }
+    // controls-66: CHOMPI's unsaved sound, back from the card (see RestoreChompi).
+    inline float BootRestoreChompi() { return RestoreChompi(); }
     // The sound the knobs edit, or -1. Chromatic: the selected slot.
     // Per-key: the slot picked with CHOMPI + key (or just stored), so
     // the knobs never edit a sound nobody chose (Dec 3, Steve: "i want
@@ -5530,6 +5532,7 @@ public:
         PollLoopReopen(); // controls-26: a loop key read back runs here too
         PollLong();       // controls-38: a long take or the song, to the card
         PollDryLoad();    // controls-63: a brought key's dry take
+        PollChompiKeep(); // controls-66: CHOMPI's unsaved sound, to the card
         if(!store_active_)
             return true;
         if(lay_phase_)
@@ -6380,7 +6383,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-65";
+    static constexpr const char* kKidFwTag = "controls-66";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9062,29 +9065,7 @@ private:
         c.attack = dry_meta_.attack;
         c.decay = dry_meta_.decay;
         for(size_t i = 0; i < kKidWaveSlices; i++) c.wave_peaks[i] = dry_meta_.wave_peaks[i];
-        const uint32_t data_bytes = (uint32_t)(dry_.Length() * 4);
-        uint8_t hdr[36];
-        memcpy(hdr, "RIFF", 4);
-        WriteU32(hdr + 4, 4 + 24 + 8 + (uint32_t)sizeof(c) + 8 + data_bytes);
-        memcpy(hdr + 8, "WAVE", 4);
-        memcpy(hdr + 12, "fmt ", 4);
-        WriteU32(hdr + 16, 16);
-        WriteU16(hdr + 20, 1);
-        WriteU16(hdr + 22, 2);
-        WriteU32(hdr + 24, 48000);
-        WriteU32(hdr + 28, 48000 * 4);
-        WriteU16(hdr + 32, 4);
-        WriteU16(hdr + 34, 16);
-        UINT bw = 0;
-        f_write(&store_file_, hdr, 36, &bw);
-        uint8_t ch[8];
-        memcpy(ch, "kmet", 4);
-        WriteU32(ch + 4, (uint32_t)sizeof(c));
-        f_write(&store_file_, ch, 8, &bw);
-        f_write(&store_file_, &c, sizeof(c), &bw);
-        memcpy(ch, "data", 4);
-        WriteU32(ch + 4, data_bytes);
-        f_write(&store_file_, ch, 8, &bw);
+        WriteWavHead(&store_file_, &c, (uint32_t)sizeof(c), (uint32_t)(dry_.Length() * 4));
         store_src_ = &dry_;
         store_src_offset_ = 0;
         store_total_frames_ = dry_.Length();
@@ -9168,6 +9149,146 @@ private:
         dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
         dry_restore_count_++;
     }
+    // ---- controls-66: CHOMPI's unsaved sound survives a restart ----
+    // Steve (Dec 15): "we should save the sample on chompi to flash so it
+    // survives restart". The firmware fills the chip's flash, so it goes
+    // on the card: chompi.wav, the take with a "kmet" chunk (its trims,
+    // pitch, volume, knob 1 and knob 4). Only a sound that breathes (a
+    // new take, or a brought sound changed) is kept: a kept sound is
+    // already on its key, and controls-55 boots on the theremin. Written
+    // a little at a time from the main loop once CHOMPI has held still
+    // 2 s and the card is free; gone again once CHOMPI is empty or saved.
+    struct KidChompiChunk
+    {
+        KidSlotMeta meta;
+        float speed_knob, dial;
+        int32_t origin;
+        uint8_t edited, vol_set, pad[2];
+    };
+    static constexpr const char* kChompiWav = "chompi.wav";
+    static constexpr const char* kChompiTmp = "chompi.tmp";
+    static constexpr size_t kChompiChunkFrames = 4096; // a short card write a pass
+    KID_SMALL uint32_t ChompiSig() const
+    {
+        if(!temp_waiting_ || temp_.Empty() || TempLong() || (temp_origin_ >= 0 && !temp_edited_))
+            return 0;
+        uint32_t h = 2166136261u;
+        auto mix = [&h](const void* d, size_t n) {
+            for(size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 16777619u;
+        };
+        const uint32_t g = temp_.gen, len = (uint32_t)temp_.Length();
+        mix(&g, 4); mix(&len, 4); mix(&temp_meta_, sizeof(temp_meta_));
+        mix(&cur_settings_.speed_knob, 4); mix(&chompi_fx_dial_, 4);
+        mix(&temp_origin_, sizeof(temp_origin_)); mix(&temp_edited_, 1);
+        return h | 1u;
+    }
+    KID_SMALL void PollChompiKeep()
+    {
+        const uint32_t now = daisy::System::GetNow();
+        if(chompi_writing_)
+        {
+            const size_t left = temp_.Length() - chompi_done_;
+            const size_t want = left < kChompiChunkFrames ? left : kChompiChunkFrames;
+            UINT bw = 0;
+            const bool ok = temp_.gen == chompi_gen_ && temp_waiting_ && !recording_
+                && (want == 0 || (f_write(&chompi_file_, &temp_.mem[chompi_done_ * 2], want * 4, &bw) == FR_OK && bw == want * 4));
+            chompi_done_ += want;
+            if(ok && chompi_done_ < temp_.Length()) return;
+            chompi_writing_ = false;
+            if(f_close(&chompi_file_) == FR_OK && ok)
+            {
+                f_unlink(kChompiWav);
+                if(f_rename(kChompiTmp, kChompiWav) == FR_OK) chompi_saved_ = chompi_writing_sig_;
+            }
+            else
+                f_unlink(kChompiTmp);
+            return;
+        }
+        const uint32_t sig = ChompiSig();
+        if(sig != chompi_seen_) { chompi_seen_ = sig; chompi_seen_at_ = now; return; }
+        if(sig == chompi_saved_ || now - chompi_seen_at_ < 2000 || store_active_ || recording_
+           || lt_mode_ != 0 || IsLoadingSlots() || dry_loading_ || dry_writing_ || IsBaking())
+            return;
+        chompi_saved_ = sig;
+        f_unlink(kChompiWav);
+        if(sig == 0 || f_open(&chompi_file_, kChompiTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return;
+        KidChompiChunk& c = chompi_chunk_;
+        memset(&c, 0, sizeof(c));
+        c.meta = temp_meta_;
+        c.speed_knob = cur_settings_.speed_knob;
+        c.dial = chompi_fx_dial_;
+        c.origin = temp_origin_;
+        c.edited = temp_edited_; c.vol_set = temp_vol_set_;
+        chompi_saved_ = 0; // until the file is whole
+        chompi_writing_sig_ = sig;
+        chompi_gen_ = temp_.gen;
+        chompi_done_ = 0;
+        chompi_writing_ = WriteWavHead(&chompi_file_, &c, sizeof(c), (uint32_t)(temp_.Length() * 4));
+        if(!chompi_writing_) { f_close(&chompi_file_); f_unlink(kChompiTmp); }
+    }
+    // At power on, once the keys are loaded: CHOMPI's sound back as it
+    // was, breathing. Returns knob 1's position, or -1 (nothing kept).
+    KID_SMALL float RestoreChompi()
+    {
+        FIL& f = chompi_file_;
+        if(temp_waiting_ || f_open(&f, kChompiWav, FA_READ) != FR_OK) return -1.f;
+        uint32_t bytes = 0;
+        bool got = false;
+        KidChompiChunk& c = chompi_chunk_;
+        UINT br = 0;
+        temp_.Clear();
+        const bool ok = ParseWavHeader(&f, &bytes, &c, (uint32_t)sizeof(c), &got) && got
+            && f_read(&f, &temp_.mem[0], std::min<size_t>(temp_.capacity_frames, bytes / 4) * 4, &br) == FR_OK && br >= 4;
+        f_close(&f);
+        if(!ok) { f_unlink(kChompiWav); return -1.f; }
+        temp_.length_frames = br / 4;
+        temp_meta_ = c.meta;
+        temp_meta_.source = KidSlotSource::EMPTY;
+        temp_meta_.file_frames = 0;
+        temp_long_ = false;
+        temp_vol_set_ = c.vol_set != 0;
+        auto_trim_pending_ = false;
+        const int o = (c.origin >= 0 && c.origin < (int)kKidNumSlots && SlotHasRecording(c.origin)) ? c.origin : -1;
+        temp_origin_ = o;
+        temp_edited_ = o >= 0;
+        if(o >= 0) { selected_slot_ = o; picked_ = true; }
+        temp_waiting_ = true;
+        chompi_fx_dial_ = dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
+        dry_restore_count_++;
+        chompi_saved_ = chompi_seen_ = ChompiSig();
+        return daisysp::fclamp(c.speed_knob, 0.f, 1.f);
+    }
+    // A WAV head (RIFF, fmt: stereo 16-bit 48 kHz), a "kmet" chunk, then
+    // the data chunk's head. False if the card wouldn't take it.
+    KID_SMALL bool WriteWavHead(FIL* f, const void* kmet, uint32_t kmet_size, uint32_t data_bytes)
+    {
+        uint8_t hdr[36];
+        memcpy(hdr, "RIFF", 4);
+        WriteU32(hdr + 4, 4 + 24 + 8 + kmet_size + 8 + data_bytes);
+        memcpy(hdr + 8, "WAVE", 4);
+        memcpy(hdr + 12, "fmt ", 4);
+        WriteU32(hdr + 16, 16);
+        WriteU16(hdr + 20, 1);
+        WriteU16(hdr + 22, 2);
+        WriteU32(hdr + 24, 48000);
+        WriteU32(hdr + 28, 48000 * 4);
+        WriteU16(hdr + 32, 4);
+        WriteU16(hdr + 34, 16);
+        UINT bw = 0;
+        bool ok = f_write(f, hdr, 36, &bw) == FR_OK && bw == 36;
+        uint8_t ch[8];
+        memcpy(ch, "kmet", 4);
+        WriteU32(ch + 4, kmet_size);
+        ok = ok && f_write(f, ch, 8, &bw) == FR_OK && f_write(f, kmet, kmet_size, &bw) == FR_OK && bw == kmet_size;
+        memcpy(ch, "data", 4);
+        WriteU32(ch + 4, data_bytes);
+        return ok && f_write(f, ch, 8, &bw) == FR_OK && bw == 8;
+    }
+    alignas(32) FIL chompi_file_;
+    KidChompiChunk chompi_chunk_;
+    bool chompi_writing_ = false;
+    uint32_t chompi_seen_ = 0, chompi_saved_ = 0, chompi_seen_at_ = 0, chompi_writing_sig_ = 0, chompi_gen_ = 0;
+    size_t chompi_done_ = 0;
     KidBuffer dry_;
     KidSlotMeta dry_meta_;
     float dry_amt_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};

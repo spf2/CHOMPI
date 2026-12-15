@@ -4097,6 +4097,34 @@ static void Controls64(){
     Check(!pitched && fabsf(eng->GetSpeedMagnitude() - sp) < 1e-5f && !GreenOnly(led_pth[KidPage::kPthKnob1]),
           "an unpitched sound stays where it's turned, no green"); }
 }
+static void Controls66(){
+  printf("--- controls-66: CHOMPI's unsaved sound survives a restart ---\n");
+  PowerOn(false);
+  Record(1300);
+  const size_t len = eng->temp_.Length();
+  Turn(0, 3); Wait(1000);
+  const float k1 = page->enc_values_[0];
+  Check(!FileExists("chompi.wav"), "not written while CHOMPI's sound is still changing (2 s quiet first)");
+  Wait(2500);
+  Check(FileExists("chompi.wav"), "a new take on CHOMPI is written to the card (chompi.wav)");
+  Reboot(false);
+  Check(eng->TempWaiting() && eng->GetTempOrigin() == -1 && eng->temp_.Length() == len,
+        "after power on the take is back on CHOMPI, unsaved");
+  Check(fabsf(page->enc_values_[0] - k1) < 1e-4f, "with knob 1 where it was");
+  Wait(3000); Check(FileExists("chompi.wav"), "the file stays while the take is unsaved");
+  KeepOn(3); Wait(3000);
+  Check(eng->SlotHasRecording(3) && !FileExists("chompi.wav"), "once kept on a key the file is gone");
+  Reboot(false);
+  Check(!eng->TempWaiting(), "and power on starts on the theremin, as before (controls-55)");
+  Tap(CHOMPI); Tap(Key(3)); Wait(600); Turn(0, 3); Wait(4500);
+  Check(eng->TempEdited() && FileExists("chompi.wav"), "a sound brought from a key and changed is written too");
+  Reboot(false);
+  Check(eng->TempWaiting() && eng->GetTempOrigin() == 3 && eng->TempEdited(), "and comes back as that key's changed copy, unsaved");
+  ClearWaiting(); Wait(3000);
+  Check(!eng->TempWaiting() && !FileExists("chompi.wav"), "emptying CHOMPI removes the file");
+  Reboot(false);
+  Check(!eng->TempWaiting() && eng->SlotHasRecording(3), "power on: CHOMPI empty, the key still has its sound");
+}
 static void Controls65(){
   printf("--- controls-65: the output limiter leaves the sound alone below 0.75 ---\n");
   chompi::Limiter lim; lim.Init();
@@ -4209,6 +4237,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY29")){ Controls66(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY28")){ Controls65(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY27")){ Controls64(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY26")){ Controls63(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4241,7 +4270,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66();
   Layers45();
   Controls46();
   TrimLights();
