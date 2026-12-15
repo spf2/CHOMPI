@@ -899,15 +899,15 @@ static void KeepLights(){
   const float* right = led_smt[KidPage::led_map[page->white_swid_[14]]];
   Send(); Press(Key(5)); Wait(20);
   Check(Blue(k) && k[2] > .9f, "two taps, then a dark key: the key lights full blue at once");
-  bool passed = false; bool blinked = false; int ms = 20;
-  for(; ms < 9000; ms++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true;
-    if(eng->StorePending() && k[0] + k[1] + k[2] < .01f) blinked = true; if(ms > 1300 && !eng->StorePending()) break; }
-  Check(Blue(k) && k[2] > .9f, "controls-62: still held after the save, the key stays steady blue");
-  Release(Key(5)); Wait(40);
-  Check(!passed && !blinked, "no light runs along the keys and the key doesn't blink while it's written");
-  { int offs = 0, ons = 0; bool was = true; for(int i = 0; i < 2300; i++){ Wait(1); const bool on = Blue(k) && k[2] > .9f; if(on != was){ if(on) ons++; else offs++; } was = on; }
-    printf("  after the lift: %d blinks off, %d back on\n", offs, ons);
-    Check(offs >= 3 && ons >= 3, "controls-62: let go, and the key blinks blue (the blinks start on the lift)"); }
+  bool passed = false; bool early = false; int offs = 0, ons = 0; bool was = true;
+  for(int ms = 20; ms < 2600; ms++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true;
+    const bool on = Blue(k) && k[2] > .9f;
+    if(ms < 950 && !on) early = true;
+    if(on != was){ if(on) ons++; else offs++; } was = on; }
+  printf("  held: %d blinks off, %d back on\n", offs, ons);
+  Check(!passed && !early, "no light runs along the keys; steady until the save registers at 1 s");
+  Check(offs >= 3 && ons >= 3, "controls-64: still held, the key blinks blue from the moment the save registers");
+  Release(Key(5)); Wait(1500);
   Check(Blue(c) && eng->GetTempOrigin() == 5 && eng->SlotHasRecording(5) && !Blue(k), "once written, it looks like any key with a sound; CHOMPI blue, the sound still on it");
   // Over a lit key: it drains over the 2 s hold; let go early and it
   // snaps back (controls-51).
@@ -1165,8 +1165,9 @@ static void Autotune(){
   Turn(0, 1); Wait(800);
   { const float m = MiddleCPitch();
     printf("  turned 1 click: middle C sounds %.3f\n", m);
-    Check(m > 60.1f && m < 60.5f, "a slow knob 1 click bends a little (about a quarter note), no snap to a note"); }
+    Check(fabsf(m - 61.f) < .05f, "controls-64: a slow knob 1 click, once it stops, lands on the next note up"); }
   for(int i = 0; i < 6; i++){ Turn(0, 1); Wait(200); }
+  Wait(600); // controls-64: it lands on a note
   const float bent = MiddleCPitch();
   Wait(3000);
   Check(bent > 61.f && fabsf(MiddleCPitch() - bent) < .01f, "more clicks bend it further, and it stays bent");
@@ -1390,7 +1391,7 @@ static void ResetLive(){
     if(pass==1){ KeepOn(3); Wait(2500); Tap(CHOMPI); Tap(Key(3)); Wait(800); }
     const float tuned = eng->GetSpeedMagnitude();
     Press(Key(7)); Wait(200);
-    Turn(0, 2); Wait(300);
+    Turn(0, 2); Wait(700); // controls-64: let it land on a note first
     int vi=-1; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].key==Key(7)) vi=(int)i;
     const float bent = vi>=0 ? fabsf(eng->voices_[vi].speed) : -1;
     page->OnButton(KNOB1_SW, 1, false); Wait(3300);
@@ -4053,6 +4054,49 @@ static void Align59(){
 // controls-63 (Steve Dec 15): files named by the key's printed number,
 // the mic's hum cut, quiet takes lifted at most 2x.
 static float Hum50(uint64_t n){ return .3f*sinf(2*(float)M_PI*50.f*(float)n/48000.f); }
+static bool GreenOnly(const float* c){ return c[1] > .5f && c[0] < .2f && c[2] < .2f; }
+static void Controls64(){
+  printf("--- controls-64: knob 1 lands on a note, green for a second ---\n");
+  for(int mode = 0; mode < 2; mode++){
+    PowerOn(mode == 1);
+    hz = 230.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300); // between notes
+    const float* k1 = led_pth[KidPage::kPthKnob1];
+    auto Note = [&](){ return mode ? PadPitch() : MiddleCPitch(); };
+    auto OnNote = [&](){ const float n = Note(); return fabsf(n - roundf(n)) < .03f; };
+    const float n0 = Note();
+    for(int i = 0; i < 5; i++) Turn(0, 1); // a quick spin, 1.25 notes
+    Wait(60);
+    const float spun = Note(); const bool green_turning = GreenOnly(k1);
+    Wait(600);
+    const float landed = Note(); const bool green = GreenOnly(k1);
+    printf("  %s: from %.3f, spun to %.3f, landed %.3f\n", mode ? "per-key" : "chromatic", n0, spun, landed);
+    Check(fabsf(spun - n0 - 1.25f) < .1f && !green_turning, mode ? "per-key: while turning it bends freely, no green" : "while turning it bends freely, no green");
+    Check(OnNote() && fabsf(landed - roundf(n0 + 1.25f)) < .05f && green, mode ? "per-key: once it stops it slides to the nearest note, knob 1 green" : "once it stops it slides to the nearest note, knob 1 green");
+    Wait(1200);
+    Check(!GreenOnly(k1) && fabsf(Note() - landed) < .01f, "the green lasts about a second; the note stays");
+    Turn(0, -1); Wait(700);
+    Check(fabsf(Note() - (landed - 1.f)) < .05f && GreenOnly(k1), "one slow click down: the next note down, green");
+  }
+  PowerOn(false);
+  hz = 220.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300);
+  for(int i = 0; i < 80 && eng->GetSpeedMagnitude() >= .45f; i++) Turn(0, -1);
+  { const float sp = eng->GetSpeedMagnitude(); Wait(700);
+    Check(sp < .5f && fabsf(eng->GetSpeedMagnitude() - sp) < 1e-5f && !GreenOnly(led_pth[KidPage::kPthKnob1]),
+          "below half speed nothing moves and no green (no notes there)"); }
+  PowerOn(false);
+  hz = 230.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300);
+  for(int i = 0; i < 300 && !eng->GetReverse(); i++) Turn(0, -1);
+  for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .8f; i++) Turn(0, -1);
+  Turn(0, -1); Turn(0, -1); Wait(700);
+  { const float n = MiddleCPitch();
+    Check(eng->GetReverse() && fabsf(n - roundf(n)) < .03f && GreenOnly(led_pth[KidPage::kPthKnob1]), "backwards too: it lands on a note, green"); }
+  PowerOn(false);
+  RecordWith(Noise, 1300); Wait(300);
+  { float b; const bool pitched = eng->GetGuideBaseMidi(&b);
+    Turn(0, 1); const float sp = eng->GetSpeedMagnitude(); Wait(700);
+    Check(!pitched && fabsf(eng->GetSpeedMagnitude() - sp) < 1e-5f && !GreenOnly(led_pth[KidPage::kPthKnob1]),
+          "an unpitched sound stays where it's turned, no green"); }
+}
 static void Controls63(){
   printf("--- controls-63: key-numbered files, hum cut, 2x lift ---\n");
   char b[16];
@@ -4156,6 +4200,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY27")){ Controls64(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY26")){ Controls63(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY25")){ Align59(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY24")){ Tap57(); Reverse57(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4186,7 +4231,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64();
   Layers45();
   Controls46();
   TrimLights();

@@ -1308,10 +1308,49 @@ namespace chompi
                 Nope(kPthKnob1, true); // controls-43: at either end
                 return;
             }
+            if(!settle_pending_) settle_from_p_ = p_before;
+            settle_pending_ = true;
+            settle_at_ = now_ + kSettleDelayMs;
+            SetBendP(p);
+        }
+        void SetBendP(float p)
+        {
             tune_p_ = p;
             enc_values_[0] = KidEngine::SignedSpeedToKnob(KidEngine::SpeedFromTunePath(p));
             ApplyKnob(0);
             bend_knob_ = enc_values_[0];
+        }
+        // controls-64 (Steve Dec 15: "it never really seems possible to tune
+        // it perfectly", "give visual feedback when you actually tune to a
+        // note. maybe green for a sec"): once knob 1 stops turning, a pitched
+        // sound slides (the engine's ~40 ms glide) onto the nearest note and
+        // knob 1 shows green for a second. If the nearest note is where the
+        // turn started, it goes on to the next note the turn's way, so slow
+        // single clicks step by notes. Below 0.5x and unpitched: as before.
+        void TickSettle()
+        {
+            if(!settle_pending_ || (int32_t)(now_ - settle_at_) < 0) return;
+            settle_pending_ = false;
+            float base;
+            const float sp = KidEngine::SpeedFromTunePath(tune_p_);
+            if(enc_values_[0] != bend_knob_ || KnobOneIsTempo() || !engine_->GetGuideBaseMidi(&base)
+               || fabsf(sp) < KidEngine::kBendFineFrom - .0001f)
+                return;
+            const bool rev = sp < 0.f;
+            const float sg = rev ? -1.f : 1.f;
+            const float a = sg * (tune_p_ + (rev ? KidEngine::kTuneRevGap : 0.f));
+            const float at = KidEngine::TunePathFromSpeed(TunedSpeed());
+            float g = at + roundf(a - at);
+            const float a0 = sg * (settle_from_p_ + (rev ? KidEngine::kTuneRevGap : 0.f));
+            const float d = (tune_p_ - settle_from_p_) * sg; // the turn's way, on this side
+            if(settle_from_p_ * sg > 0.f && fabsf(g - a0) < .01f && fabsf(d) > .01f)
+                g += d > 0.f ? 1.f : -1.f;
+            const float top = rev ? KidEngine::kTuneTop
+                                  : KidEngine::TunePathFromSpeed(engine_->KnobOneTopSpeed());
+            while(g > top + .001f) g -= 1.f;
+            if(KidEngine::SpeedFromTunePath(g) < KidEngine::kBendFineFrom - .0001f) g += 1.f;
+            SetBendP(rev ? -g - KidEngine::kTuneRevGap : g);
+            knob1_green_until_ = knob1_show_until_ = now_ + 1000;
         }
         // The in-tune speed (1x when the pitch isn't known).
         float TunedSpeed() const
@@ -1902,6 +1941,7 @@ namespace chompi
         void TickHolds()
         {
             const uint32_t now = now_;
+            TickSettle();
             // controls-57: a hands-free take over a loop is over (or the
             // arm ended): the loop comes back from the top.
             if(hf_resume_ && !engine_->IsHandsFreeArmed() && !engine_->IsRecording())
@@ -4167,15 +4207,11 @@ namespace chompi
             bool store_failed = false;
             const float kc[3] = {store_blink_loop_ ? kLoopR : kSampleR, store_blink_loop_ ? kLoopG : kSampleG,
                                  store_blink_loop_ ? kLoopB : kSampleB};
-            // controls-62 (Steve Dec 15: the blink "was still too short",
-            // he was holding the key): while the key is still down it
-            // stays steady; the blinks start when it's let go.
-            if(store_blink_key_ >= 0 && key_down_[store_blink_key_])
-            {
-                store_blink_start_ = now_;
-                SetSmtLedFloat(led_map[store_blink_key_], kc[0], kc[1], kc[2]);
-            }
-            else if(store_blink_key_ >= 0)
+            // controls-64 (Steve Dec 15: "it should blink once i've held
+            // the key long enough for save to register, not after i
+            // release"): the blinks start the moment the save registers,
+            // key held or not (controls-62 waited for the lift).
+            if(store_blink_key_ >= 0)
             {
                 const uint32_t el = now_ - store_blink_start_;
                 if(engine_->StorePending() || el < kSavedBlinkMinMs)
@@ -4481,10 +4517,12 @@ namespace chompi
                 if(v >= KidEngine::kSpeedRevEdge && !KnobOneIsTempo())
                 {
                     const float d = v - TunedKeysKnob();
-                    if(fabsf(d) < .004f) { r = 0.f; g = 1.f; b = 0.f; }
+                    if(fabsf(d) < .004f || (int32_t)(knob1_green_until_ - now_) > 0) { r = 0.f; g = 1.f; b = 0.f; }
                     else if(d < 0.f) { r = 0.f; g = .4f; b = 1.f; }
                     else { r = 1.f; g = 0.f; b = 0.f; }
                 }
+                else if((int32_t)(knob1_green_until_ - now_) > 0 && !KnobOneIsTempo())
+                    g = 1.f; // controls-64: landed on a note, backwards
                 else
                     SpeedColor(v, &r, &g, &b);
                 SetPthLedFloat(1, r, g, b);
@@ -4773,6 +4811,11 @@ namespace chompi
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds: CHOMPI then a key with a sound (clear, or keep over it)
         bool     metro_armed_ = false;     // controls-52: count-in from the yellow tap
         uint32_t metro_arm_ms_ = 0;
+        uint32_t knob1_green_until_ = 0;   // controls-64: landed on a note
+        bool     settle_pending_ = false;
+        uint32_t settle_at_ = 0;
+        float    settle_from_p_ = 0.f;
+        static const uint32_t kSettleDelayMs = 400;
         uint32_t knob1_show_until_ = 0;    // speed colour for a second after a turn
         static constexpr float kBeatPulse = .25f;     // yellow's beat pulse: this much of each beat
         static const uint32_t kTapMaxMs = 1000;       // yellow / blue: a tap is shorter; a hold alone does nothing
