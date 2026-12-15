@@ -88,7 +88,7 @@ static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEn
 // controls-52: knob 4 is one dial, dry in the middle; put it a way into
 // one range (0 echo, 1 warble to the right; 2 reverb, 4 dark filter to
 // the left; lo-fi is off the dial).
-static void DialTo(int seg, float f){ const KidPage::FxDialSeg d = KidPage::FxDial(seg == 4 ? 3 : seg);
+static void DialTo(int seg, float f){ int ix = 0; for(int i = 0; i < KidPage::kFxDialSegs; i++) if(KidPage::FxDial(i).page == seg) ix = i; const KidPage::FxDialSeg d = KidPage::FxDial(ix); // controls-58: by effect
   page->enc_values_[3] = d.in + (d.out - d.in) * f; page->ApplyKnob(3); }
 // Option B: CHOMPI, then hold a key 1 s keeps the waiting sound there.
 static void Send(){ Wait(450); Tap(CHOMPI); } // controls-41: one tap, then a dark key saves / a lit key held 2 s takes it
@@ -2201,13 +2201,35 @@ static void FxStack(){
   Turn(3, 9); Wait(100); // three clicks (ui.h: 3 units a click)
   Check(!eng->FxIsOn() && led_pth[4][0] + led_pth[4][1] + led_pth[4][2] < .01f, "three clicks still dry: a dry spot to land on");
   Turn(3, 15); Wait(300);
-  printf("  knob 4 after 8 clicks right: %.3f, echo %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxEcho));
-  Check(eng->GetFxAmount(kFxEcho) > .1f && eng->fx_echo_on_, "a turn right: the echo comes in");
+  printf("  knob 4 after 8 clicks right: %.3f, warble %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxWarble));
+  Check(eng->GetFxAmount(kFxWarble) > .1f && eng->GetFxAmount(kFxEcho) == 0.f, "a turn right: the warble comes in (controls-58)");
   Turn(3, -24); Wait(100);
   Check(!eng->FxIsOn(), "back to the middle: dry");
   Turn(3, -48); Wait(300);
-  printf("  knob 4 after 16 clicks left: %.3f, reverb %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxReverb));
-  Check(eng->GetFxAmount(kFxReverb) > .1f, "a turn left: the reverb comes in");
+  printf("  knob 4 after 16 clicks left: %.3f, filter %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxFilter));
+  Check(eng->GetFxAmount(kFxFilter) < .45f && eng->GetFxAmount(kFxReverb) == 0.f, "a turn left: the filter comes in (controls-58)");
+  // controls-58 (Steve Dec 15: "Build the pick"): right is warble then
+  // echo, left the filter then reverb; where two meet they blend.
+  auto On = [&](int p){ return fabsf(eng->GetFxAmount(p) - KidEngine::FxNeutral(p)) > 1e-3f; };
+  page->enc_values_[3] = .78f; page->ApplyKnob(3); Wait(20);
+  Check(fabsf(eng->GetFxAmount(kFxWarble) - .55f) < 1e-3f && fabsf(eng->GetFxAmount(kFxEcho) - .15f) < 1e-3f, "where warble meets echo: warble at its strongest, the echo coming in");
+  { bool smooth = true; float pw = 1, pe = 0;
+    for(float v = .75f; v <= .81f; v += .005f){ page->enc_values_[3] = v; page->ApplyKnob(3);
+      const float w = eng->GetFxAmount(kFxWarble), e = eng->GetFxAmount(kFxEcho);
+      if(v > .751f && (fabsf(w - pw) > .12f || fabsf(e - pe) > .06f)) smooth = false; pw = w; pe = e; }
+    Check(smooth, "turning through it, neither jumps: one fades out as the other comes in"); }
+  page->enc_values_[3] = .82f; page->ApplyKnob(3); Wait(20);
+  Check(!On(kFxWarble) && On(kFxEcho), "a little further: just the echo");
+  page->enc_values_[3] = 1.f; page->ApplyKnob(3); Wait(20);
+  Check(fabsf(eng->GetFxAmount(kFxEcho) - .55f) < 1e-3f && !On(kFxWarble), "all the way right: the echo at its strongest");
+  page->enc_values_[3] = .22f; page->ApplyKnob(3); Wait(20);
+  Check(fabsf(eng->GetFxAmount(kFxFilter) - .12f) < 1e-3f && fabsf(eng->GetFxAmount(kFxReverb) - .2f) < 1e-3f, "where the filter meets the reverb: both on");
+  page->enc_values_[3] = 0.f; page->ApplyKnob(3); Wait(20);
+  Check(fabsf(eng->GetFxAmount(kFxReverb) - .8f) < 1e-3f && !On(kFxFilter), "all the way left: the reverb at its strongest");
+  { bool back = true; for(float v = 0.f; v <= 1.f; v += .05f){ if(fabsf(v - .5f) < .061f) continue; float a[kFxPages]; int sg; float fr;
+      KidPage::FxDialAmounts(v, a, &sg, &fr); if(fabsf(KidPage::FxDialFromAmounts(a) - v) > .003f) back = false; }
+    Check(back, "a saved sound's effects put the dial back where it was, blends too"); }
+  page->enc_values_[3] = .5f; page->ApplyKnob(3); Wait(20);
   const int pages[4] = {kFxEcho, kFxWarble, kFxReverb, kFxFilter};
   const int segs[4] = {0, 1, 2, 4};
   for(int i = 0; i < 4; i++){

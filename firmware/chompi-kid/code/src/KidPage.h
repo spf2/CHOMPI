@@ -3349,23 +3349,34 @@ namespace chompi
         // middle", "we need to do something with turning left too",
         // "drop crunch", "rotate till black and you're good"): dry is the
         // middle, wide enough to land on by turning (the light is off
-        // there). Right: echo, then warble. Left: reverb, then the dark
-        // filter. Each range goes from gentle (near the middle) to as
+        // there). Each range goes from gentle (near the middle) to as
         // strong as still sounds good. Lo-fi is no longer on the dial.
+        // controls-58 (Steve Dec 15: "Build the pick"): the two effects that
+        // get quieter as they go (warble, filter) sit next to dry, and the
+        // two that get bigger (echo, reverb) at the ends, so a full turn
+        // either way ends on the biggest sound, not the dullest. Right:
+        // warble, then echo. Left: filter, then reverb. Where two meet they
+        // blend over a few clicks (kFxBlend each side of the line): the
+        // first stays at its strongest while the next comes in, then fades
+        // out, so warble runs into echo (echoes that wobble) and the filter
+        // opens into the reverb (a muffled sound into a big room).
         struct FxDialSeg { int page; float lo, hi; float in, out; }; // in: the range's edge nearer dry
         static constexpr float kFxDryHalf = .06f;
         static constexpr float kFxDialStep = .005f; // per turn unit (ui.h: 3 a click): half the other knobs' step
+        static constexpr float kFxBlend = .03f;     // the blend each side of where two effects meet (about 2 clicks)
         static constexpr int kFxDialSegs = 4;
         static FxDialSeg FxDial(int i)
         {
             static const FxDialSeg t[kFxDialSegs] = {
-                {kFxEcho, .15f, .55f, .56f, .78f},
-                {kFxWarble, .12f, .55f, .78f, 1.f},
-                {kFxReverb, .2f, .8f, .44f, .22f},
-                {kFxFilter, .40f, .12f, .22f, 0.f}, // the filter's open is .5; lower is darker
+                {kFxWarble, .12f, .55f, .56f, .78f},
+                {kFxEcho, .15f, .55f, .78f, 1.f},
+                {kFxFilter, .40f, .12f, .44f, .22f}, // the filter's open is .5; lower is darker
+                {kFxReverb, .2f, .8f, .22f, 0.f},
             };
             return t[i < 0 ? 0 : (i >= kFxDialSegs ? kFxDialSegs - 1 : i)];
         }
+        // The range next to dry on its side (its far edge meets the next).
+        static bool FxDialInner(const FxDialSeg& d) { return fabsf(d.in - .5f) < .07f; }
         static void FxDialAmounts(float v, float* a, int* seg, float* frac)
         {
             for(int p = 0; p < kFxPages; p++) a[p] = KidEngine::FxNeutral(p);
@@ -3375,30 +3386,40 @@ namespace chompi
             for(int i = 0; i < kFxDialSegs; i++)
             {
                 const FxDialSeg d = FxDial(i);
-                const float lo = fminf(d.in, d.out), hi = fmaxf(d.in, d.out);
-                if(v < lo || v > hi) continue;
-                float f = (v - d.in) / (d.out - d.in);
-                f = f < 0.f ? 0.f : (f > 1.f ? 1.f : f);
-                a[d.page] = d.lo + (d.hi - d.lo) * f;
-                *seg = i;
-                *frac = f;
-                return;
+                const float len = fabsf(d.out - d.in);
+                const float u = (v - d.in) * (d.out > d.in ? 1.f : -1.f); // how far in from its near edge
+                const float off = KidEngine::FxNeutral(d.page);
+                if(u >= 0.f && u <= len)
+                {
+                    const float f = u / len;
+                    a[d.page] = d.lo + (d.hi - d.lo) * f;
+                    if(*seg < 0) { *seg = i; *frac = f; }
+                }
+                else if(FxDialInner(d) && u > len && u <= len + kFxBlend)
+                    a[d.page] = d.hi + (off - d.hi) * ((u - len) / kFxBlend); // fading out past the line
+                else if(!FxDialInner(d) && u < 0.f && u >= -kFxBlend)
+                    a[d.page] = off + (d.lo - off) * (1.f + u / kFxBlend); // coming in before the line
             }
         }
         // Where the dial sits for a sound's or a layer's saved effects: the
-        // first range whose effect is on (older sounds may have several,
-        // or lo-fi, which the dial no longer has: those show as dry).
+        // spot whose settings are nearest (dry if nothing on the dial is
+        // near, as for older sounds with lo-fi or several effects stacked).
         static float FxDialFromAmounts(const float* a)
         {
-            for(int i = 0; i < kFxDialSegs; i++)
+            float best = .5f, bd = 1e9f;
+            for(int k = 0; k <= 200; k++) // from dry outwards, so a tie stays nearer dry
             {
-                const FxDialSeg d = FxDial(i);
-                if(fabsf(a[d.page] - KidEngine::FxNeutral(d.page)) < .001f) continue;
-                float f = (a[d.page] - d.lo) / (d.hi - d.lo);
-                f = f < 0.f ? 0.f : (f > 1.f ? 1.f : f);
-                return d.in + (d.out - d.in) * f;
+                const float v = .5f + (k % 2 ? 1.f : -1.f) * (float)((k + 1) / 2) * .005f;
+                if(v < 0.f || v > 1.f) continue;
+                float t[kFxPages];
+                int sg;
+                float fr;
+                FxDialAmounts(v, t, &sg, &fr);
+                float dd = 0.f;
+                for(int p = 0; p < kFxPages; p++) dd += fabsf(t[p] - a[p]);
+                if(dd < bd - 1e-6f) { bd = dd; best = v; }
             }
-            return .5f;
+            return best;
         }
         static void FxColor(int page, float amt, float* r, float* g, float* b)
         {
