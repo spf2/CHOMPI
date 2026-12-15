@@ -2389,9 +2389,11 @@ static void NoTapClose(){
   const size_t want = eng->AutoCloseFrames();
   printf("  4 notes every 0.5 s, yellow tap at 2.15 s: loop %.3f s (bar count %.3f s)\n", L/48000.f, want/48000.f);
   Check(g_tap_ignored && !g_tap_amber, "a yellow tap while the first take records does nothing, and no amber");
-  Check(L == want && eng->GetLoopBars() == 2, "the take closes itself at 2 bars of the knob tempo");
-  L = AutoLoopTake(even, 4, 4300);
-  Check(g_tap_ignored && L == want, "a tap near the end doesn't cut it short either");
+  // controls-71: steady presses every 0.5 s: 2 bars of HIS beat (4 s).
+  Check(labs((long)L - 192000) < 480 && eng->GetLoopBars() == 2, "the take closes itself at 2 bars of his own beat (controls-71)");
+  const size_t mine = L;
+  L = AutoLoopTake(even, 4, 3800); // controls-71: it closes at 4 s now
+  Check(g_tap_ignored && L == mine, "a tap near the end doesn't cut it short either");
   // Blue during the first take: nothing either (it used to close it).
   PowerOn(false);
   Tap(LOOP); Wait(200); Press(Key(7)); Wait(100); Release(Key(7)); Wait(500);
@@ -2407,7 +2409,7 @@ static void NoTapClose(){
   { const size_t a = (size_t)(4.71f * 48000); float pk = 0;
     for(size_t f = a; f < L; f++) pk = fmaxf(pk, fabsf(eng->loop_.mem[f * 2] / 32768.f));
     printf("  beat 1 played again at 4.72 s: loop %.3f s, end peak %.4f\n", L/48000.f, pk);
-    Check(L == want && pk < .02f, "playing the first key again as it closes doesn't add a beat; it's faded out of the end"); }
+    Check(L > (size_t)(4.70f * 48000) && L <= want && pk < .02f, "playing the first key again as it closes doesn't add a beat; it's faded out of the end"); }
   // Yellow before the first note still cancels.
   PowerOn(false);
   Tap(LOOP); Wait(200); Tap(LOOP); Wait(100);
@@ -4118,6 +4120,54 @@ static void Controls64(){
           "an unpitched sound stays where it's turned, no green"); }
 }
 
+// controls-71 (Dec 15, Steve: "when it works well, it feels like a robot
+// starts playing the thing you just played"): a steady first take closes
+// at 2 bars of the beat he plays; an unsteady one at the knob's.
+static void Controls71(){
+  printf("--- controls-71: the first take closes on his own beat ---\n");
+  PowerOn(false);
+  const size_t knob = eng->AutoCloseFrames();
+  // Steady, 7% slower than the knob (0.64 s, knob 0.6 s).
+  const int slow[] = {0, 640, 1280, 1920, 2560, 3200, 3840, 4480};
+  size_t L = AutoLoopTake(slow, 8, 0);
+  printf("  hits every 0.64 s: loop %.3f s (knob's 2 bars %.3f s), beat %.3f s\n", L/48000.f, knob/48000.f, eng->loop_bf_/48000.f);
+  Check(labs((long)L - 8 * 30720) < 480, "a steady beat a little slower than the knob: the loop is 8 of his beats");
+  Check(labs((long)eng->loop_bf_ - 30720) < 120, "and the loop's beat is his");
+  { const int16_t* m = eng->loop_.mem; int last = -1;
+    for(size_t f = (size_t)(4.40f * 48000); f < L; f++) if(abs((int)m[f * 2]) > 300){ last = (int)f; break; }
+    const long gap = (long)L - last;
+    printf("  last hit %.3f s, seam gap %.3f s\n", last/48000.f, gap/48000.f);
+    Check(last > 0 && labs(gap - 30720) < 960, "the seam gap is one of his beats"); }
+  // Steady and faster (0.55 s).
+  const int fast[] = {0, 550, 1100, 1650, 2200, 2750, 3300, 3850, 4400};
+  L = AutoLoopTake(fast, 9, 0);
+  printf("  hits every 0.55 s: loop %.3f s\n", L/48000.f);
+  Check(labs((long)L - 8 * 26400) < 480, "a faster steady beat: 8 of his beats, and his 9th hit is beat 1 again");
+  // Every other beat (1.2 s): the knob's octave is kept, 2 bars of 0.6 s.
+  const int half[] = {0, 1200, 2400, 3600};
+  L = AutoLoopTake(half, 4, 0);
+  Check(labs((long)L - (long)knob) < 480, "hits every other beat: 2 bars at that beat (not 2 bars of 1.2 s beats)");
+  // Not steady: the knob's bar count, as before.
+  const int odd[] = {0, 400, 1500, 1750, 3100, 3300};
+  L = AutoLoopTake(odd, 6, 0);
+  printf("  unsteady presses: loop %.3f s\n", L/48000.f);
+  Check(L == knob, "presses with no steady beat: the knob's 2 bars");
+  // Steady first, then one stray press: his beat stays.
+  const int stray[] = {0, 640, 1280, 1920, 2560, 2900, 3840, 4480};
+  L = AutoLoopTake(stray, 8, 0);
+  Check(labs((long)L - 8 * 30720) < 480, "a stray press after a steady start keeps his beat");
+  // Fewer than 4 presses: the knob's too.
+  const int two[] = {0, 640};
+  L = AutoLoopTake(two, 2, 0);
+  Check(L == knob, "two presses: the knob's 2 bars");
+  // The metronome follows his beat once he's steady.
+  PowerOn(false);
+  Tap(LOOP); Wait(200);
+  for(int i = 0; i < 5; i++){ Press(Key(7)); Wait(40); Release(Key(7)); Wait(600); }
+  Check(FirstTake() && eng->GetRecordBeatMs() == 640, "while he plays steadily the knob 1 blink follows his beat");
+  WaitTakeClose();
+}
+
 // controls-68 (Steve Dec 15: "if i smash a lot of keys i hear some
 // clipping", on the uke): the output limiter looks ahead and holds, so a
 // loud chord is turned down evenly instead of rounded off wave by wave.
@@ -4313,6 +4363,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY32")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY31")){ Controls68(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY30")){ Controls67(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY29")){ Controls66(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4348,7 +4399,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71();
   Layers45();
   Controls46();
   TrimLights();

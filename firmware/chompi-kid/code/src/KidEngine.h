@@ -2881,6 +2881,8 @@ public:
         close_fold_ = false;
         close_beat_found_ = false;
         onset_count_ = 0;
+        played_n_ = 0;
+        played_bf_ = 0;
         loop_blank_from_ = 0;
         loop_trim_pending_ = false;
         // controls-30: a fresh loop can start from a stopped (or
@@ -2923,33 +2925,66 @@ public:
         click_frame_ = 0;
     }
     // controls-49 (Dec 13, Steve: "drop it", "Ignore it"): no tap closes
-    // the first take any more; it always closes itself at the bar count
-    // (PollLoopAutoClose). A tap could end it at any odd length.
-    // controls-44 (Dec 10, Steve's plan: "Fixed-bar loops: default 2 bars,
-    // first take auto-closes, close tap still ends early"): the first take
-    // closes by itself at the bar count, 4 beats a bar at the knob tempo
-    // (fewer whole bars if that won't fit). Main loop: asked a little
-    // before the end, so the recorder stops right on it.
+    // the first take any more; it always closes itself at the bar count.
+    // controls-71 (Dec 15, Steve on a steady drum whose seam didn't line
+    // up: "we want it just to do what he expects as much as possible. when
+    // it works well, it feels like a robot starts playing the thing you
+    // just played."): once the presses keep a steady beat (4 or more), the
+    // bar count is counted in HIS beat (the one of its doublings or halves
+    // nearest the knob's), so the loop ends where his next beat 1 would
+    // be. Not steady (yet): the knob's beat, as before. Once steady, a
+    // stray press later doesn't undo it. The knob tempo now
+    // only sets the count-in and that fallback.
     KID_SMALL void PollLoopAutoClose()
     {
         if(loop_state_ != KidLoopState::RECORDING || close_pending_) return;
         size_t bf = 0;
-        const size_t L = AutoCloseFrames(&bf);
+        size_t L = AutoCloseFrames(&bf);
         const size_t len = loop_.Length();
-        if(L == 0 || len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
-        // The beat is the knob's. Auto beat runs only if the presses kept
-        // to it (a steady beat at it, its half or its double).
-        const float P = FindLoopPulse(len);
-        bool on_beat = false;
-        if(P > 0.f)
+        if(L == 0) return;
+        const int n = onset_count_;
+        if(n != played_n_)
         {
-            const float r = P / (float)bf;
-            for(float k : {.25f, .5f, 1.f, 2.f})
-                if(fabsf(r / k - 1.f) < .06f) on_beat = true;
+            played_n_ = n;
+            // A later stray press keeps the beat he already set up.
+            float P = n >= 4 ? FindLoopPulse(len) : 0.f;
+            // Steady means every press lands within 15% of a beat of the
+            // grid, and the grid isn't much finer than his playing (at
+            // most 2 grid beats per press), else any presses would fit.
+            if(P > 0.f)
+            {
+                const float last = (float)onset_frames_[n - 1];
+                if(last / P > 2.f * (float)(n - 1) + .5f) P = 0.f;
+                for(int i = 1; i < n && P > 0.f; i++)
+                {
+                    const float o = (float)onset_frames_[i];
+                    if(fabsf(o - roundf(o / P) * P) > .15f * P) P = 0.f;
+                }
+            }
+            if(P > 0.f)
+            {
+                const float b = (float)bf;
+                while(P < b * .7071f) P *= 2.f;
+                while(P > b * 1.4142f) P *= .5f;
+                played_bf_ = (size_t)(P + .5f);
+            }
         }
-        close_beat_found_ = on_beat;
+        if(played_bf_ > 0)
+        {
+            L = (L / bf) * played_bf_;
+            bf = played_bf_;
+        }
+        if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
+        close_beat_found_ = played_bf_ > 0; // auto beat: on his own beat
         CloseLoopAt(len, L, bf);
         auto_close_count_++;
+    }
+    // controls-71: the beat the first take keeps so far (the metronome
+    // follows it once he plays steadily), in ms.
+    uint32_t GetRecordBeatMs() const
+    {
+        return played_bf_ > 0 ? (uint32_t)(played_bf_ * 1000.f / sr_)
+                              : (uint32_t)(60000.f / tempo_bpm_);
     }
     // The fixed-bar length at the knob tempo, in frames (and its beat).
     size_t AutoCloseFrames(size_t* bf_out = nullptr) const
@@ -6539,7 +6574,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-70";
+    static constexpr const char* kKidFwTag = "controls-71";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9847,6 +9882,8 @@ private:
     uint32_t beat_block_ = 0;
     volatile size_t close_len_ = 0; // >0: the ISR cuts the take to this
     size_t close_bf_ = 0;           // the beat the close chose
+    int played_n_ = 0;              // controls-71: presses seen by the close
+    size_t played_bf_ = 0;          // controls-71: his steady beat, 0 if none
     size_t loop_bf_ = 0;            // the loop's beat, in frames
     size_t loop_blank_from_ = 0;    // fade the loop out from here once closed
     float loop_wave_peaks_[kKidWaveSlices] = {0.f};

@@ -4455,8 +4455,8 @@ namespace chompi
                 const KidLoopState ls = engine_->GetLoopState();
                 if(ls == KidLoopState::ARMED || ls == KidLoopState::RECORDING)
                 {
-                    const float bpm = engine_->GetTempoBpm();
-                    const uint32_t beat_ms = bpm > 1.f ? (uint32_t)(60000.f / bpm) : 0;
+                    // controls-71: once he keeps a steady beat, it follows his.
+                    const uint32_t beat_ms = engine_->GetRecordBeatMs();
                     const uint32_t from = ls == KidLoopState::ARMED ? metro_arm_ms_
                                                                     : engine_->GetLoopRecordStartMs();
                     if(beat_ms > 0)
