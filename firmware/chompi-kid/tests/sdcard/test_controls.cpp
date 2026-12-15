@@ -1121,6 +1121,11 @@ static float PcErr(float m){ float e=fmodf(m-60.f,12.f); if(e<0) e+=12.f; return
 static float hz=0; static float ToneAt(uint64_t n){ return .3f*sinf(2*(float)M_PI*hz*(float)n/48000.f); }
 static uint32_t rng=1; static float Noise(uint64_t){ rng=rng*1664525u+1013904223u; return .3f*((float)(rng>>8)/8388608.f-1.f); }
 static void RecordWith(float (*g)(uint64_t), int ms){ in_gen=g; in_n=0; Press(CHOMPI); Wait(ms); Release(CHOMPI); in_gen=nullptr; Wait(300); }
+
+// controls-60: a drum on CHOMPI (a short noise hit, no note), for the
+// tests where only sounds with no note are pulled onto the beat.
+static float DrumHit(uint64_t n){ if(n < 57600) return 0.f; rng=rng*1664525u+1013904223u; const float a=.5f*expf(-(float)(n-57600)/1500.f); return a*((float)(rng>>8)/8388608.f-1.f); }
+static void RecordDrum(){ RecordWith(DrumHit, 1700); Wait(300); }
 static void Autotune(){
   printf("--- autotune: each key plays its labeled note ---\n");
   PowerOn(false);
@@ -2442,9 +2447,9 @@ static void AutoBeat(){
     KidEngine::AutoBeatShifts(src.data(), 0, N, on, n, 12000.f, sr, KidEngine::kAutoBeatStrength, sh);
     Check(n == 3 && (int)on[1] + sh[1] + 1440 <= (int)on[2] + sh[2], "hits never swap or pile up");
   }
-  // On the CHOMPI: a sloppy first take.
+  // On the CHOMPI: a sloppy first take, on a drum (controls-60).
   PowerOn(false);
-  Turn(2, -100); // the synth short
+  RecordDrum();
   const float* lp = led_pth[8];
   Tap(LOOP); Wait(200);
   // controls-49: on the knob's beat (0.6 s), closed by the bar count.
@@ -2663,7 +2668,7 @@ static void Controls40(){
 
   // Auto beat strength: hold yellow + knob 1.
   PowerOn(false);
-  Turn(2, -100);
+  RecordDrum(); // controls-60: only a sound with no note is pulled
   const size_t len = SloppyLoop();
   const std::vector<int16_t> straight(eng->loop_.mem, eng->loop_.mem + len * 2);
   Check(eng->GetAutoBeatCount() > 0 && fabsf(eng->GetBeatStrength() - .75f) < 1e-4f, "a sloppy take is put on the beat at 75%");
@@ -3914,7 +3919,9 @@ static void Align59(){
     Check(same, "in place, with a 25 KB scratch, it comes out sample for sample as before");
   }
   PowerOn(false);
-  Turn(2, -100); // the synth short
+  RecordDrum(); // controls-60: a drum, no note
+  printf("  drum: empty %d len %u pitch %d waiting %d\n", eng->temp_.Empty(), (unsigned)eng->temp_.length_frames, eng->temp_meta_.has_pitch, eng->temp_waiting_);
+  Check(!eng->temp_.Empty() && !eng->temp_meta_.has_pitch, "(a drum hit on CHOMPI, no note found)");
   const size_t beat = eng->BeatFrames(100.f), bar = 4 * beat;
   const double g = beat * .5;
   eng->SetLoopBars(1);
@@ -3983,6 +3990,44 @@ static void Align59(){
   }
   { LoopHeard(); // short blips, quiet: just that it plays
     Check(eng->IsLoopPlaying() && out_peak > .002f, "(the loop plays on)"); }
+  // controls-60 (Steve Dec 15: "Percussion only"): only sounds with no note.
+  printf("--- controls-60: only drums (sounds with no note) are pulled onto the beat ---\n");
+  { // A mixed layer: a drum hit and a melody note, each 40 ms late.
+    const size_t N = 3 * 48000;
+    std::vector<int16_t> src(N * 2, 0);
+    size_t raw[4] = {16320, 30720, 45120, 60000}; // .34 drum, .64 note, .94 drum + note (a chord), 1.25 drum
+    const uint8_t pitched[4] = {0, 1, 0, 0};
+    size_t raw2[5] = {16320, 30720, 45120, 46000, 60000};
+    const uint8_t pitched2[5] = {0, 1, 0, 1, 0};
+    for(size_t o : raw) AbClick(src, o);
+    size_t on[5]; for(int i = 0; i < 5; i++) on[i] = raw2[i];
+    const int n = KidEngine::AutoBeatPrepare(on, 5, 0, N, sr);
+    uint8_t keep[5]; int32_t sh[5];
+    const int perc = KidEngine::AutoBeatKeepMask(on, n, raw2, pitched2, 5, N, sr, keep);
+    KidEngine::AutoBeatShifts(src.data(), 0, N, on, n, 14400.f, sr, .75f, sh, 2880, keep);
+    printf("  %d presses, %d drums; shifts (ms) %.1f %.1f %.1f %.1f\n", n, perc, sh[0]/48.f, sh[1]/48.f, sh[2]/48.f, sh[3]/48.f);
+    Check(n == 4 && perc == 2 && sh[0] == -1440 && sh[3] != 0, "drum hits are pulled toward the beat");
+    Check(sh[1] == 0, "a melody note in the same layer stays as played");
+    Check(sh[2] == 0, "a drum played together with a note (a chord) stays too");
+    (void)pitched;
+  }
+  { // A pitched sound on CHOMPI: neither the first take nor a layer moves.
+    PowerOn(false);
+    hz = 220.f; RecordWith(ToneAt, 1300); Wait(300);
+    Check(eng->temp_meta_.has_pitch, "(a note on CHOMPI)");
+    const uint32_t c0 = eng->GetAutoBeatCount(), a0 = eng->GetLayerAlignCount();
+    SloppyLoop();
+    Check(eng->IsLoopPlaying() && eng->GetAutoBeatCount() == c0, "a sloppy first take of a note isn't moved");
+    Layer({340, 868}, nullptr, nullptr);
+    Check(eng->GetLayerAlignCount() == a0, "nor a layer of notes near the beat");
+  }
+  { // The theremin (an empty key) is a note too.
+    PowerOn(false);
+    Turn(2, -100);
+    const uint32_t c0 = eng->GetAutoBeatCount();
+    SloppyLoop();
+    Check(eng->IsLoopPlaying() && eng->GetAutoBeatCount() == c0, "the theremin isn't moved");
+  }
 }
 
 int main(){

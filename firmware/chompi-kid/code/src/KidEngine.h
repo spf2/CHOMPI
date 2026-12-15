@@ -2818,15 +2818,18 @@ public:
         close_pending_ = true;
     }
     // ISR: a key went down at frame f of the first take.
-    void LogLoopOnset(size_t f)
+    // Returns which press it counts as (the chord's), -1 if none.
+    int LogLoopOnset(size_t f)
     {
         const int n = onset_count_;
-        if(n >= kOnsetMax) return;
         if(n > 0 && f < onset_frames_[n - 1] + (size_t)(sr_ * .06f))
-            return; // same chord
+            return n - 1; // same chord
+        if(n >= kOnsetMax) return -1;
         onset_frames_[n] = f;
+        onset_pitched_[n] = 0;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         onset_count_ = n + 1;
+        return n;
     }
     static size_t BarBeatsFloor(size_t m)
     {
@@ -2976,7 +2979,7 @@ public:
     __attribute__((noinline))
     static bool AutoBeatShifts(const int16_t* m, size_t cs_, size_t ce_, const size_t* on,
                                int n, float g, float sr, float str, int32_t* sh,
-                               int32_t win = 0)
+                               int32_t win = 0, const uint8_t* keep = nullptr)
     {
         const int32_t cs = (int32_t)cs_, ce = (int32_t)ce_;
         if(n < 1 || g < sr * .05f || ce <= cs) return false;
@@ -2990,6 +2993,7 @@ public:
             // controls-59: a layer's press further than win from the grid
             // stays as played.
             if(win > 0 && (t - o > (float)win || o - t > (float)win)) s = 0;
+            if(keep != nullptr && keep[i]) s = 0; // controls-60: a note, as played
             if(s > -min_move && s < min_move) s = 0;
             if(s != 0)
             {
@@ -3160,11 +3164,13 @@ public:
     KID_SMALL bool AlignNewLayer(int16_t* s, size_t L)
     {
         if(align_mem_ == nullptr || beat_str_ <= 0.f || loop_bf_ == 0 || L == 0) return false;
-        int n = lay_on_n_;
-        if(n > kOnsetMax) n = kOnsetMax;
-        for(int i = 0; i < n; i++) lay_on_[i] %= L;
-        n = AutoBeatPrepare(lay_on_, n, 0, L, sr_);
+        const int nr = lay_on_n_ > kOnsetMax ? kOnsetMax : (int)lay_on_n_;
+        for(int i = 0; i < nr; i++) beat_on_[i] = lay_on_[i] % L;
+        const int n = AutoBeatPrepare(beat_on_, nr, 0, L, sr_);
         if(n < 1) return false;
+        // controls-60: only the drum hits (no note) are pulled.
+        const int perc = AutoBeatKeepMask(beat_on_, n, lay_on_, lay_pitched_, nr, L, sr_, beat_keep_);
+        if(perc < 1) return false;
         const float g = (float)loop_bf_ * .5f;
         float wf = sr_ * kLayerAlignWin;
         if(wf > g * .25f) wf = g * .25f;
@@ -3174,31 +3180,57 @@ public:
         int off = 0;
         for(int i = 0; i < n; i++)
         {
-            const float o = (float)lay_on_[i];
+            if(beat_keep_[i]) continue;
+            const float o = (float)beat_on_[i];
             const float t = (float)(int32_t)(o / g + .5f) * g;
             if(t - o > (float)win || o - t > (float)win) off++;
         }
-        if(off * 2 > n) return false; // mostly off the grid: as played
-        if(!AutoBeatShifts(s, 0, L, lay_on_, n, g, sr_, beat_str_, beat_shift_, win))
+        if(off * 2 > perc) return false; // mostly off the grid: as played
+        if(!AutoBeatShifts(s, 0, L, beat_on_, n, g, sr_, beat_str_, beat_shift_, win, beat_keep_))
             return false;
-        return AutoBeatApplyInPlace(s, L, lay_on_, n, beat_shift_, sr_, align_mem_,
+        return AutoBeatApplyInPlace(s, L, beat_on_, n, beat_shift_, sr_, align_mem_,
                                     align_mem_ + kAlignScratchFrames * 2, kAlignScratchFrames);
     }
     // ISR: a key went down while a layer records (after BeginLayerAtKey):
     // where it is over the longest the layer can be.
-    void LogLayerOnset()
+    int LogLayerOnset()
     {
         const int n = lay_on_n_;
-        if(n >= kOnsetMax || od_lmax_ == 0) return;
+        if(n >= kOnsetMax || od_lmax_ == 0) return -1;
         double t = LoopClock();
         const double lm = (double)od_lmax_;
         t -= floor(t / lm) * lm;
         lay_on_[n] = (size_t)t;
+        lay_pitched_[n] = 0;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         lay_on_n_ = n + 1;
+        return n;
     }
     inline void SetAlignMem(int16_t* m) { align_mem_ = m; } // 2 x kAlignScratchFrames stereo
     inline uint32_t GetLayerAlignCount() const { return layer_align_count_; }
+    // controls-60: which prepared presses stay as played: any whose chord
+    // (within 60 ms, round the loop) holds a pitched press. raw/pitched are
+    // the presses as logged (taken mod N).
+    __attribute__((noinline))
+    static int AutoBeatKeepMask(const size_t* on, int n, const size_t* raw, const uint8_t* pitched,
+                                int nr, size_t N, float sr, uint8_t* keep)
+    {
+        const size_t chord = (size_t)(sr * kAutoBeatChord);
+        int perc = 0;
+        for(int i = 0; i < n; i++)
+        {
+            keep[i] = 0;
+            for(int r = 0; r < nr && !keep[i]; r++)
+            {
+                if(!pitched[r]) continue;
+                const size_t f = raw[r] % N;
+                const size_t d = f >= on[i] ? f - on[i] : f + N - on[i];
+                if(d < chord || d + chord > N) keep[i] = 1;
+            }
+            if(!keep[i]) perc++;
+        }
+        return perc;
+    }
     // controls-40 (Dec 7, study, Steve: "All of them"): the strength is a
     // setting, hold blue + turn knob 1, 0 (off) to 100%, saved with the
     // loop. The first take as played is kept in a free level buffer
@@ -3217,6 +3249,7 @@ public:
         if(n > kOnsetMax) n = kOnsetMax;
         for(int i = 0; i < n; i++) beat_on_[i] = onset_frames_[i];
         beat_n_ = AutoBeatPrepare(beat_on_, n, 0, loop_.Length(), sr_);
+        AutoBeatKeepMask(beat_on_, beat_n_, onset_frames_, onset_pitched_, n, loop_.Length(), sr_, beat_keep_);
         beat_orig_ = lvl_mem_[0];
         if(ApplyBeatStrength()) auto_beat_count_++;
     }
@@ -3234,7 +3267,7 @@ public:
         int16_t* dst = beat_orig_;
         const bool moved = beat_str_ > 0.f
             && AutoBeatShifts(beat_orig_, 0, len, beat_on_, beat_n_, (float)loop_bf_ * .5f,
-                              sr_, beat_str_, beat_shift_);
+                              sr_, beat_str_, beat_shift_, 0, beat_keep_);
         int j = 1;
         if(moved)
         {
@@ -7750,13 +7783,16 @@ private:
         if(loop_state_ == KidLoopState::RECORDING && close_fold_ && close_len_ > 0
            && loop_.Length() >= close_len_)
             close_target_frames_ = loop_.Length();
+        // controls-60: which logged press this key is (first take or
+        // layer), to mark it pitched once its sound is known.
+        int on_loop = -1, on_lay = -1;
         // controls-53: the first key into an armed layer starts it; each
         // key after keeps it open (it closes a bar after the last).
         if(loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
         {
             if(od_armed_) BeginLayerAtKey();
             else od_key_ = od_off_ + od_travel_;
-            LogLayerOnset(); // controls-59
+            on_lay = LogLayerOnset(); // controls-59
         }
         // First note while the looper is armed: the loop starts here.
         if(loop_state_ == KidLoopState::ARMED)
@@ -7765,7 +7801,7 @@ private:
         // first take records, so the close can find the beat. A chord
         // (presses within 60 ms) counts once.
         if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
-            LogLoopOnset(loop_.Length());
+            on_loop = LogLoopOnset(loop_.Length());
 
         KidVoice& voice = voices_[free_idx];
         // A stolen voice may hold a stream channel: release it.
@@ -7856,6 +7892,20 @@ private:
 
         voice.src = src;
         voice.is_temp = use_temp;
+        // controls-60 (Steve Dec 15: "would it make sense to only autobeat
+        // percussion? we can define percussion by absence of detectable
+        // note", then "Percussion only"): a press playing a sound with a
+        // note (the theremin, a pitched sound, a loop key) is never pulled
+        // onto the beat; only a sound with no note is.
+        if(on_loop >= 0 || on_lay >= 0)
+        {
+            const bool perc = !voice.sine && !voice.looping && meta != nullptr && !meta->has_pitch;
+            if(!perc)
+            {
+                if(on_loop >= 0) onset_pitched_[on_loop] = 1;
+                if(on_lay >= 0) lay_pitched_[on_lay] = 1;
+            }
+        }
         // The temp is a mic recording in waiting: it plays once, like
         // the mic slot it will become (ring-out — key release never
         // cuts it, and it stops at its trim end, not by wrapping).
@@ -9116,6 +9166,9 @@ private:
     float beat_str_ = kAutoBeatStrength;     // controls-40: 0 = off
     int16_t* beat_orig_ = nullptr;           // the first take as played, while kept
     size_t lay_on_[kOnsetMax];               // controls-59: the new layer's presses
+    uint8_t lay_pitched_[kOnsetMax];         // controls-60: 1 = its sound has a note
+    uint8_t onset_pitched_[kOnsetMax];       // controls-60: the same, first take
+    uint8_t beat_keep_[kOnsetMax];           // controls-60: prepared presses left as played
     volatile int lay_on_n_ = 0;
     int16_t* align_mem_ = nullptr;           // SDRAM scratch for the in-place align
     uint32_t layer_align_count_ = 0;
