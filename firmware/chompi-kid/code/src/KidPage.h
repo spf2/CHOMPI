@@ -2091,7 +2091,11 @@ namespace chompi
                     store_blink_start_ = now;
                 }
                 else if(!store_keep_ && !store_loop_ && engine_->SlotHasRecording(store_slot_))
+                {
                     engine_->RequestClear(store_slot_);
+                    clear_blink_key_ = store_key_; // controls-61
+                    clear_blink_start_ = now;
+                }
                 store_pending_ = false;
                 store_key_ = -1;
             }
@@ -4116,6 +4120,20 @@ namespace chompi
                     store_blink_key_ = -1;
             }
 
+            // controls-61 (Steve Dec 15: "the drain to delete a piano key
+            // works, but we need a blnk to confirm the operation succeeded
+            // at the end"): once drained, the cleared key blinks white once
+            // (as a knob's tap flash), held until the card is done, then
+            // goes dark. A failed clear turns red (below).
+            if(clear_blink_key_ >= 0)
+            {
+                const uint32_t el = now_ - clear_blink_start_;
+                if(el < kClearBlinkMs || engine_->StoreBusy())
+                    SetSmtLedFloat(led_map[clear_blink_key_], 1.f, 1.f, 1.f);
+                else
+                    clear_blink_key_ = -1;
+            }
+
             // Reopening a loop key (controls-26): the key and yellow
             // (controls-34) blink green until its layers are back in the
             // looper.
@@ -4921,6 +4939,9 @@ namespace chompi
         static const uint32_t kSavedBlinkMs = 250;     // controls-51: a kept key blinks (as CHOMPI does in the pick window)
         static const uint32_t kSavedBlinkMinMs = 2000; // controls-52 (Steve: too short): four blinks
         int store_blink_key_ = -1; // SwId blinking blue while storing
+        int clear_blink_key_ = -1; // controls-61: SwId blinking white once, cleared
+        uint32_t clear_blink_start_ = 0;
+        static const uint32_t kClearBlinkMs = 300; // as a knob tap's flash
         int reopen_key_ = -1;      // SwId blinking green while a loop key reopens (controls-26)
         uint32_t reopen_blink_start_ = 0, reopen_blink_until_ = 0;
         static constexpr uint32_t kReopenBlinkMinMs = 500;

@@ -924,8 +924,15 @@ static void KeepLights(){
   Send(); Press(Key(5)); Wait(1250);
   const float half = k[2];
   Check(half > .08f && half < .25f && c[0] + c[1] + c[2] < .01f, "CHOMPI empty, holding a lit key: the key drains, CHOMPI stays dark");
-  Wait(1050);
-  Check(!eng->SlotHasRecording(5) && Dark(k), "at 2 s the sound is cleared and the key is dark");
+  Wait(800);
+  const bool blink = !eng->SlotHasRecording(5) && White(k);
+  Wait(200);
+  const bool still = White(k);
+  Wait(400);
+  printf("  clear blink: white at 2.05 s %d, at 2.25 s %d, dark at 2.65 s %d\n", blink, still, Dark(k));
+  // controls-61 (Steve Dec 15): "we need a blnk to confirm the operation
+  // succeeded at the end." One white blink on the key, then dark.
+  Check(blink && still && Dark(k), "at 2 s the sound is cleared: the key blinks white once, then goes dark");
   Release(Key(5)); Wait(100);
   Check(Dark(k) && !White(c), "and CHOMPI isn't white any more");
   // Per-key: after the solid blue, the pad stays lit (lit means full).
