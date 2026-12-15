@@ -4122,6 +4122,41 @@ static void Controls64(){
 
 // controls-72 (Dec 15, Steve: "yeah want it"): the unsaved loop survives a
 // restart, every layer, stopped.
+// controls-73 (Dec 15, Steve: "Fix it", the Quasimoto trick): a layer
+// recorded on a slowed or sped-up loop keeps its level and stays clean,
+// and still comes back faster and higher at normal speed.
+static float LayerAt(float s0, int* peak, size_t* span){
+  PowerOn(false);
+  Turn(2, -100);
+  const int at[] = {0, 600, 1200, 1800};
+  AutoLoopTake(at, 4, 0);
+  const size_t len = eng->loop_.Length();
+  const float s = s0 < 0 ? -s0 : s0;
+  eng->SetLoopSpeedRatio(s); if(s0 < 0) eng->loop_reverse_ = true; Wait(1500);
+  Tap(LOOP); Press(Key(10)); Wait(1500); Release(Key(10));
+  Wait((int)(len / 48.f / s) * 3 + 2000);
+  eng->SetLoopSpeedRatio(1.f); Wait(500);
+  const int16_t* m = eng->GetLoopLevelMem(1);
+  int pk = 0; double e = 0, de = 0; int prev = 0; size_t first = 0, last = 0;
+  for(size_t f = 0; f < len; f++){ int v = m[f * 2]; if(abs(v) > pk) pk = abs(v); e += (double)v * v;
+    if(f){ double d = v - prev; de += d * d; } if(abs(v) > 300){ if(!first) first = f; last = f; } prev = v; }
+  *peak = pk; *span = last - first;
+  return (float)(de / (e + 1));
+}
+static void Controls73(){
+  printf("--- controls-73: layers recorded at any loop speed keep level and stay clean ---\n");
+  int p1, p; size_t s1, sp;
+  const float h1 = LayerAt(1.f, &p1, &s1);
+  const float sl[] = {.5f, .75f, -.5f, 2.f};
+  for(float s : sl){
+    const float h = LayerAt(s, &p, &sp);
+    const float a = s < 0 ? -s : s;
+    printf("  speed %+.2f: peak %d (1x %d), sound %.2f s (1x %.2f s), roughness %.4f (1x %.4f)\n", s, p, p1, sp/48000.f, s1/48000.f, h, h1);
+    Check(abs(p - p1) < p1 / 20, "the layer is as loud as one recorded at normal speed");
+    Check(h < h1 * 2.f / (a * a) * 1.5f, "and no buzz: as smooth as the same note sped up");
+    if(a < 1.f) Check(sp < s1 * a * 1.15f && sp > s1 * a * .8f, "back at normal speed it plays faster (shorter by the speed)");
+  }
+}
 static void Controls72(){
   printf("--- controls-72: the unsaved loop survives a restart ---\n");
   PowerOn(false);
@@ -4406,6 +4441,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY34")){ Controls73(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY33")){ Controls72(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY32")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY31")){ Controls68(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4443,7 +4479,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72(); Controls73();
   Layers45();
   Controls46();
   TrimLights();

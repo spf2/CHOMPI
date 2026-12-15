@@ -4268,15 +4268,46 @@ public:
         const double lm = (double)od_lmax_;
         while(q < 0.0) q += lm;
         while(q >= lm) q -= lm;
-        const size_t p = loop_start_frame_ + (size_t)q;
         const float gn = .8f * og;
-        const int32_t ol = (int32_t)lay[p * 2]
-                         + (int32_t)(daisysp::fclamp(rl, -kRecTop, kRecTop) * 32767.f * gn);
-        const int32_t orr = (int32_t)lay[p * 2 + 1]
-                          + (int32_t)(daisysp::fclamp(rr, -kRecTop, kRecTop) * 32767.f * gn);
-        lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
-        lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
-        od_travel_ += spd < 0.f ? -(double)spd : (double)spd;
+        const float vl = daisysp::fclamp(rl, -kRecTop, kRecTop) * 32767.f * gn;
+        const float vr = daisysp::fclamp(rr, -kRecTop, kRecTop) * 32767.f * gn;
+        const double a = spd < 0.f ? -(double)spd : (double)spd;
+        if(a > .999 && a < 1.001)
+        {
+            const size_t p = loop_start_frame_ + (size_t)q;
+            const int32_t ol = (int32_t)lay[p * 2] + (int32_t)vl;
+            const int32_t orr = (int32_t)lay[p * 2 + 1] + (int32_t)vr;
+            lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
+            lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
+        }
+        else
+        {
+            // controls-73 (Steve Dec 15, the Quasimoto trick: "Fix it"):
+            // off normal speed the playhead covers |speed| of a frame per
+            // sample. Each sample is spread over the frames it covers, by
+            // how much of each, so a slow pass no longer adds two samples
+            // into one frame (twice as loud, and a buzz at speeds like
+            // 0.75x); every frame ends up with one sample's worth, the
+            // slow pass averaged (smooth) and a fast pass held.
+            const double lo = spd >= 0.f ? q : q + (double)spd + 1.0;
+            const double hi = lo + a;
+            const int64_t L = (int64_t)od_lmax_;
+            for(int64_t k = (int64_t)floor(lo); (double)k < hi; k++)
+            {
+                const double ov = (hi < (double)(k + 1) ? hi : (double)(k + 1))
+                                - (lo > (double)k ? lo : (double)k);
+                if(ov <= 0.0) continue;
+                int64_t ki = k % L;
+                if(ki < 0) ki += L;
+                const size_t p = loop_start_frame_ + (size_t)ki;
+                const float f = (float)ov;
+                const int32_t ol = (int32_t)lay[p * 2] + (int32_t)lrintf(vl * f);
+                const int32_t orr = (int32_t)lay[p * 2 + 1] + (int32_t)lrintf(vr * f);
+                lay[p * 2] = (int16_t)daisysp::fclamp((float)ol, -32768.f, 32767.f);
+                lay[p * 2 + 1] = (int16_t)daisysp::fclamp((float)orr, -32768.f, 32767.f);
+            }
+        }
+        od_travel_ += a;
     }
     // Main loop, once the ISR has closed it: fold the recording down to
     // its length (it played meanwhile as the sum of the folds).
@@ -6589,7 +6620,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-72";
+    static constexpr const char* kKidFwTag = "controls-73";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
