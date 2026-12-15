@@ -6380,7 +6380,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-64";
+    static constexpr const char* kKidFwTag = "controls-65";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -7502,8 +7502,8 @@ public:
         {
             float l = mix_l[i] * master_vol_;
             float r = mix_r[i] * master_vol_;
-            l = lim_l_.Process(l);
-            r = lim_r_.Process(r);
+            l = lim_l_.ProcessKnee(l); // controls-65
+            r = lim_r_.ProcessKnee(r);
             // Keep-awake floor (controls-21, Dec 4, Steve: "after some
             // inactivity the first tap on the keyboard seems to not quite
             // land, like you caught it with volume down"). With nothing

@@ -69,6 +69,24 @@ class Limiter
         return daisysp::SoftLimit(in * gain); // Dropped * 0.7f to match TEMPO
     }
 
+    /** controls-65 (Steve Dec 15, the uke "hiss": "Fix the limiter"):
+        the same peak gain, but the sound is left exactly as it is up to
+        0.75 of full scale; only above that is it rounded off (a smooth
+        knee that never passes 1). The plain SoftLimit bent every sample,
+        which on a strum (many overtones) came out as grit, more with
+        each key held. */
+    float ProcessKnee(float in)
+    {
+        float peak = fabsf(in);
+        SLOPE(peak_, peak, 0.05f, 0.0004f);
+        const float x = in * (peak_ <= 1.f ? 1.f : 1.f / peak_);
+        const float a = fabsf(x);
+        if(a <= .75f) return x;
+        const float t = (a - .75f) * 4.f;
+        const float y = .75f + .25f * t / (1.f + t); // slope 1 at the knee
+        return x < 0.f ? -y : y;
+    }
+
     /** Compression like setup */
     float ProcessComp(float in, float pregain, float thresh, float ratio, float makeup)
     {

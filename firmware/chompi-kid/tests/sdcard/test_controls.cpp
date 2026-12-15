@@ -4097,6 +4097,15 @@ static void Controls64(){
     Check(!pitched && fabsf(eng->GetSpeedMagnitude() - sp) < 1e-5f && !GreenOnly(led_pth[KidPage::kPthKnob1]),
           "an unpitched sound stays where it's turned, no green"); }
 }
+static void Controls65(){
+  printf("--- controls-65: the output limiter leaves the sound alone below 0.75 ---\n");
+  chompi::Limiter lim; lim.Init();
+  bool clean = true; float top = 0.f;
+  for(int i = 0; i < 4800; i++){ const float x = .74f * sinf(i * .05f); if(fabsf(lim.ProcessKnee(x) - x) > 1e-6f) clean = false; }
+  for(int i = 0; i < 4800; i++){ const float y = fabsf(lim.ProcessKnee(3.f * sinf(i * .05f))); if(y > top) top = y; }
+  Check(clean, "below 0.75 of full scale the sound passes exactly as it is");
+  Check(top <= 1.f && top > .75f, "a mix far past full scale still never goes past it");
+}
 static void Controls63(){
   printf("--- controls-63: key-numbered files, hum cut, 2x lift ---\n");
   char b[16];
@@ -4200,6 +4209,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY28")){ Controls65(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY27")){ Controls64(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY26")){ Controls63(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY25")){ Align59(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4231,7 +4241,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65();
   Layers45();
   Controls46();
   TrimLights();
