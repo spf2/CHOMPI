@@ -517,11 +517,12 @@ namespace chompi
                                 SendHoldColours(slot, send_old_, send_new_);
                                 return true;
                             }
-                            // controls-62 (Steve Dec 15, "yes"): a dark key
-                            // saves only after a 1 s hold (TickHolds); a
-                            // quick tap puts the theremin on CHOMPI. A tap
-                            // never saves.
-                            BeginDarkHold(slot, (int)buttonID);
+                            // controls-68 (Steve Dec 15: "long press or short
+                            // press on dark key both save"): a dark key saves
+                            // the moment it's pressed (controls-62 waited 1 s
+                            // and a quick tap emptied CHOMPI to the theremin;
+                            // two CHOMPI taps still do that).
+                            KeepOnDarkKey(slot, (int)buttonID);
                             return true;
                         }
                         // controls-41: after CHOMPI, then yellow, it's the loop
@@ -546,9 +547,9 @@ namespace chompi
                             SendHoldColours(slot, send_old_, send_new_);
                             return true;
                         }
-                        // controls-62: the loop, too, is kept on a dark
-                        // key only after a 1 s hold.
-                        BeginDarkHold(slot, (int)buttonID);
+                        // controls-68: the loop, too, is kept on a dark
+                        // key the moment it's pressed.
+                        KeepOnDarkKey(slot, (int)buttonID);
                         return true;
                     }
                     // Pressing a key hides the timing display (it lights
@@ -622,17 +623,6 @@ namespace chompi
                     engine_->QueueNoteOff((int)buttonID);
                     if(gesture_key_ == (int)buttonID)
                         gesture_key_ = -1;
-                    if(dark_key_ == (int)buttonID)
-                    {
-                        // controls-62: let go before 1 s: a tap. After one
-                        // CHOMPI tap it puts the theremin on CHOMPI; after
-                        // CHOMPI, then yellow, nothing is kept (amber).
-                        dark_key_ = -1;
-                        if(dark_bring_)
-                            ClearChompi();
-                        else
-                            Nope((int)led_map[buttonID], false);
-                    }
                     if(store_pending_ && store_key_ == (int)buttonID)
                     {
                         // Let go before 2 s: nothing moves, and the key runs
@@ -2117,18 +2107,6 @@ namespace chompi
             // sound; with CHOMPI empty the key is cleared. The key drains
             // (and fills) as it's held (ComposeLeds). The SD work runs in
             // the main loop (PollBeginStore).
-            // controls-62: a dark key held 1 s keeps CHOMPI's sound (or
-            // the loop) there. Nothing to keep, or the last dark key
-            // (controls-25): amber.
-            if(dark_key_ >= 0 && now - dark_time_ >= kKeepHoldMs)
-            {
-                const bool can = dark_bring_ ? CanKeep() : SendCan();
-                if(!can || LastDarkKey(dark_slot_))
-                    Nope((int)led_map[dark_key_], false);
-                else
-                    SendToDarkKey(dark_slot_, dark_key_);
-                dark_key_ = -1;
-            }
             if(store_pending_ && now - store_key_time_ >= kClearHoldMs)
             {
                 if(store_keep_ && (store_loop_ ? LoopCanGo() : CanKeep()))
@@ -2367,13 +2345,16 @@ namespace chompi
         // once. The blink runs from CHOMPI along the keys into it, the key
         // fills as CHOMPI dims (a pour), and then it blinks blue until the
         // card write is done, as before.
-        // controls-62: a dark key pressed in the pick window waits 1 s.
-        void BeginDarkHold(int slot, int key)
+        // controls-68: a dark key pressed in the pick window keeps
+        // CHOMPI's sound (or the loop) there at once. Nothing to keep, or
+        // the last dark key (controls-25): amber.
+        void KeepOnDarkKey(int slot, int key)
         {
-            dark_key_ = key;
-            dark_slot_ = slot;
-            dark_time_ = now_;
-            dark_bring_ = pick_mode_ == PickMode::BRING;
+            const bool can = pick_mode_ == PickMode::BRING ? CanKeep() : SendCan();
+            if(!can || LastDarkKey(slot))
+                Nope((int)led_map[key], false);
+            else
+                SendToDarkKey(slot, key);
         }
         void SendToDarkKey(int slot, int key)
         {
@@ -2566,19 +2547,6 @@ namespace chompi
             {
                 *r = 1.f; *g = 1.f; *b = 1.f;
             }
-        }
-        // Recording: red as bright as the mic is loud (controls-33),
-        // -50 dBFS a glow, -6 dBFS full (on a square-root curve).
-        float RecordGlow() const
-        {
-            const float a = engine_->GetRecordLevel();
-            if(a <= .00316f)
-                return kRecordGlowMin;
-            float k = (sqrtf(a) - .056f) / .65f; // ~ -50 dB .. -6 dB, no log
-
-            if(k > 1.f)
-                k = 1.f;
-            return kRecordGlowMin + (1.f - kRecordGlowMin) * (k < 0.f ? 0.f : k);
         }
         // An unsaved take breathes: a slow, smooth blue (2 s a breath),
         // "something's waiting", apart from the crisp quick blink of the
@@ -4189,16 +4157,6 @@ namespace chompi
                 else
                     hold_chompi = DrawSendHold(store_key_, StoreHoldP(now_), send_old_);
             }
-            // controls-62: a dark key held to keep a sound lights steady
-            // in that sound's colour (blue, or green for a loop) while it
-            // can be kept; with nothing to keep it stays dark.
-            if(dark_key_ >= 0 && (dark_bring_ ? CanKeep() : SendCan()))
-            {
-                if(dark_bring_)
-                    SetSmtLedFloat(led_map[dark_key_], kSampleR, kSampleG, kSampleB);
-                else
-                    SetSmtLedFloat(led_map[dark_key_], kLoopR, kLoopG, kLoopB);
-            }
             // controls-51 (Steve Dec 14, findings 3 and 22: "it used to
             // be simple and nice"; clearing "should be just the key
             // draining"): while a key is held, only the key changes.
@@ -4295,10 +4253,11 @@ namespace chompi
             // letting go (Dec 3, Steve: "maybe red light goes off").
             if(engine_->IsRecording())
             {
-                // controls-33 (Steve: 4): the red follows the mic, so a kid
-                // sees CHOMPI hearing them; never darker than a glow.
+                // controls-68 (Steve Dec 15: "chompi is less red"): steady
+                // full red the whole take (controls-33 had it follow the
+                // mic, so a quiet sound looked half off).
                 if(engine_->TempSecondsLeft() > 1.f || ((now_ / 100) % 2) == 0)
-                    SetPthLedFloat(kPthChompi, RecordGlow(), 0.f, 0.f);
+                    SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
             }
             else if(engine_->IsHandsFreeArmed())
             {
@@ -4518,7 +4477,12 @@ namespace chompi
                 // record-time nudge to the nearest note; blue or red only
                 // once he turns it off that.
                 const float v = enc_values_[0];
-                if(v >= KidEngine::kSpeedRevEdge && !KnobOneIsTempo())
+                // controls-68 (Steve Dec 15: "why is anything else turning
+                // red?"): while CHOMPI records or waits hands-free, red is
+                // CHOMPI's alone; knob 1 shows plain green.
+                if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
+                    g = 1.f;
+                else if(v >= KidEngine::kSpeedRevEdge && !KnobOneIsTempo())
                 {
                     const float d = v - TunedKeysKnob();
                     if(fabsf(d) < .004f || (int32_t)(knob1_green_until_ - now_) > 0) { r = 0.f; g = 1.f; b = 0.f; }
@@ -4851,7 +4815,6 @@ namespace chompi
         static constexpr float kUnfocusedDim = .25f; // CHOMPI's blue while the loop has the knobs (controls-34)
         static constexpr float kFocusedLoop = .7f;   // yellow's green while the loop has the knobs, before the beat pulse
         static constexpr float kUnfocusedLoop = .2f; // yellow's green while the loop plays but CHOMPI has the knobs
-        static constexpr float kRecordGlowMin = .15f; // CHOMPI recording a quiet sound: red this dim (rises with the level)
         static constexpr float kSongWhite = .6f;     // yellow recording the song: the white half of its red/white turns
         static constexpr float kPlayDim = .2f;       // blue: a loop is there but stopped (green, this dim)
         static constexpr float kLoopVolMin = .05f;   // blue while setting loop volume (hold blue + knob 6): green at volume 0
@@ -5056,11 +5019,6 @@ namespace chompi
         static const uint32_t kSavedBlinkMs = 250;     // controls-51: a kept key blinks (as CHOMPI does in the pick window)
         static const uint32_t kSavedBlinkMinMs = 2000; // controls-52 (Steve: too short): four blinks
         int store_blink_key_ = -1; // SwId blinking blue while storing
-        int dark_key_ = -1;        // controls-62: a dark key held in the pick window
-        int dark_slot_ = -1;
-        uint32_t dark_time_ = 0;
-        bool dark_bring_ = false;
-        static const uint32_t kKeepHoldMs = 1000; // controls-62: hold a dark key 1 s to keep
         int clear_blink_key_ = -1; // controls-61: SwId blinking white once, cleared
         uint32_t clear_blink_start_ = 0;
         static const uint32_t kClearBlinkMs = 300; // as a knob tap's flash

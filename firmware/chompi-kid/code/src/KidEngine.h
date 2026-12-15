@@ -156,6 +156,12 @@ static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
 static constexpr float  kKidSusXfadeSec   = .08f;  // pitched loop crossfade (controls-21: was 30 ms)
 static constexpr float  kKidSusMinLoopSec = .3f;   // shorter: whole-sound loop instead
 static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
+// controls-68 (Steve Dec 15, a held uke chord: "it's like it's playing
+// again"): a looped stretch of a plucked note is brighter where it starts
+// than where it ends (the high strings die first), so each pass sounded
+// like a new pluck. A pitched sound that fades faster than this while
+// held rings out once, like the real string; steady (sung) notes loop.
+static constexpr float  kKidSusRingDbS    = 3.f;
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
 static constexpr float kKidDelayMinSec = 0.1f;
@@ -482,6 +488,59 @@ struct KidSustain
     float    xf = 0.f;           // crossfade before le, source frames
     float    lnk = 0.f;          // ln(gain) per source frame while held (<= 0)
     float    lev = 0.f;          // ln(level) slope across the loop: evens it out (any sign)
+    bool     ring = false;       // controls-68: a plucked note: held, it rings out once
+};
+
+// A look-ahead limiter (controls-54, the loop's record tap; controls-68
+// also the output, Steve Dec 15: "if i smash a lot of keys i hear some
+// clipping"). Up to 98% of top the sound passes untouched. Above that one
+// gain for both sides turns it down: it looks 1 ms ahead (what comes out
+// is 1 ms late) so it's down before the loud part arrives, holds and
+// comes back slowly, so the wave keeps its shape and nothing is cut flat.
+// The record tap holds 25 ms and comes back over 0.3 s. The output holds
+// 0.5 s and comes back over about 2 s: a chord's beats would otherwise
+// pump the gain up and down (six loud keys: 10% distortion at 25 ms, under
+// 0.7% now). The output's old limiter rode the gain within each wave and
+// rounded off every crest over 0.75: six loud keys came out with 17%.
+struct KidLookLim
+{
+    static constexpr int kAhead = 48;           // looks 1 ms ahead
+    const int kHold;                            // how long a peak holds, frames
+    const float kRelease;                       // per frame, after the hold
+    KidLookLim(int hold_frames, float release) : kHold(hold_frames), kRelease(release) {}
+    float env = 0.f, g = 1.f;
+    int hold = 0, at = 0;
+    float dl[kAhead][2] = {};
+    void Reset()
+    {
+        env = 0.f;
+        g = 1.f;
+        memset(dl, 0, sizeof(dl));
+    }
+    // il/ir may be ol/or (in place). The aim is 2% under top: a crest
+    // still rising while the gain comes down can overshoot a hair.
+    __attribute__((noinline)) void Run(const float* il, const float* ir, float* ol, float* orr,
+                                       size_t n, float top)
+    {
+        const float aim = top * .98f;
+        for(size_t i = 0; i < n; i++)
+        {
+            const float xl = il[i], xr = ir[i];
+            const float a = fmaxf(fabsf(xl), fabsf(xr));
+            if(a >= env) { env = a; hold = kHold; }
+            else if(hold > 0) hold--;
+            else env *= kRelease;
+            const float t = env > aim ? aim / env : 1.f;
+            g = t < g ? fmaxf(t, g - 1.f / (float)kAhead) : t;
+            const int j = at;
+            const float dl0 = dl[j][0], dr0 = dl[j][1];
+            dl[j][0] = xl;
+            dl[j][1] = xr;
+            at = j + 1 < kAhead ? j + 1 : 0;
+            ol[i] = daisysp::fclamp(dl0 * g, -top, top);
+            orr[i] = daisysp::fclamp(dr0 * g, -top, top);
+        }
+    }
 };
 
 struct KidKeyRequest
@@ -622,9 +681,8 @@ public:
         dcblock_line_l_.Init(samplerate);
         dcblock_line_r_.Init(samplerate);
 
-        lim_l_.Init();
-        lim_r_.Init();
-        loop_rec_env_ = 0.f; // controls-54
+        out_lim_.Reset();
+        rec_lim_.Reset(); // controls-54
 
         // defaults (knobs at boot)
         speed_ = 1.f; reverse_ = false; speed_glide_ = 1.f;
@@ -1785,6 +1843,21 @@ public:
         }
     }
 
+    // controls-68 (Steve Dec 15: "when i triple click to arm for a
+    // sample, then hit chompi again after recording, the final click is
+    // audible"): a hands-free take ends at a CHOMPI tap, so its last 60 ms
+    // (the tap) are dropped and the 10 ms before fade out. Mic only.
+    KID_SMALL void CutStopClick()
+    {
+        const size_t len = temp_.Length();
+        if(record_source_ != KidRecordSource::MIC || len < 2 * kPressClickFrames) return;
+        const size_t end = len - kPressClickFrames;
+        int16_t* m = temp_.mem + (end - kPressFadeFrames) * 2;
+        for(size_t i = 0; i < kPressFadeFrames * 2; i++)
+            m[i] = (int16_t)(m[i] * ((float)(kPressFadeFrames - i / 2) / (float)(kPressFadeFrames + 1)));
+        temp_.length_frames = end;
+    }
+
     // Hands-free recording (three CHOMPI taps): armed, it keeps a short
     // pre-roll running and starts the recording at the first loud sound,
     // keeping ~40 ms before it so the attack isn't lost. The 7 s buffer
@@ -1821,6 +1894,7 @@ public:
             lt_max_ = kKidLongTakeFrames - lt_base_;
             lt_mode_ = 1;
         }
+        hf_take_ = rec_long_ok_; // controls-68: a hands-free take ends at a tap
         rec_long_ok_ = false;
         if(prerolling_ && source == preroll_source_ && preroll_.mem != nullptr)
         {
@@ -1884,6 +1958,8 @@ public:
             }
             lt_mode_ = 0;
         }
+        if(hf_take_) CutStopClick();
+        hf_take_ = false;
         temp_waiting_ = temp_.Length() > 0;
         rec_env_target_ = 1.f;
         if(temp_waiting_)
@@ -2315,6 +2391,11 @@ public:
         // Pitched: whole periods, cut where the waveform matches.
         if(key.f0 >= 40.f && key.f0 <= 4000.f)
         {
+            if(lev < -kKidSusRingDbS * 0.11512925f / sr_)
+            {
+                out->ring = true; // controls-68: a pluck rings out
+                return;
+            }
             const float P = sr_ / key.f0;
             // Too short a steady part (a word that dies away fast, like
             // "key"): a short loop is a stutter, so the held key loops
@@ -4835,6 +4916,10 @@ private:
             float end = LongShape(lt_pk_, nb < kKidLongPeaks ? nb : kKidLongPeaks, total,
                                   temp_meta_.wave_peaks, &temp_long_peak_);
             if(end < temp_meta_.sound_start + .01f) end = 1.f;
+            // controls-68: a long take ends at a CHOMPI tap; its click
+            // stays past the end (the end fade sits before it).
+            if(mode == 1 && record_source_ == KidRecordSource::MIC)
+                end = fminf(end, 1.f - (float)kPressClickFrames / (float)total);
             temp_meta_.sound_end = end;
             temp_meta_.end_trim = 1.f - end;
             temp_meta_.file_frames = total;
@@ -6435,7 +6520,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-67";
+    static constexpr const char* kKidFwTag = "controls-68";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -7114,10 +7199,15 @@ public:
                 if(idx >= 0 && idx <= (int)kKidNumSlots && voice.speed >= 0.f)
                 {
                     const KidSustain& c = sus_cache_[idx][sus_active_[idx]];
-                    if(c.ok && c.gen == voice.src->gen
+                    const bool same = c.gen == voice.src->gen
                        && c.len == (uint32_t)voice.src->Length()
                        && c.s == (int32_t)voice.start_frame
-                       && c.e == (int32_t)voice.end_frame
+                       && c.e == (int32_t)voice.end_frame;
+                    // controls-68: a plucked note held plays once and
+                    // rings out, as a tap does (no loop, no replay).
+                    if(same && c.ring && !voice.wrapped)
+                        voice.held = false;
+                    else if(c.ok && same
                        && c.le <= voice.end_frame
                        && c.ls - c.xf >= voice.start_frame)
                     {
@@ -7231,34 +7321,10 @@ public:
         const bool rec_on = loop_state_ == KidLoopState::RECORDING
                          || loop_state_ == KidLoopState::OVERDUBBING;
         const float rec_top = loop_state_ == KidLoopState::RECORDING ? 1.f : kRecTop;
-        // controls-63: the limiter aims 2% under the top. A crest still
-        // rising while the gain comes down could overshoot its aim by a
-        // hair and touch the clamp for a few samples (seen once the mic's
-        // hum cut changed a take's shape).
-        const float rec_aim = rec_top * .98f;
         if(rec_on)
-            for(size_t i = 0; i < size; i++)
-            {
-                const float a = fmaxf(fabsf(mix_l[i]), fabsf(mix_r[i]));
-                if(a >= loop_rec_env_) { loop_rec_env_ = a; loop_rec_hold_ = kRecHold; }
-                else if(loop_rec_hold_ > 0) loop_rec_hold_--;
-                else loop_rec_env_ *= kRecRelease;
-                const float t = loop_rec_env_ > rec_aim ? rec_aim / loop_rec_env_ : 1.f;
-                loop_rec_g_ = t < loop_rec_g_ ? fmaxf(t, loop_rec_g_ - 1.f / (float)kRecAhead) : t;
-                const int j = loop_rec_at_;
-                const float dl = loop_rec_dl_[j][0], dr = loop_rec_dl_[j][1];
-                loop_rec_dl_[j][0] = mix_l[i];
-                loop_rec_dl_[j][1] = mix_r[i];
-                loop_rec_at_ = j + 1 < kRecAhead ? j + 1 : 0;
-                rec_tl[i] = daisysp::fclamp(dl * loop_rec_g_, -rec_top, rec_top);
-                rec_tr[i] = daisysp::fclamp(dr * loop_rec_g_, -rec_top, rec_top);
-            }
-        else if(loop_rec_env_ != 0.f)
-        {
-            loop_rec_env_ = 0.f; // the next recording starts clean
-            loop_rec_g_ = 1.f;
-            memset(loop_rec_dl_, 0, sizeof(loop_rec_dl_));
-        }
+            rec_lim_.Run(mix_l, mix_r, rec_tl, rec_tr, size, rec_top);
+        else if(rec_lim_.env != 0.f)
+            rec_lim_.Reset(); // the next recording starts clean
         const float* rec_l = rec_on ? rec_tl : mix_l;
         const float* rec_r = rec_on ? rec_tr : mix_r;
 
@@ -7555,10 +7621,13 @@ public:
         daisysp::fonepole(master_vol_, master_vol_target_, .001f);
         for(size_t i = 0; i < size; i++)
         {
-            float l = mix_l[i] * master_vol_;
-            float r = mix_r[i] * master_vol_;
-            l = lim_l_.ProcessKnee(l); // controls-65
-            r = lim_r_.ProcessKnee(r);
+            mix_l[i] *= master_vol_;
+            mix_r[i] *= master_vol_;
+        }
+        out_lim_.Run(mix_l, mix_r, mix_l, mix_r, size, 1.f); // controls-68
+        for(size_t i = 0; i < size; i++)
+        {
+            const float l = mix_l[i], r = mix_r[i];
             // Keep-awake floor (controls-21, Dec 4, Steve: "after some
             // inactivity the first tap on the keyboard seems to not quite
             // land, like you caught it with volume down"). With nothing
@@ -8061,16 +8130,13 @@ private:
         if(loop_state_ == KidLoopState::RECORDING && close_fold_ && close_len_ > 0
            && loop_.Length() >= close_len_)
             close_target_frames_ = loop_.Length();
-        // controls-60: which logged press this key is (first take or
-        // layer), to mark it pitched once its sound is known.
-        int on_loop = -1, on_lay = -1;
         // controls-53: the first key into an armed layer starts it; each
         // key after keeps it open (it closes a bar after the last).
         if(loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
         {
             if(od_armed_) BeginLayerAtKey();
             else od_key_ = od_off_ + od_travel_;
-            on_lay = LogLayerOnset(); // controls-59
+            LogLayerOnset(); // controls-59
         }
         // First note while the looper is armed: the loop starts here.
         if(loop_state_ == KidLoopState::ARMED)
@@ -8079,7 +8145,7 @@ private:
         // first take records, so the close can find the beat. A chord
         // (presses within 60 ms) counts once.
         if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
-            on_loop = LogLoopOnset(loop_.Length());
+            LogLoopOnset(loop_.Length());
 
         KidVoice& voice = voices_[free_idx];
         // A stolen voice may hold a stream channel: release it.
@@ -8170,20 +8236,10 @@ private:
 
         voice.src = src;
         voice.is_temp = use_temp;
-        // controls-60 (Steve Dec 15: "would it make sense to only autobeat
-        // percussion? we can define percussion by absence of detectable
-        // note", then "Percussion only"): a press playing a sound with a
-        // note (the theremin, a pitched sound, a loop key) is never pulled
-        // onto the beat; only a sound with no note is.
-        if(on_loop >= 0 || on_lay >= 0)
-        {
-            const bool perc = !voice.sine && !voice.looping && meta != nullptr && !meta->has_pitch;
-            if(!perc)
-            {
-                if(on_loop >= 0) onset_pitched_[on_loop] = 1;
-                if(on_lay >= 0) lay_pitched_[on_lay] = 1;
-            }
-        }
+        // controls-60 pulled only sounds with no note onto the beat;
+        // controls-68 (Steve Dec 15: "let's always auto-beat, not just for
+        // percussion"): every press is, pitched or not. The onset is the
+        // key press itself, so a slow attack isn't found late.
         // The temp is a mic recording in waiting: it plays once, like
         // the mic slot it will become (ring-out — key release never
         // cuts it, and it stops at its trim end, not by wrapping).
@@ -9484,6 +9540,7 @@ private:
     float synth_last_hz_ = 0.f;
     float synth_glide_coef16_ = 0.f;
     volatile bool hf_armed_ = false;
+    bool hf_take_ = false; // controls-68
     volatile float rec_level_ = 0.f; // recording level, peak held ~150 ms
     uint32_t hf_quiet_frames_ = 0;
     static constexpr float  kHfThreshold = .08f;  // "loud": peak after mic gain
@@ -9647,15 +9704,9 @@ private:
     KidHighPass mic_hp_; // controls-63: 80 Hz, mic only
     daisysp::DcBlock dcblock_line_l_;
     daisysp::DcBlock dcblock_line_r_;
-    chompi::Limiter lim_l_, lim_r_;
-    // controls-54: the loop record tap's level (see Process).
-    float loop_rec_env_ = 0.f, loop_rec_g_ = 1.f;
-    int loop_rec_hold_ = 0, loop_rec_at_ = 0;
-    static constexpr int kRecAhead = 48;            // looks 1 ms ahead
-    float loop_rec_dl_[kRecAhead][2] = {};
-    static constexpr int kRecHold = 1200;           // a held peak, 25 ms: longer than a low note's wave
+    KidLookLim out_lim_{24000, .99999f}; // controls-68: the output's limiter (0.5 s hold, ~2 s back)
+    KidLookLim rec_lim_{1200, .99993f};  // controls-54: the loop record tap's level (25 ms, 0.3 s)
     static constexpr float kRecTop = 1.2f;          // 0.96 of full scale once kept at 0.8
-    static constexpr float kRecRelease = .99993f;   // back up over ~0.3 s at 48 kHz
 
     // Knob / param state (main loop writes, ISR reads)
     float speed_ = 1.f; bool reverse_ = false;
