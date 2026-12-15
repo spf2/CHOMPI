@@ -159,15 +159,17 @@ static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // controls-68 (Steve Dec 15, a held uke chord: "it's like it's playing
 // again"): a looped stretch of a plucked note is brighter where it starts
 // than where it ends (the high strings die first), so each pass sounded
-// like a new pluck. controls-69 (Steve: "sustain doesn't sustain at all
-// anymore"; 68 let a pluck ring out once): a pitched sound that fades
-// faster than kKidSusPluckDbS loops a short stretch (~0.1 s) from 40% into
-// its tail, past the bright start: too short for the overtones to change,
-// so the held note stays one colour. Held, it fades at kKidSusPluckDbS
-// (slower than the string), so holding is longer than a tap.
-static constexpr float  kKidSusPluckDbS   = 3.f;
-static constexpr float  kKidSusPluckSkip  = .4f;
-static constexpr float  kKidSusPluckLoopSec = .15f;
+// like a new pluck. controls-70 (Steve, on 69's short frozen loop:
+// "sustain is better, but can you pick a longer slice or somehow
+// something more natural sounding?"): a pitched sound that fades faster
+// than kKidSusPluckDbS loops a ~0.2 s stretch from just after its attack,
+// and each pass the stretch slides on through the tail by a fifth of its
+// length (whole periods). The held note goes on changing like the string,
+// about five times slower, with no jump back to the bright start. At the
+// end of the tail it holds there and fades at kKidSusPluckDbS.
+static constexpr float  kKidSusPluckDbS     = 3.f;
+static constexpr float  kKidSusPluckLoopSec = .3f;  // the stretch (found: 70-100% of it)
+static constexpr float  kKidSusPluckStep    = .2f;  // slide per pass, of the stretch
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
 static constexpr float kKidDelayMinSec = 0.1f;
@@ -447,6 +449,7 @@ struct KidVoice
     bool wrapped = false; // a held one-shot has looped at least once
     bool sus = false;     // held: loop the tail slice below (smart sustain)
     float sus_ls = 0.f, sus_le = 0.f, sus_xf = 0.f, sus_lnk = 0.f, sus_lev = 0.f;
+    float sus_step = 0.f, sus_off = 0.f; // controls-70: the slide so far
     float sus_gain = 1.f; // the held tail's slow fade
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
     bool looping = false; // loop-sourced slot: loops; re-press stops it
@@ -494,7 +497,7 @@ struct KidSustain
     float    xf = 0.f;           // crossfade before le, source frames
     float    lnk = 0.f;          // ln(gain) per source frame while held (<= 0)
     float    lev = 0.f;          // ln(level) slope across the loop: evens it out (any sign)
-    bool     ring = false;       // controls-68: a plucked note: held, it rings out once
+    float    step = 0.f, se = 0.f; // controls-70: a pluck's loop slides on by step a pass, its end up to se
 };
 
 // A look-ahead limiter (controls-54, the loop's record tap; controls-68
@@ -2364,7 +2367,7 @@ public:
         t1b -= (int32_t)(.03f * bps + .5f);
         if(t1b <= t0b)
             return;
-        float T0 = (float)(s + t0b * B);
+        const float T0 = (float)(s + t0b * B);
         const float T1 = (float)(s + t1b * B);
         // How the level moves across the tail: a straight line through
         // ln(level), so a slow swell or wobble doesn't throw it off.
@@ -2401,9 +2404,9 @@ public:
             const bool pluck = lev < -pl;
             if(pluck)
             {
-                T0 += avail * kKidSusPluckSkip;
-                avail *= 1.f - kKidSusPluckSkip;
                 if(avail > kKidSusPluckLoopSec * sr_) avail = kKidSusPluckLoopSec * sr_;
+                out->step = kKidSusPluckStep;
+                out->se = T1;
                 out->lnk = -pl;
             }
             const float P = sr_ / key.f0;
@@ -2485,6 +2488,12 @@ public:
                 out->ls = (float)ls;
                 out->le = (float)best;
                 out->xf = xf;
+                if(out->step > 0.f) // a whole number of periods, at least one
+                {
+                    const float Pn = sr_ / key.f0;
+                    float k = roundf(out->step * L / Pn);
+                    out->step = (k < 1.f ? 1.f : k) * Pn;
+                }
                 out->pitched = true;
                 out->ok = true;
                 return;
@@ -6530,7 +6539,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-69";
+    static constexpr const char* kKidFwTag = "controls-70";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -7218,11 +7227,15 @@ public:
                        && c.ls - c.xf >= voice.start_frame)
                     {
                         voice.sus = true;
-                        voice.sus_ls = c.ls;
-                        voice.sus_le = c.le;
+                        voice.sus_ls = c.ls + voice.sus_off;
+                        voice.sus_le = c.le + voice.sus_off;
                         voice.sus_xf = c.xf;
                         voice.sus_lnk = c.lnk;
                         voice.sus_lev = c.lev;
+                        // controls-70: sliding, the tail's own fade; at
+                        // the end of the tail, the slow held fade.
+                        voice.sus_step = voice.sus_le + c.step <= c.se ? c.step : 0.f;
+                        if(voice.sus_step > 0.f) voice.sus_lnk = 0.f;
                     }
                 }
             }
@@ -7881,9 +7894,15 @@ private:
         if(voice.sus && (voice.held || voice.sus_keep) && voice.speed >= 0.f && !streamed)
         {
             const double L = (double)(voice.sus_le - voice.sus_ls);
+            // controls-70: a pluck's loop slides on through its tail each
+            // pass, so the held note keeps changing like the string.
+            const double St = voice.sus_step;
             if(voice.pos >= voice.sus_le)
             {
-                voice.pos -= L;
+                voice.pos -= L - St;
+                voice.sus_off += (float)St;
+                voice.sus_ls += (float)St;
+                voice.sus_le += (float)St;
                 voice.wrapped = true;
             }
             float al, ar;
@@ -7905,7 +7924,7 @@ private:
             if(voice.pos > xs && voice.sus_xf > 0.f)
             {
                 float bl, br;
-                ReadSrcFrame(voice.src, voice.pos - L, &bl, &br);
+                ReadSrcFrame(voice.src, voice.pos - L + St, &bl, &br);
                 if(even)
                 {
                     const float g = expf(voice.sus_lev * (float)(voice.sus_le - voice.pos + L));
@@ -8264,6 +8283,7 @@ private:
         voice.wrapped = false;
         voice.sus = false;
         voice.sus_keep = false;
+        voice.sus_off = 0.f;
         voice.sus_gain = 1.f;
         // The real-time sine is retired — empty slots now play the
         // pre-rendered default tone (above). A loop slot whose stream

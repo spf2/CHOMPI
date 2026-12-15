@@ -497,7 +497,9 @@ static void SustainReal(){
       c.name, m.pitch_freq, r.win_ms, r.loop_ms, r.ls_ms, r.wraps, r.into_attack, r.seam_jump, r.att_ms);
     if(ci==1){ // controls-69 (Steve Dec 15: "it's like it's playing again", then "sustain doesn't sustain at all anymore")
       Check(m.has_pitch && r.ok && r.pitched && r.sus && r.wraps >= 1, "controls-69: a held piano-like (plucked) note sustains");
-      Check(r.loop_ms <= 160.f && r.ls_ms >= 500.f && r.into_attack == 0, "controls-69: it loops a short stretch late in the tail (one colour, no re-pluck)");
+      { const KidSustain& su=eng->GetSustain(4);
+        Check(r.loop_ms <= 310.f && r.ls_ms >= 140.f && r.into_attack == 0 && su.step > 0.f && su.se > su.le + 48000.f * .5f,
+              "controls-70: it loops a short stretch that slides on through the tail (no jump back to the bright start)"); }
       Check(r.alive && r.seam_jump <= r.att_ms + 1.f, "controls-69: held 8 s it's still sounding (a tap ends with the take), with no jump at the joins");
       continue; }
     Check(m.has_pitch && r.ok && r.pitched && r.sus, ci==0? "a real sung note gets the tail loop (it used to fall back to repeating the whole sound)" : "a piano-like note gets the tail loop");
