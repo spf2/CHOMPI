@@ -13,13 +13,15 @@ ENTRY(Reset_Handler)
  *  controls-72 (Dec 15): the program got 4K more (232K -> 236K) from the
  *  data side, which had about 9K free. Both sides share the 512K AXI SRAM
  *  the bootloader copies the program into; samples live in SDRAM.
+ *  controls-78 (Dec 16): the 11 per-layer warble delay lines (~88K) moved
+ *  to SDRAM, so the program gets 300K and the data side 212K.
  */
 MEMORY
 {
 	FLASH (RX)    : ORIGIN = 0x08000000, LENGTH = 128K
 	DTCMRAM (RWX) : ORIGIN = 0x20000000, LENGTH = 128K
-	SRAM_EXEC (RWX): ORIGIN = 0x24000000, LENGTH = 236K
-	SRAM (RWX)    : ORIGIN = 0x24000000 + 236K, LENGTH = 276K
+	SRAM_EXEC (RWX): ORIGIN = 0x24000000, LENGTH = 300K
+	SRAM (RWX)    : ORIGIN = 0x24000000 + 300K, LENGTH = 212K
 	RAM_D2 (RWX)  : ORIGIN = 0x30000000, LENGTH = 32K
 	RAM_D2CACHE (RWX)  : ORIGIN = 0x30000000 + 32K, LENGTH = 288K - 32K
 	RAM_D3 (RWX)  : ORIGIN = 0x38000000, LENGTH = 64K

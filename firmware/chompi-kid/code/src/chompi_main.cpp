@@ -50,12 +50,15 @@ int16_t DSY_SDRAM_BSS temp_mem[kKidSlotFrames * 2];
 int16_t DSY_SDRAM_BSS loop_mem[kKidLoopBuffers * kKidLoopFrames * 2]; // first loop + 8 layers + the mixdown
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
+int16_t DSY_SDRAM_BSS synth_mem[KidEngine::kSynthFrames * 2]; // controls-78: the tape synth
 int16_t DSY_SDRAM_BSS dry_mem[kKidSlotFrames * 2]; // controls-63: a sound's dry take, kept or read back
 // controls-38: long takes and the song pass through a 4 s ring on their
 // way to the card; a long sound kept from the card goes through a chunk.
 alignas(32) int16_t DSY_SDRAM_BSS long_ring_mem[kKidLongRingFrames * 2];
 alignas(32) int16_t DSY_SDRAM_BSS long_scratch_mem[4096 * 2];
 // controls-59: scratch for lining a new layer up in place (head + ring).
+// controls-78: per-layer warble delay lines (built by engine.SetWarbMem).
+alignas(16) uint8_t DSY_SDRAM_BSS warb_mem[sizeof(chompi::Warble) * (kKidLoopLevels + 1)];
 int16_t DSY_SDRAM_BSS align_mem[2 * KidEngine::kAlignScratchFrames * 2];
 // controls-43: the live note's ring (8 KB, read every 100 ms while recording).
 int16_t DSY_DTCMRAM_BSS live_ring_mem[kKidLiveRingFrames];
@@ -206,6 +209,8 @@ __attribute__((optimize("Os"))) int main(void)
     engine.SetLongMem(&long_ring_mem[0], &long_scratch_mem[0]);
     engine.SetAlignMem(&align_mem[0]);
     engine.SetDryMem(&dry_mem[0]);
+    engine.SetWarbMem(&warb_mem[0]);
+    engine.SetSynthMem(&synth_mem[0]);
     engine.SetLiveMem(&live_ring_mem[0]);
     engine.SetCardOk(card_ok);
 

@@ -100,6 +100,7 @@
 #include "Warble.h"
 #include "KidYin.h"
 #include <atomic>
+#include <new>
 #include <algorithm>
 
 namespace chompi
@@ -179,10 +180,11 @@ static constexpr float  kKidSusPluckStep    = .2f;  // slide per pass, of the st
 // behind its left on a slow swing, and it darkens over a few seconds held,
 // as a string loses its overtones. A tap, and a note's start, are as
 // recorded.
-static constexpr float  kKidSusDetuneMin   = 3.f;     // cents off, per note (either way)
-static constexpr float  kKidSusDetuneMax   = 5.f;
-static constexpr float  kKidSusDriftCents  = 2.f;     // its slow swing around that
+// controls-78: no note is put off its pitch any more (chords sounded bitter).
+// Every held note's left side is as recorded; only its right side swings a
+// few cents either way, the same for every note, so a chord stays in tune.
 static constexpr float  kKidSusSplitFrames = 64.f;    // right behind left, up to 2x this
+static constexpr float  kKidSusSwingHz     = .2f;     // one swing every 5 s
 static constexpr float  kKidSusModRampSec  = .5f;     // comes in once it loops
 static constexpr float  kKidSusDarkSec     = 4.f;     // to closed
 static constexpr float  kKidSusDarkFloor   = .2f;     // one-pole coefficient, ~1.5 kHz
@@ -416,10 +418,17 @@ struct KidLayerFileHeader
     uint8_t  len_code[10];
     uint8_t  head_code[10];
     uint8_t  reserved3[4];
+    // version 4 (controls-78): each level's trim, in beats of the loop:
+    // its whole take and the part that plays (trim_hi 0 = not trimmed).
+    uint8_t  take_beats[10];
+    uint8_t  trim_lo[10];
+    uint8_t  trim_hi[10];
+    uint8_t  reserved4[2];
 };
-static_assert(sizeof(KidLayerFileHeader) == 160, "layer file header is 160 bytes");
+static_assert(sizeof(KidLayerFileHeader) == 192, "layer file header is 192 bytes");
 static constexpr size_t kKidLayerHdrV1 = 64;  // version 1 files: the first 64
 static constexpr size_t kKidLayerHdrV2 = 128; // version 2 files: the first 128
+static constexpr size_t kKidLayerHdrV3 = 160; // version 3 files: the first 160
 // Level i's per-level bytes in the header (the tenth is in the v3 tail).
 struct KidLayerHdrLevel { uint8_t* vol; uint8_t* page; uint8_t* amt; uint8_t* bend; };
 inline KidLayerHdrLevel KidHdrLevel(KidLayerFileHeader& h, int i)
@@ -472,7 +481,7 @@ struct KidVoice
     float sus_step = 0.f, sus_off = 0.f; // controls-70: the slide so far
     float sus_gain = 1.f; // the held tail's slow fade
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
-    float sus_det = 0.f, sus_ph = 0.f, sus_dph = 0.f; // controls-77: its cents off, the swing
+    float sus_ph = 0.f; // controls-78: the right side's swing
     float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
     bool looping = false; // loop-sourced slot: loops; re-press stops it
     double pos = 0.0;       // read position, stereo frames. Double: at
@@ -483,19 +492,11 @@ struct KidVoice
     float ratio = 1.f;      // key transposition; speed = knob speed x ratio
     float own_speed = 1.f;  // per-key: the slot's own saved speed (signed)
     float start_frame = 0.f, end_frame = 0.f;
-    float sine_phase_l = 0.f, sine_phase_r = 0.f, sine_freq = 440.f;
-    float glide = 1.f;      // theremin: frequency x this, easing to 1
     // controls-43: a knob 1 jump crossfades from the old speed (a second
     // read head that fades out) instead of sliding through the notes.
     double xf_pos = 0.0;
     float xf_speed = 0.f;
     int xf_left = 0;        // frames of the crossfade left (0 = none)
-    float hp_x = 0.f, hp_y = 0.f; // theremin: high-pass state
-    float hp2_y = 0.f, hp_xr = 0.f, hp_yr = 0.f, hp2_yr = 0.f; // controls-35: 2nd pole, right
-    float vib = 1.f;        // theremin: wobble, as a frequency ratio
-    uint32_t vib_tick = 0;  // theremin: samples, for the 16-sample updates
-    float vib_phase = 0.f;  // theremin: wobble LFO phase
-    float vib_age = 0.f;    // theremin: seconds since the note started
     float env = 0.f;        // amplitude envelope 0..1
     float env_target = 0.f; // 1 = sounding, 0 = releasing
     bool  fast_release = false; // cut short: release in kKidFastReleaseSec
@@ -663,7 +664,6 @@ public:
               int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
     {
         sr_ = samplerate;
-        SetSynthWobble(synth_wobble_);
 
         for(size_t s = 0; s < kKidNumSlots; s++)
             slots_[s].Init(&slot_mem[s * kKidSlotFrames * 2], kKidSlotFrames);
@@ -703,8 +703,11 @@ public:
         {
             lfilt_[b].Init(samplerate);
             lfilt_[b].SetControl(.5f);
-            lwarb_[b].Init(samplerate);
-            lwarb_[b].SetFreq(0.f);
+            if(lwarb_ != nullptr)
+            {
+                lwarb_[b].Init(samplerate);
+                lwarb_[b].SetFreq(0.f);
+            }
         }
 
         dcblock_mic_.Init(samplerate);
@@ -761,29 +764,41 @@ public:
         store_kind_ = StoreKind::NONE;
     }
 
-    // ---- theremin (empty keys) ----
-    void SetSynthWobble(float v)
+    // ---- the tape synth (empty keys) ----
+    // controls-78 (Steve Dec 16: "we might also bring back the tape default
+    // synth. the prob with theremin is that it's not supposed to be played
+    // in chords"): an empty key plays the stock CHOMPI tape sound, a 3 s
+    // triangle at middle C with its left side 1% sharp, flat for half a
+    // second, then fading. Held, it sustains (loops its flat part); let go,
+    // it fades out softly.
+    static constexpr size_t kSynthFrames = 144000;  // 3 s
+    static constexpr float  kSynthFlatEnd = 24000.f; // where the fade begins
+    // 100 cycles of the right side = 101 of the left: jumping back this far
+    // lands on the very same waveform on both sides.
+    static constexpr double kSynthLoop = 100.0 * 48000.0 / (.5 * 523.2511);
+    static constexpr float  kSynthAtk = .12f, kSynthRel = .12f; // soft in and out
+    void SetSynthMem(int16_t* m)
     {
-        synth_wobble_ = daisysp::fclamp(v, 0.f, 1.f);
-        // Glide time: 10 ms (no wobble) to 250 ms (full), per 16 samples.
-        const float tau = .01f + .24f * synth_wobble_;
-        synth_glide_coef16_ = expf(-16.f / (tau * sr_));
+        synth_buf_.Init(m, kSynthFrames);
+        const float kTwoPi = 6.2831853f;
+        float ra = 1.f, rb = 0.f;
+        const float inc_r = .5f * 523.2511f * (kTwoPi / sr_);
+        const float inc_l = inc_r * 1.01f;
+        for(size_t i = 0; i < kSynthFrames; i++)
+        {
+            const float env = i > 24000 ? expf(-0.00007195578f * (float)(i - 24000)) : 1.f;
+            const float gain = i < 2000 ? (float)i / 2000.f : 1.f;
+            ra += inc_l;
+            if(ra >= kTwoPi) ra -= kTwoPi;
+            rb += inc_r;
+            if(rb >= kTwoPi) rb -= kTwoPi;
+            const float tl = 2.f * fabsf(ra / kTwoPi - .5f) - 1.f;
+            const float tr = 2.f * fabsf(rb / kTwoPi - .5f) - 1.f;
+            synth_buf_.mem[2 * i] = (int16_t)(gain * .4f * tl * env * 32767.f);
+            synth_buf_.mem[2 * i + 1] = (int16_t)(gain * .4f * tr * env * 32767.f);
+        }
+        synth_buf_.length_frames = kSynthFrames;
     }
-    void SetSynthRing(float v) { synth_ring_ = daisysp::fclamp(v, 0.f, 1.f); }
-    float GetSynthWobble() const { return synth_wobble_; }
-    float GetSynthRing() const { return synth_ring_; }
-    static constexpr float kSynthWobbleDef = .4f;
-    // The theremin's sound (controls-35, Dec 5, Steve: "more ethereal and
-    // chill"), here to tune on the device.
-    static constexpr float kThereVibHz = 3.f;       // wobble rate (was 5.5)
-    static constexpr float kThereVibSemis = .4f;    // wobble depth at full knob (was .55)
-    static constexpr float kThereVibDelay = .25f;   // s before the wobble starts (was 0)
-    static constexpr float kThereVibFade = .8f;     // s for it to ease in (was .3)
-    static constexpr float kThereDetune = 1.0040f;  // right side +7 cents (was none)
-    static constexpr float kThereHp = .958f;        // 2 poles at ~330 Hz (was 1 at ~250)
-    static constexpr float kThereAtk = .08f, kThereAtkWobble = .12f; // swell (was .02, .06)
-    static constexpr float kThereRel = .06f, kThereRelRing = .6f;    // fade (was .02, .55)
-    static constexpr float kSynthRingDef = .3f;
 
     // ---- UI-facing setters (main loop; plain float writes, ISR-safe) --------
     // ---- speed knob curve (knob 1 and the loop's knob 5) ----
@@ -1436,6 +1451,19 @@ public:
     // A sound kept dry is its own original: no .dry file. Long takes
     // (from the card) still bake, as before.
     inline void SetDryMem(int16_t* m) { dry_.Init(m, kKidSlotFrames); }
+    // controls-78: the per-layer warble delay lines live in SDRAM. raw holds
+    // kKidLoopLevels + 1 Warbles; built here, after the SDRAM is up.
+    void SetWarbMem(void* raw)
+    {
+        Warble* w = static_cast<Warble*>(raw);
+        for(int b = 0; b <= kKidLoopLevels; b++)
+        {
+            new(&w[b]) Warble();
+            w[b].Init(sr_);
+            w[b].SetFreq(0.f);
+        }
+        lwarb_ = w;
+    }
     inline void SetChompiFxDial(float v) { chompi_fx_dial_ = v; }
     inline uint32_t DryRestoreCount() const { return dry_restore_count_; }
     inline float DryRestoreDial() const { return dry_restore_dial_; }
@@ -1757,7 +1785,7 @@ public:
                 for(size_t i = 0; i < kKidMaxPoly; i++)
                 {
                     KidVoice& v = voices_[i];
-                    if(v.active && !v.sine && VoiceFollowsKnob(v))
+                    if(v.active && VoiceFollowsKnob(v))
                     {
                         v.xf_pos = v.pos;
                         v.xf_speed = v.speed;
@@ -3595,6 +3623,9 @@ public:
         lfx_[BufIdx(dst)] = lfx_[BufIdx(cur)];
         blen_[BufIdx(dst)] = blen_[BufIdx(cur)]; // controls-53
         bhead_[BufIdx(dst)] = bhead_[BufIdx(cur)];
+        ttake_[BufIdx(dst)] = ttake_[BufIdx(cur)]; // controls-78
+        tlo_[BufIdx(dst)] = tlo_[BufIdx(cur)];
+        thi_[BufIdx(dst)] = thi_[BufIdx(cur)];
         fx_gen_++;
         lvl_mem_[j] = cur;
         lvl_mem_[0] = dst;
@@ -3939,13 +3970,21 @@ public:
             {
                 if(g[i] <= 0.f) continue;
                 size_t src = j;
+                float tg = 1.f;
                 if(br[i] != 1.f && w > 0)
                 {
                     long q = (long)floorf((float)((long)(j >> 1) - s0) * br[i]) % w;
                     if(q < 0) q += w;
                     src = (size_t)(s0 + q) * 2 + (j & 1);
                 }
-                v += g[i] * (float)lvl_mem_[i][src];
+                const int tb = BufIdx(lvl_mem_[i]);
+                if(ttake_[tb] && (long)(src >> 1) >= s0) // controls-78: trimmed
+                {
+                    size_t f = 0;
+                    tg = TrimMap(tb, ((src >> 1) - (size_t)s0) % blen_[tb], &f);
+                    src = (s0 + f) * 2 + (src & 1);
+                }
+                v += g[i] * tg * (float)lvl_mem_[i][src];
             }
             dst[j] = (int16_t)daisysp::fclamp(v, -32768.f, 32767.f);
         }
@@ -4020,8 +4059,17 @@ public:
         const LayerFxRt& f = mix_rt_;
         for(int n = 0; n < 4800; n++) // ~0.1 s of audio a pass
         {
-            float l = (float)src[mix_pos_ * 2] * (1.f / 32768.f);
-            float r = (float)src[mix_pos_ * 2 + 1] * (1.f / 32768.f);
+            size_t sp = mix_pos_;
+            float tg = 1.f / 32768.f;
+            const int tb = BufIdx(lvl_mem_[mix_lvl_]);
+            if(ttake_[tb] && sp >= loop_start_frame_) // controls-78: trimmed
+            {
+                size_t tf = 0;
+                tg *= TrimMap(tb, (sp - loop_start_frame_) % blen_[tb], &tf);
+                sp = loop_start_frame_ + tf;
+            }
+            float l = (float)src[sp * 2] * tg;
+            float r = (float)src[sp * 2 + 1] * tg;
             LayerFxSample(f, l, r);
             l *= g;
             r *= g;
@@ -4173,10 +4221,10 @@ public:
         else
         {
             size_t n = w / bf;
-            if((n & (n - 1)) != 0) bf = w; // not 1, 2, 4 or 8 bars
+            if((n & (n - 1)) != 0) bf = w; // not 1, 2, 4 or 8 bars (8: older loops)
         }
         int mb = 1;
-        while(mb < 8 && bf > 0 && loop_start_frame_ + (size_t)(mb * 2) * bf <= kKidLoopFrames)
+        while(mb < 4 && bf > 0 && loop_start_frame_ + (size_t)(mb * 2) * bf <= kKidLoopFrames)
             mb *= 2;
         if(bf == 0) mb = 1;
         *bf_out = bf;
@@ -4446,6 +4494,7 @@ public:
             int16_t* m = lvl_mem_[i];
             const int b = BufIdx(m);
             if(bfold_[b] > 1) continue; // not folded yet
+            if(ttake_[b]) continue; // controls-78: its whole take stays
             if(m == lay_overdub_ && loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
                 continue;
             const size_t L = BufLen(b);
@@ -4460,41 +4509,78 @@ public:
             bexpl_[b] = (uint32_t)L;
         }
     }
-    // Hold blue, tap a layer, turn knob 1 (controls-53): that layer's
-    // bars, doubled or halved. Longer repeats what it has; shorter keeps
-    // its start and drops the rest (it dips out for that, 10 ms). The loop
-    // follows its longest layer. False if it can't (1 bar, the most bars,
-    // or the looper busy).
-    KID_SMALL bool StepLayerBars(int i, int dir)
+    // ---- controls-78: a layer's trim ---------------------------------------
+    // Steve Dec 16 ("can we maybe bring back the trim knobs for adjusting
+    // layers?", "yeah that works i think"): hold blue, knobs 2/3 move the
+    // start and end of the layer's own take a beat at a time. The part
+    // between plays in its place in the beat, repeating at the shortest of
+    // 1, 2, 4 or 8 bars that holds it; the rest of that is silent. The take
+    // itself is kept whole (blen_ is the played length, ttake_ the take's),
+    // so a trim can always be undone. The loop follows its longest layer.
+    static constexpr size_t kTrimFadeFrames = 240; // 5 ms at a moved edge
+    // Window position o (0..blen_) of a trimmed layer: the take frame that
+    // plays there (*f) and its gain, 0 where it's silent.
+    inline float TrimMap(int b, size_t o, size_t* f) const
+    {
+        const size_t lt = blen_[b], lo = tlo_[b], hi = thi_[b];
+        const size_t ff = lo + (o + lt - lo % lt) % lt;
+        *f = ff;
+        if(ff >= hi) return 0.f;
+        float g = 1.f;
+        if(lo > 0 && ff - lo < kTrimFadeFrames) g = (float)(ff - lo) * (1.f / kTrimFadeFrames);
+        if(hi < ttake_[b] && hi - ff < kTrimFadeFrames)
+            g = std::min(g, (float)(hi - ff) * (1.f / kTrimFadeFrames));
+        return g;
+    }
+    // The layer's take in beats, and its trim (lo..hi beats). False if it
+    // can't be trimmed (no such layer, the loop not in whole bars, or busy).
+    KID_SMALL bool GetLayerTrim(int i, int* beats, int* lo, int* hi) const
     {
         const int b = LayerBuf(i);
-        if(b < 0 || dir == 0 || LoopLocked() || len_edit_b_ >= 0) return false;
-        if(loop_state_ == KidLoopState::OVERDUBBING && lvl_mem_[i] == lay_overdub_ && !od_done_)
-            return false;
-        size_t bf = 0;
+        size_t bar = 0;
         int mb = 1;
-        LayerGrid(&bf, &mb);
-        const size_t L = BufLen(b);
-        if(bf == 0 || L == 0) return false;
-        int16_t* m = lvl_mem_[i];
-        const size_t s0 = loop_start_frame_;
-        if(dir > 0)
+        LayerGrid(&bar, &mb);
+        if(b < 0 || loop_bf_ == 0 || bar != loop_bf_ * 4 || bfold_[b] > 1) return false;
+        if(lvl_mem_[i] == lay_overdub_ && loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
+            return false;
+        const size_t take = ttake_[b] ? ttake_[b] : BufLen(b);
+        *beats = (int)(take / loop_bf_);
+        *lo = ttake_[b] ? (int)(tlo_[b] / loop_bf_) : 0;
+        *hi = ttake_[b] ? (int)(thi_[b] / loop_bf_) : *beats;
+        return *beats > 0;
+    }
+    // Which beat of its take the layer plays now, -1 in its silent part.
+    KID_SMALL int GetLayerTakeBeat(int i) const
+    {
+        const int b = LayerBuf(i);
+        if(b < 0 || loop_bf_ == 0 || loop_end_frame_ <= loop_start_frame_) return -1;
+        const size_t w = LoopWidth(), L = BufLen(b);
+        if(L == 0) return -1;
+        size_t o = (size_t)(GetLayerPosition(i) * (float)w) % L;
+        size_t f = o;
+        if(ttake_[b] && TrimMap(b, o, &f) <= 0.f) return -1;
+        return (int)(f / loop_bf_);
+    }
+    // Move the trim to lo..hi beats of the take. False at the ends.
+    KID_SMALL bool SetLayerTrim(int i, int lo, int hi)
+    {
+        int nb = 0, olo = 0, ohi = 0;
+        if(LoopLocked() || len_edit_b_ >= 0 || !GetLayerTrim(i, &nb, &olo, &ohi)) return false;
+        if(lo < 0 || hi > nb || hi - lo < 1) return false;
+        const int b = LayerBuf(i);
+        const size_t bf = loop_bf_, take = (size_t)nb * bf;
+        size_t lt = take;
+        if(lo > 0 || hi < nb)
         {
-            const size_t L2 = L * 2;
-            if(L2 > (size_t)mb * bf) return false;
-            memcpy(m + (s0 + L) * 2, m + s0 * 2, L * 4); // it repeats
-            blen_[b] = (uint32_t)L2;
-            bexp_[b] = bexpl_[b] = 0;
-            mix_done_ = false;
-            loop_changed_ = true;
-            loop_peaks_dirty_ = true;
-            RefitLoopLength();
-            return true;
+            lt = 4 * bf; // a bar
+            while(lt < (size_t)(hi - lo) * bf) lt *= 2;
         }
-        if(L <= bf) return false;
         len_edit_b_ = b;
-        len_edit_to_ = (uint32_t)(L / 2);
-        bmute_[b] = 1; // PollLayerEdit does it once it's silent
+        len_edit_to_ = (uint32_t)lt;
+        tr_take_ = (lt == take) && lo == 0 && hi == nb ? 0u : (uint32_t)take;
+        tr_lo_ = (uint32_t)((size_t)lo * bf);
+        tr_hi_ = (uint32_t)((size_t)hi * bf);
+        bmute_[b] = 1; // PollLayerEdit does it once it's silent (10 ms)
         return true;
     }
     KID_SMALL void PollLayerEdit()
@@ -4508,27 +4594,11 @@ public:
                 if(isr_bi_[k] == b) playing = true;
             if(playing && IsLoopPlaying()) return; // still dipping out
         }
-        int16_t* m = lvl_pool_ + (size_t)b * kKidLoopFrames * 2;
-        const size_t s0 = loop_start_frame_;
-        const size_t L = BufLen(b);
-        const size_t L2 = len_edit_to_;
-        if(L2 > 0 && L2 < L)
-        {
-            const size_t h = bhead_[b] % L;
-            for(size_t o = 0; o < L2; o++)
-            {
-                const size_t sidx = (h + o) % L;
-                const size_t d = sidx % L2;
-                if(sidx != d)
-                {
-                    m[(s0 + d) * 2] = m[(s0 + sidx) * 2];
-                    m[(s0 + d) * 2 + 1] = m[(s0 + sidx) * 2 + 1];
-                }
-            }
-            bhead_[b] = (uint32_t)(h % L2);
-            blen_[b] = (uint32_t)L2;
-            bexp_[b] = bexpl_[b] = 0;
-        }
+        blen_[b] = len_edit_to_;
+        ttake_[b] = tr_take_;
+        tlo_[b] = tr_lo_;
+        thi_[b] = tr_hi_;
+        bexp_[b] = bexpl_[b] = 0;
         len_edit_b_ = -1;
         bmute_[b] = 0;
         mix_done_ = false;
@@ -4669,6 +4739,27 @@ public:
         p -= floor(p / w) * w;
         return daisysp::fclamp((float)(p / w), 0.f, 1.f);
     }
+    // controls-78: the purple knob's beat. Where the loop (or a layer, on its
+    // own clock) is in its beat, 0..1 from the beat's start in the way it
+    // plays, whether that beat is the loop's first, and whether it plays
+    // backwards. False when the loop isn't playing.
+    KID_SMALL bool GetPurpleBeat(int layer, float* ph, bool* first, bool* rev) const
+    {
+        if((loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::OVERDUBBING)
+           || loop_bf_ == 0 || loop_end_frame_ <= loop_start_frame_)
+            return false;
+        const double w = (double)(loop_end_frame_ - loop_start_frame_);
+        const double beats = (double)(layer >= 0 ? GetLayerPosition(layer) : GetLoopPosition())
+                             * w / (double)loop_bf_;
+        const uint32_t bi = (uint32_t)beats;
+        float f = (float)(beats - (double)bi);
+        bool r = loop_reverse_;
+        if(layer >= 0 && GetLayerBend(layer) < 0.f) r = !r;
+        *rev = r;
+        *ph = r ? 1.f - f : f;
+        *first = bi == 0;
+        return true;
+    }
     // How loud the layer is playing right now, 0..1 (its key's light). The
     // ISR keeps each layer's peak; each read lets it fall back.
     float GetLayerLevel(int i)
@@ -4678,6 +4769,16 @@ public:
         const float v = buf_peak_[b];
         buf_peak_[b] = v * .8f;
         return daisysp::fclamp(v * (1.f / 32768.f), 0.f, 1.f);
+    }
+    // controls-78: how loud a key's sound is playing right now, 0..1 (its
+    // light while it plays). The ISR keeps each key's peak; a read lets it
+    // fall back.
+    float GetSlotLevel(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots) return 0.f;
+        const float v = slot_peak_[slot];
+        slot_peak_[slot] = v * .8f;
+        return daisysp::fclamp(v, 0.f, 1.f);
     }
     KID_SMALL void BendTo(int i, float r)
     {
@@ -6151,10 +6252,17 @@ public:
         KidLayerFileHeader& h = lay_hdr_;
         memset(&h, 0, sizeof(h));
         memcpy(h.magic, "KLAY", 4);
-        h.version = 3;
+        h.version = 4; // controls-78: trims
         h.count = (uint32_t)lvl_count_;
         h.mask = lay_mask_;
         h.length_frames = (uint32_t)loop_.Length();
+        // controls-78: a trimmed take longer than the loop (it shrank to
+        // the trim) is written whole, so the cut part comes back too.
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            const uint32_t tk = ttake_[BufIdx(lvl_mem_[i])];
+            if(tk > h.length_frames && tk <= kKidLoopFrames) h.length_frames = tk;
+        }
         h.start_frame = (uint32_t)loop_start_frame_;
         h.end_frame = (uint32_t)loop_end_frame_;
         h.auto_end = (uint32_t)loop_auto_end_;
@@ -6179,6 +6287,18 @@ public:
                 while(L > 0 && k < 4 && (L << k) < w) k++;
                 h.len_code[i] = (L > 0 && L < w) ? (uint8_t)(k + 1) : 0;
                 h.head_code[i] = (L >= 8 && L < w) ? (uint8_t)((bhead_[b] % L) / (L / 8)) : 0;
+                // controls-78: its trim (the take as far as the file holds it)
+                if(ttake_[b] && loop_bf_ > 0)
+                {
+                    const size_t tk = std::min<size_t>(ttake_[b], h.length_frames) / loop_bf_;
+                    const size_t lo = tlo_[b] / loop_bf_, hi = std::min<size_t>(thi_[b] / loop_bf_, tk);
+                    if(tk <= 255 && hi > lo)
+                    {
+                        h.take_beats[i] = (uint8_t)tk;
+                        h.trim_lo[i] = (uint8_t)lo;
+                        h.trim_hi[i] = (uint8_t)hi;
+                    }
+                }
             }
             for(int p = 0; p < kFxPages; p++)
                 e.amt[p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
@@ -6390,30 +6510,36 @@ public:
     // it, as before. False too while the looper records or is busy.
     inline int GetLoopPad() const { return loop_pad_; }
     inline int GetLoopSwitchSlot() const { return switch_slot_; }
-    bool LoopPadTap(int slot)
+    // 1 = done, 0 = not a loop key (play it as a sound), -1 = refused.
+    // controls-78 (Steve Dec 16: "simplify or disable playing multiple loops
+    // at once", "refuse is fine here"): one loop at a time. A loop key never
+    // plays its mix over the looper; while the loop that plays is changed
+    // or not on a key, another loop key is refused (amber).
+    int LoopPadTap(int slot)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots
-           || slot_meta_[slot].source != KidSlotSource::LOOP
-           || loop_state_ == KidLoopState::ARMED || IsLoopRecording()
+           || slot_meta_[slot].source != KidSlotSource::LOOP)
+            return 0;
+        if(loop_state_ == KidLoopState::ARMED || IsLoopRecording()
            || LoopLocked() || store_active_ || store_request_slot_ >= 0 || IsLoadingSlots())
-            return false;
+            return -1;
         if(slot == switch_slot_)
         {
             switch_slot_ = -1;
-            return true;
+            return 1;
         }
         if(slot == loop_pad_ && !loop_.Empty())
         {
             switch_slot_ = -1;
             ToggleLoopPlay();
-            return true;
+            return 1;
         }
         if(!loop_.Empty() && !IsLoopSilent() && (loop_pad_ < 0 || loop_changed_))
-            return false;
+            return -1;
         switch_slot_ = slot;
         switch_bar_ = LoopBar();
         switch_pos_ = loop_pos_;
-        return true;
+        return 1;
     }
     // Which bar (4 beats, or the whole loop if shorter) the playhead is in.
     int32_t LoopBar() const
@@ -6471,11 +6597,11 @@ public:
         {
             UINT br = 0, br2 = 0;
             if(f_read(&reopen_file_, &h, kKidLayerHdrV1, &br) == FR_OK && br == kKidLayerHdrV1
-               && memcmp(h.magic, "KLAY", 4) == 0 && h.version >= 1 && h.version <= 3
+               && memcmp(h.magic, "KLAY", 4) == 0 && h.version >= 1 && h.version <= 4
                && (h.version == 1
                    || (f_read(&reopen_file_, (uint8_t*)&h + kKidLayerHdrV1, HdrSize(h.version) - kKidLayerHdrV1, &br2) == FR_OK
                        && br2 == HdrSize(h.version) - kKidLayerHdrV1))
-               && h.count >= 1 && h.count <= (h.version == 3 ? (uint32_t)kKidLoopLevels : 9u)
+               && h.count >= 1 && h.count <= (h.version >= 3 ? (uint32_t)kKidLoopLevels : 9u)
                && h.length_frames > 0 && h.length_frames <= kKidLoopFrames
                && h.end_frame <= h.length_frames && h.start_frame < h.end_frame
                && f_size(&reopen_file_) >= HdrSize(h.version)
@@ -6543,6 +6669,16 @@ public:
             bmute_[b] = 0;
             bexp_[b] = w; // the file had it written out
             bexpl_[b] = L;
+            // controls-78: its trim (older files: none).
+            ttake_[b] = tlo_[b] = thi_[b] = 0;
+            const uint32_t bf = h.beat_frames;
+            if(h.version >= 4 && h.trim_hi[i] > h.trim_lo[i] && bf > 0
+               && h.trim_hi[i] <= h.take_beats[i] && h.take_beats[i] * bf <= h.length_frames)
+            {
+                ttake_[b] = h.take_beats[i] * bf;
+                tlo_[b] = h.trim_lo[i] * bf;
+                thi_[b] = h.trim_hi[i] * bf;
+            }
         }
         len_edit_b_ = -1;
         want_w_ = 0;
@@ -6551,7 +6687,8 @@ public:
     }
     static size_t HdrSize(uint32_t v)
     {
-        return v == 1 ? kKidLayerHdrV1 : (v == 2 ? kKidLayerHdrV2 : sizeof(KidLayerFileHeader));
+        return v == 1 ? kKidLayerHdrV1 : (v == 2 ? kKidLayerHdrV2
+                                         : (v == 3 ? kKidLayerHdrV3 : sizeof(KidLayerFileHeader)));
     }
     void ReadLoopReopen()
     {
@@ -6659,7 +6796,10 @@ public:
                  (unsigned long)kb, (unsigned long)(daisy::System::GetNow() - reopen_t0_));
         QueueLog(line);
     }
-    inline bool StorePending() const { return store_active_; }
+    // controls-78 (Steve Dec 16: "blinks that indicate saves should not be
+    // fixed length"): pending from the request on, through any bake or
+    // mixdown before the write, until the card is done.
+    inline bool StorePending() const { return store_active_ || store_request_slot_ >= 0; }
     // Slot-load progress (MainLoop loads kid_01..kid_25.wav at boot).
     // Returns the number of slots processed so far (0..25); 25 = done.
     // The UI shows this as a progress bar while loading, so the device
@@ -6713,7 +6853,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-77";
+    static constexpr const char* kKidFwTag = "controls-78";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -7360,8 +7500,8 @@ public:
                 // controls-35 (Dec 5, Steve: "more ethereal and chill"):
                 // a slower swell (was .02 + .06 x wobble) and a softer
                 // release (was .02 + .55 x ring^2).
-                atk_sec = kThereAtk + kThereAtkWobble * synth_wobble_;
-                dec_sec = kThereRel + kThereRelRing * synth_ring_ * synth_ring_;
+                atk_sec = kSynthAtk; // controls-78: the tape synth
+                dec_sec = kSynthRel;
             }
             const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
             const float r = voice.fast_release ? kKidFastReleaseSec : dec_sec;
@@ -7447,6 +7587,7 @@ public:
             const bool on_chompi = voice.is_temp || voice.sine;
             float* vl = on_chompi ? chm_l : mix_l;
             float* vr = on_chompi ? chm_r : mix_r;
+            float vpk = 0.f; // controls-78: how loud this voice is, for its key
             for(size_t i = 0; i < size; i++)
             {
                 // A streamed (loop-slot) voice waits for its audio: until
@@ -7466,7 +7607,10 @@ public:
                     SnapCrossfade(voice, &s_l, &s_r);
                 vl[i] += s_l * voice.env * slot_vol;
                 vr[i] += s_r * voice.env * slot_vol;
+                vpk = fmaxf(vpk, fabsf(s_l * voice.env));
             }
+            if(voice.slot >= 0 && voice.slot < (int)kKidNumSlots && vpk > slot_peak_[voice.slot])
+                slot_peak_[voice.slot] = vpk;
             if(voice.env < .001f && voice.env_target == 0.f)
             {
                 if(voice.stream_ch >= 0)
@@ -7934,17 +8078,10 @@ private:
         *l = al;
         *r = ar;
     }
-    // controls-77: a new note's own cents off and swing, chosen at random.
-    KID_SMALL void SusVary(KidVoice& v)
+    // controls-78: a new note's held-note state.
+    static inline void SusVary(KidVoice& v)
     {
-        auto rnd = [this]() {
-            sus_rng_ = sus_rng_ * 1664525u + 1013904223u;
-            return (float)(sus_rng_ >> 8) * (1.f / 16777216.f);
-        };
-        const float c = kKidSusDetuneMin + (kKidSusDetuneMax - kKidSusDetuneMin) * rnd();
-        v.sus_det = (rnd() < .5f ? -c : c) * 5.7779e-4f; // cents -> speed
-        v.sus_ph = 6.2831853f * rnd() * .999f;
-        v.sus_dph = 6.2831853f * (.15f + .2f * rnd()) / sr_; // a 3 to 7 s swing
+        v.sus_ph = 0.f;
         v.sus_mod = 0.f;
         v.sus_lpa = 1.f;
         v.sus_yl = v.sus_yr = 0.f;
@@ -8012,6 +8149,8 @@ private:
                 ol = (float)a * (1.f / 32768.f);
                 or_ = (float)b * (1.f / 32768.f);
             }
+            else if(v.sine)
+                ReadSrcFrame(&synth_buf_, v.xf_pos, &ol, &or_); // controls-78
             else if(v.src != nullptr && !v.src->Empty() && v.src->gen == v.src_gen)
                 ReadSrcFrame(v.src, v.xf_pos, &ol, &or_);
             ol *= v.sus_gain;
@@ -8026,50 +8165,42 @@ private:
     {
         if(voice.sine)
         {
-            // Theremin: glide toward the note (up to ~250 ms with full
-            // wobble), then a vibrato that fades in over 0.3 s, up to
-            // about half a semitone at 5.5 Hz.
-            // The glide and the wobble move slowly, so they're worked out
-            // every 16 samples; the tone itself uses a fast sine (all 8
-            // voices on the theremin must stay cheap in the audio ISR).
-            // controls-35 (Dec 5, Steve: "more ethereal and chill ... too
-            // boomy and wobbles too fast"): the wobble is slower (3 Hz,
-            // was 5.5) and shallower (.4 semitone at full, was .55), and
-            // waits .25 s before easing in over .8 s (was at once, .3 s).
-            if((voice.vib_tick++ & 15u) == 0)
+            // controls-78: the tape synth, read like a recording. Held, it
+            // jumps back a whole number of cycles at the start of its fade,
+            // so it sustains; let go (env_target 0) it plays on into it.
+            const double len = (double)synth_buf_.Length();
+            if(len <= 0.0)
             {
-                const float w = synth_wobble_;
-                voice.glide = 1.f + (voice.glide - 1.f) * synth_glide_coef16_;
-                voice.vib_age += 16.f / sr_;
-                voice.vib_phase += TWOPI_F * kThereVibHz * 16.f / sr_;
-                if(voice.vib_phase >= TWOPI_F) voice.vib_phase -= TWOPI_F;
-                const float fade = daisysp::fclamp((voice.vib_age - kThereVibDelay) / kThereVibFade, 0.f, 1.f);
-                const float semis = kThereVibSemis * w * fade * FastSin(voice.vib_phase);
-                voice.vib = 1.f + semis * .0577623f; // 2^(x/12) ~ 1 + x ln2/12
+                *l = *r = 0.f;
+                return;
             }
-            const float hz = voice.sine_freq * fabsf(voice.speed) * voice.glide * voice.vib;
-            voice.sine_phase_l += TWOPI_F * hz / sr_;
-            if(voice.sine_phase_l >= TWOPI_F) voice.sine_phase_l -= TWOPI_F;
-            // A pure sine (the faint 3rd harmonic is gone), and the right
-            // side a few cents sharp, so the two drift slowly in and out:
-            // a wide, airy shimmer instead of one hard tone.
-            voice.sine_phase_r += TWOPI_F * hz * kThereDetune / sr_;
-            if(voice.sine_phase_r >= TWOPI_F) voice.sine_phase_r -= TWOPI_F;
-            const float xl = FastSin(voice.sine_phase_l) * .3f;
-            const float xr = FastSin(voice.sine_phase_r) * .3f;
-            // No boom: two high-pass poles at about 330 Hz (was one at
-            // about 250), so low notes and knob 1 bent down stay light.
-            const float c = kThereHp;
-            const float yl = c * (voice.hp_y + xl - voice.hp_x);
-            voice.hp2_y = c * (voice.hp2_y + yl - voice.hp_y);
-            voice.hp_y = yl;
-            voice.hp_x = xl;
-            const float yr = c * (voice.hp_yr + xr - voice.hp_xr);
-            voice.hp2_yr = c * (voice.hp2_yr + yr - voice.hp_yr);
-            voice.hp_yr = yr;
-            voice.hp_xr = xr;
-            *l = voice.hp2_y;
-            *r = voice.hp2_yr;
+            const bool held = voice.env_target > 0.f;
+            if(voice.speed >= 0.f)
+            {
+                if(held && voice.pos >= kSynthFlatEnd)
+                    voice.pos -= kSynthLoop;
+                if(voice.pos >= len - 1.0)
+                {
+                    voice.env_target = 0.f;
+                    voice.env = 0.f;
+                    *l = *r = 0.f;
+                    return;
+                }
+            }
+            else
+            {
+                if(held && voice.pos < kSynthFlatEnd - kSynthLoop)
+                    voice.pos += kSynthLoop;
+                if(voice.pos <= 0.0)
+                {
+                    voice.env_target = 0.f;
+                    voice.env = 0.f;
+                    *l = *r = 0.f;
+                    return;
+                }
+            }
+            ReadSrcFrame(&synth_buf_, voice.pos, l, r);
+            voice.pos += voice.speed;
             return;
         }
 
@@ -8138,21 +8269,18 @@ private:
                                 ? (float)((voice.pos - xs) / (double)voice.sus_xf) : 0.f;
             float al, ar, bl, br;
             SusRead(voice, voice.pos, t, L - St, even, &al, &ar);
-            // controls-77: alive once it loops (see kKidSusDetuneMin).
-            float mul = 1.f;
+            // controls-78: alive once it loops (see kKidSusSwingHz).
             if(voice.wrapped)
             {
                 if(voice.sus_mod < 1.f)
                     voice.sus_mod = std::min(1.f, voice.sus_mod + 1.f / (kKidSusModRampSec * sr_));
                 voice.sus_lpa = std::max(kKidSusDarkFloor, voice.sus_lpa * sus_dark_k_);
-                float ph = voice.sus_ph + voice.sus_dph;
+                float ph = voice.sus_ph + sus_dph_;
                 if(ph >= 6.2831853f) ph -= 6.2831853f;
                 voice.sus_ph = ph;
-                float ph2 = ph + 1.5707963f;
+                float ph2 = ph + 4.7123890f; // 1 - cos: starts at no split
                 if(ph2 >= 6.2831853f) ph2 -= 6.2831853f;
-                const float m = voice.sus_mod;
-                mul = 1.f + m * (voice.sus_det + kKidSusDriftCents * 5.7779e-4f * FastSin(ph));
-                const double off = (double)(m * kKidSusSplitFrames * (1.f + FastSin(ph2)));
+                const double off = (double)(voice.sus_mod * kKidSusSplitFrames * (1.f + FastSin(ph2)));
                 SusRead(voice, voice.pos - off, t, L - St, even, &bl, &br);
                 ar = br;
             }
@@ -8161,7 +8289,7 @@ private:
             voice.sus_yr += a * (ar - voice.sus_yr);
             *l = voice.sus_yl * voice.sus_gain;
             *r = voice.sus_yr * voice.sus_gain;
-            voice.pos += voice.speed * mul;
+            voice.pos += voice.speed;
             return;
         }
         // Advance within [start, end]: looping voices wrap; one-shot voices
@@ -8474,10 +8602,8 @@ private:
             }
             else
             {
-                // Empty slot -> the theremin (Dec 4, Steve): a smooth,
-                // wobbly sine that glides from the last note and sounds
-                // for as long as the key is held. Knob 2 on the synth
-                // sets the wobble and glide, knob 3 short or ringing.
+                // Empty slot -> the tape synth (controls-78), for as long
+                // as the key is held.
                 src = nullptr;
                 voice.sine = true;
             }
@@ -8554,21 +8680,11 @@ private:
             }
             else if(voice.sine)
             {
-                // Theremin: C5 at 1x, an octave up (Dec 4, Steve: "too
-                // boomy"). Glide in from the last synth note.
-                voice.sine_freq = 523.2511f;
+                // controls-78: the tape synth, middle C at 1x, from its
+                // start (backwards: from the start of its fade).
                 voice.start_frame = 0.f;
-                voice.end_frame = 1.f;
-                const float hz = voice.sine_freq * fabsf(voice.speed);
-                voice.glide = (synth_last_hz_ > 0.f && synth_wobble_ > .02f && hz > 0.f)
-                                  ? synth_last_hz_ / hz : 1.f;
-                voice.vib_phase = 0.f;
-                voice.vib_age = 0.f;
-                voice.vib = 1.f;
-                voice.vib_tick = 0;
-                voice.sine_phase_l = voice.sine_phase_r = 0.f;
-                voice.hp_x = voice.hp_y = voice.hp2_y = voice.hp_xr = voice.hp_yr = voice.hp2_yr = 0.f;
-                synth_last_hz_ = hz;
+                voice.end_frame = (float)kSynthFrames;
+                voice.pos = (voice.speed >= 0.f) ? 0.0 : (double)kSynthFlatEnd;
             }
             else if(src != nullptr) // a long sound whose file failed has none
             {
@@ -8746,8 +8862,17 @@ private:
                 i0 = s0 + o;
                 i1 = (o + 1 < ln) ? i0 + 1 : s0;
             }
-            float sl = (float)m[i0 * 2] * (1.f - fr) + (float)m[i1 * 2] * fr;
-            float sr = (float)m[i0 * 2 + 1] * (1.f - fr) + (float)m[i1 * 2 + 1] * fr;
+            float f0 = 1.f - fr, f1 = fr;
+            if(ttake_[b] && i0 >= s0 && i1 >= s0) // controls-78: trimmed
+            {
+                size_t t0 = 0, t1 = 0;
+                f0 *= TrimMap(b, (i0 - s0) % ln, &t0);
+                f1 *= TrimMap(b, (i1 - s0) % ln, &t1);
+                i0 = s0 + t0;
+                i1 = s0 + t1;
+            }
+            float sl = (float)m[i0 * 2] * f0 + (float)m[i1 * 2] * f1;
+            float sr = (float)m[i0 * 2 + 1] * f0 + (float)m[i1 * 2 + 1] * f1;
             for(int fo = 1; fo < (int)bfold_[b]; fo++) // just closed, not folded yet
             {
                 const size_t d = (size_t)fo * ln;
@@ -9881,10 +10006,7 @@ private:
     KidBuffer preroll_; // CHOMPI pre-roll; swaps with temp_ (BeginPreroll)
     KidRecordSource preroll_source_ = KidRecordSource::MIC;
     volatile bool prerolling_ = false;
-    float synth_wobble_ = kSynthWobbleDef;
-    float synth_ring_ = kSynthRingDef;
-    float synth_last_hz_ = 0.f;
-    float synth_glide_coef16_ = 0.f;
+    KidBuffer synth_buf_; // controls-78: the tape synth (SDRAM)
     volatile bool hf_armed_ = false;
     bool hf_take_ = false; // controls-68
     volatile float rec_level_ = 0.f; // recording level, peak held ~150 ms
@@ -9971,8 +10093,14 @@ private:
     volatile uint8_t bmute_[kKidLoopLevels + 1] = {}; // dip it out for a length change
     uint32_t bexp_[kKidLoopLevels + 1] = {};  // filled out to this many frames (main loop)
     uint32_t bexpl_[kKidLoopLevels + 1] = {}; // ...from this length
-    int    len_edit_b_ = -1; // a shortening waiting for its layer to dip out
+    int    len_edit_b_ = -1; // a trim waiting for its layer to dip out
     uint32_t len_edit_to_ = 0;
+    uint32_t tr_take_ = 0, tr_lo_ = 0, tr_hi_ = 0; // controls-78: the trim to apply
+    // controls-78: a trimmed layer's whole take (0 = not trimmed) and the
+    // part that plays, in frames of it.
+    uint32_t ttake_[kKidLoopLevels + 1] = {};
+    uint32_t tlo_[kKidLoopLevels + 1] = {};
+    uint32_t thi_[kKidLoopLevels + 1] = {};
     volatile uint32_t want_w_ = 0; // main -> ISR: the loop's new length
     // controls-48: the oldest level, dropped, fading out (main loop only).
     int16_t* drop_mem_ = nullptr;
@@ -9992,6 +10120,7 @@ private:
         buf_peak_[b] = 0.f;
         // controls-53: and has no length of its own yet.
         blen_[b] = 0;
+        ttake_[b] = tlo_[b] = thi_[b] = 0; // controls-78
         bhead_[b] = 0;
         bfold_[b] = 0;
         bmute_[b] = 0;
@@ -10099,7 +10228,7 @@ private:
     float loop_scrub_turns_ = 0.f;
     float master_vol_ = kKidMasterBootGain, master_vol_target_ = kKidMasterBootGain;
     uint32_t dith_ = 22222u; // keep-awake floor's noise
-    uint32_t sus_rng_ = 77777u; // controls-77: held notes' variety
+    float sus_dph_ = 6.2831853f * kKidSusSwingHz / 48000.f; // controls-78
     float sus_dark_k_ = powf(kKidSusDarkFloor, 1.f / (kKidSusDarkSec * 48000.f)); // per frame
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
     bool loop_duck_ = false;     // controls-51: CHOMPI pressed over the loop
@@ -10255,7 +10384,7 @@ private:
     // effect on CHOMPI does), page = the page knob 4 last showed for it.
     LayerFx  lfx_[kKidLoopLevels + 1];
     DjFilter lfilt_[kKidLoopLevels + 1];
-    Warble   lwarb_[kKidLoopLevels + 1];
+    Warble*  lwarb_ = nullptr; // controls-78: in SDRAM (SetWarbMem)
     // What the ISR plays this block, per playing layer (and the mixdown's
     // one layer): bit 0 lo-fi, 1 filter, 2 warble, 3 echo send.
     LayerFxRt isr_fx_[kKidLoopBuffers];
@@ -10270,6 +10399,7 @@ private:
     volatile uint8_t bend_snap_[kKidLoopLevels + 1] = {};
     float bend_dip_[kKidLoopLevels + 1] = {};
     volatile float buf_peak_[kKidLoopLevels + 1] = {}; // live level (int16 scale)
+    volatile float slot_peak_[kKidNumSlots] = {}; // controls-78: each key's sound, 0..1
     int32_t loop_cycles_ = 0;
     int      fx_layer_ = -1;   // the layer the knob edits (-1 = the newest)
     uint32_t fx_gen_ = 0;      // the layers' effects were replaced
