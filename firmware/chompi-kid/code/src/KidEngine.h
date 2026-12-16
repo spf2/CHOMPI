@@ -204,7 +204,11 @@ static constexpr size_t kKidLiveHoldFrames = 12000; // dark after 0.25 s with no
 // Volume cap (see header comment). Knob 6 maps 0..1 -> gain 0..kKidMasterGainCap.
 // controls-55 (Dec 14, Steve: "the volume should be a tad lower"):
 // 0.7 -> 0.56, 2 dB down across the whole knob.
-static constexpr float kKidMasterGainCap = 0.56f;
+// controls-76 (Steve Dec 16: "initial volume is too high. we may also want
+// to bring down max", "Queue both"): 0.56 -> 0.398, 3 dB down at the top
+// (-8 dB); the knob starts 6 dB under that (-14 dB).
+static constexpr float kKidMasterGainCap = 0.398f;
+static constexpr float kKidMasterBootGain = 0.1995f; // -14 dB: 6 dB under the top, where the knob starts
 static constexpr float kKidHpGain        = 0.2f; // headphone out gain
 static constexpr float kKidLineGain      = 0.3f; // master/line out gain
 static constexpr float kKidAwakeFloor    = 4e-5f; // never exact silence (+-2e-5, about -94 dBFS)
@@ -699,7 +703,10 @@ public:
         for(int p = 0; p < kFxPages; p++) fx_amount_[p] = fx_cur_[p] = FxNeutral(p);
         fx_bypassed_ = false;
         loop_speed_ = 1.f; loop_reverse_ = false; loop_speed_glide_ = 1.f;
-        master_vol_ = .7f; master_vol_target_ = .7f;
+        // controls-76: the page sets its knobs before this runs at power
+        // on, so the boot volume is set here too (it was 0.7, -3 dB, not
+        // the knob's 0.39: the "initial volume is too high" Steve heard).
+        master_vol_ = master_vol_target_ = kKidMasterBootGain;
         loop_vol_ = .8f; loop_vol_target_ = .8f;
         selected_slot_ = 0;
         picked_ = false;
@@ -3837,6 +3844,27 @@ public:
         RefitLoopLength(); // controls-53: it may have been the longest
         return true;
     }
+    // controls-76 (Steve Dec 16, under held blue: "double tap a layer key
+    // deletes that layer"): any layer goes, fading out as the newest does.
+    // It's moved to the newest place first; the others keep their order,
+    // their settings and their tape-fade steps as they shift up.
+    KID_SMALL bool RemoveLevel(int i)
+    {
+        if(i < 0 || i >= lvl_count_ || loop_.Empty() || LoopLocked()) return false;
+        if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
+        if(lvl_count_ > 1)
+        {
+            int16_t* m = lvl_mem_[i];
+            const uint16_t bit = (uint16_t)((lay_mask_ >> i) & 1u);
+            const uint16_t lo = (uint16_t)(lay_mask_ & ((1u << i) - 1u));
+            const uint16_t hi = (uint16_t)(lay_mask_ >> (i + 1));
+            for(int j = i; j + 1 < lvl_count_; j++) lvl_mem_[j] = lvl_mem_[j + 1];
+            lvl_mem_[lvl_count_ - 1] = m;
+            lay_mask_ = (uint16_t)(lo | (hi << i) | (bit << (lvl_count_ - 1)));
+            loop_.mem = lvl_mem_[0];
+        }
+        return RemoveNewestLevel(true);
+    }
     // Main loop: once the dropped level has faded (a few blocks past its
     // 10 ms glide), the ISR lets go of it.
     void PollLoopDrop()
@@ -5873,7 +5901,7 @@ public:
         SlotFile(slot, "tmp", tmp, sizeof(tmp));
         SlotFile(slot, "wav", store_final_name_, sizeof(store_final_name_));
         store_t0_ = daisy::System::GetNow();
-        const bool fx = FxIsOn() && !fx_on_loop_;
+        const bool fx = FxIsOn();
         CloseSlotStreams(kKidTempTag);
         store_active_ = true;
         if(!fx && strcmp(temp_file_, kLtWav) == 0)
@@ -6644,7 +6672,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-75";
+    static constexpr const char* kKidFwTag = "controls-76";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -7372,7 +7400,10 @@ public:
             // controls-32 (Dec 5, Steve: "effects should apply to what's in
             // the chompi editor, not everything"): only CHOMPI's sound (or
             // the theremin, when CHOMPI is empty) goes through the effect.
-            const bool on_chompi = !fx_on_loop_ && (voice.is_temp || voice.sine);
+            // controls-76 (Steve Dec 15, knob 4 went dark while the echo
+            // played on): CHOMPI's effect stays on CHOMPI's sound while the
+            // loop has the knobs, played live, never baked in.
+            const bool on_chompi = voice.is_temp || voice.sine;
             float* vl = on_chompi ? chm_l : mix_l;
             float* vr = on_chompi ? chm_r : mix_r;
             for(size_t i = 0; i < size; i++)
@@ -7410,7 +7441,7 @@ public:
         // (controls-32). Voices are heard (and recorded into the loop) as
         // they sound: the dry ones plus CHOMPI's through the effect. While
         // a bake runs (fx_hold_), the effect is the bake's: all dry.
-        if(!fx_on_loop_ && !fx_hold_)
+        if(!fx_hold_)
             ApplyFx(chm_l, chm_r, size);
         for(size_t i = 0; i < size; i++)
         {
@@ -8912,7 +8943,7 @@ public:
         {
             // controls-38: a long sound's effect is baked as it's kept,
             // from the card (store_fx_), not here.
-            if(!temp_waiting_ || temp_.Empty() || recording_ || fx_on_loop_ || TempLong()) return false;
+            if(!temp_waiting_ || temp_.Empty() || recording_ || TempLong()) return false;
             temp_.gen = temp_.gen + 1; // voices stop reading it
         }
         else
@@ -9784,10 +9815,10 @@ private:
     int16_t* loop_mix_mem_ = nullptr; // mixdown for a keep
     // The loop fade is the levels' age (controls-48, Steve Dec 13: "link
     // these?", then "Even loudness steps"): the newest level plays full,
-    // each older one a step quieter, -3 dB a step, so with ten levels the
-    // oldest is about -27 dB before an 11th pushes it out. The one place
-    // the curve lives:
-    static float LoopAgeGain(int age) { return exp2f(-.5f * (float)age); }
+    // each older one a step quieter. controls-76 (Steve Dec 16: "decay
+    // should be scaled back and be more subtle"): -1 dB a step (was -3), so
+    // with ten levels the oldest is -9 dB. The one place the curve lives:
+    static float LoopAgeGain(int age) { return exp2f(-.16610f * (float)age); }
     // A layer recorded over more than one pass scales its own earlier
     // passes by this each pass, as it always did (the old fade's default).
     static constexpr float kLoopPassFade = .9f;
@@ -9977,7 +10008,7 @@ private:
     // from the scrubbed position.
     float loop_scrub_ = 0.f;
     float loop_scrub_turns_ = 0.f;
-    float master_vol_ = .7f, master_vol_target_ = .7f;
+    float master_vol_ = kKidMasterBootGain, master_vol_target_ = kKidMasterBootGain;
     uint32_t dith_ = 22222u; // keep-awake floor's noise
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
     bool loop_duck_ = false;     // controls-51: CHOMPI pressed over the loop

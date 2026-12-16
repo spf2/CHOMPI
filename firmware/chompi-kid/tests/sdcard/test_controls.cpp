@@ -82,10 +82,10 @@ static void Hold(uint16_t id, int ms){ Press(id); Wait(ms); Release(id); Wait(60
 static void Spin(int knob, int steps, int ms){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(ms); } }
 // Hold yellow, tap the white key of layer i (controls-23), let go.
 static uint16_t LayerKey(int i){ return (uint16_t)page->white_swid_[i]; }
-static void MuteKey(int i){ Tap(LayerKey(i)); Wait(30); } // controls-54: a tap mutes
-static void PickKey(int i){ Press(LayerKey(i)); Wait(700); Release(LayerKey(i)); Wait(30); } // controls-54: a long press picks
-static void ToggleLayers(std::initializer_list<int> ls){ Press(PLAY); Wait(100); for(int i: ls) MuteKey(i); Release(PLAY); Wait(60); }
-static void MuteAll(){ Press(PLAY); Wait(100); for(int i=0;i<eng->GetLoopLayerCount();i++) if(eng->GetLoopLayerOn(i)) MuteKey(i); Release(PLAY); Wait(60); }
+static void MuteKey(int i){ eng->ToggleLoopLayer(i); Wait(30); } // controls-76: no mute gesture; old files can still hold a muted layer
+static void PickKey(int i){ Tap(LayerKey(i)); Wait(450); } // controls-76: a tap picks (a second within 0.4 s deletes)
+static void ToggleLayers(std::initializer_list<int> ls){ for(int i: ls) MuteKey(i); Wait(60); } // controls-76: straight on the engine
+static void MuteAll(){ for(int i=0;i<eng->GetLoopLayerCount();i++) if(eng->GetLoopLayerOn(i)) MuteKey(i); Wait(60); }
 static void Turn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(30); } }
 // controls-52: knob 4 is one dial, dry in the middle; put it a way into
 // one range (0 echo, 1 warble to the right; 2 reverb, 4 dark filter to
@@ -106,6 +106,7 @@ static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
 // controls-41: two CHOMPI taps empty it (after the third tap's window).
 static void ClearWaiting(){ Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(450); }
+static bool g_real_vol = false;
 static void PowerOn(bool perkey){
   memset(g_card.data(), 0, g_card.size());
   f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
@@ -117,6 +118,9 @@ static void PowerOn(bool perkey){
   eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
+  // controls-76: the boot volume is 14 dB under full; the level checks
+  // were all set at the old boot level (0.7), so they keep it.
+  if(!g_real_vol) eng->master_vol_ = eng->master_vol_target_ = .7f;
   Wait(11000);
 }
 // Power off and on again, keeping the card (controls-38).
@@ -128,6 +132,9 @@ static void Reboot(bool perkey){
   eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
+  // controls-76: the boot volume is 14 dB under full; the level checks
+  // were all set at the old boot level (0.7), so they keep it.
+  if(!g_real_vol) eng->master_vol_ = eng->master_vol_target_ = .7f;
   Wait(11000);
 }
 static bool FileExists(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK; }
@@ -1015,12 +1022,13 @@ static void KnobTaps(){
   Turn(4, 8); Wait(100);
   Tap(KNOB5_SW); Wait(100);
   Check(page->enc_values_[4] == .5f || eng->IsLoopEmpty(), "a tap on the big knob too (with a loop)");
+  // controls-76: a tap on the volume knob leaves master where it is (it
+  // puts the other levels back), and a hold is a tap too.
   { const float v = page->master_vol_; Turn(5, -10); Wait(100); const float v2 = page->master_vol_;
     Tap(KNOB6_SW); Wait(100);
-    Check(page->master_vol_ == v2 && v2 != v, "a tap on the volume knob does nothing"); }
-  Turn(5, -10); Wait(100);
-  Hold(KNOB6_SW, 3100);
-  Check(fabsf(page->master_vol_ - .7f) < 1e-3f, "a 3 s hold on knob 6 resets the volume");
+    Check(page->master_vol_ == v2 && v2 != v, "a tap on the volume knob leaves master as it is");
+    Hold(KNOB6_SW, 3100);
+    Check(page->master_vol_ == v2, "controls-76: a 3 s hold on knob 6 resets nothing more"); }
 }
 
 // "monkey": a voiced "mon" (150 Hz, 400 ms), a noisy "k" (40 ms), then a
@@ -1538,12 +1546,11 @@ static void Controls16(){
     Check(!white && fabsf(page->enc_values_[0]-page->TunedKeysKnob())>1e-4f, "knob 1 held 3 s: no fill, no reset");
     Release(KNOB1_SW); Wait(100);
     Check(fabsf(page->enc_values_[0]-page->TunedKeysKnob())<1e-4f, "letting go with no turn is a tap: back in tune"); }
-  // The volume knob keeps its 3 s hold reset, with its white flash.
-  { Wait(1500); Press(KNOB6_SW); Wait(3100);
-    int wh=0, dk=0; for(int i=0;i<600;i++){ Wait(1); if(!(i%30)){ if(White(led_pth[KidPage::kPthVol])) wh++; else if(Dark(led_pth[KidPage::kPthVol])) dk++; } }
-    Release(KNOB6_SW); Wait(600);
-    printf("  volume knob: %d white, %d dark looks\n", wh, dk);
-    Check(wh>=3 && dk>=3, "the volume knob's 3 s hold still flashes its reset"); }
+  // controls-76 (Steve Dec 16: "only tap should reset"): the volume knob
+  // has no hold reset either: held 3 s, no fill and no flash; let go, a tap.
+  { Wait(1500); Press(KNOB6_SW); int wh=0; for(int i=0;i<3100;i++){ Wait(1); if(!(i%30) && White(led_pth[KidPage::kPthVol])) wh++; }
+    Check(wh==0, "controls-76: the volume knob held 3 s: no fill, no reset flash");
+    Release(KNOB6_SW); Wait(600); }
   Press(KNOB6_SW); Wait(300); Turn(5, 3); Wait(900);
   Check(!White(led_pth[KidPage::kPthVol]), "a knob turned while held doesn't blink (no reset)");
   Release(KNOB6_SW); Wait(50);
@@ -1849,8 +1856,8 @@ static void LoopFade(){
     Check(eng->GetLoopLayerCount() == 1 && fabsf(g[0] - 1.f) < 1e-4f, "a loop alone plays at full"); }
   for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
   { float g[10]; eng->LayerTargets(g);
-    Check(eng->GetLoopLayerCount() == 4 && fabsf(g[3] - 1.f) < 1e-4f && fabsf(g[2] - .7071f) < 1e-3f && fabsf(g[0] - .3536f) < 1e-3f,
-          "4 levels: the newest full, each older one 3 dB down (the first loop -9 dB)");
+    Check(eng->GetLoopLayerCount() == 4 && fabsf(g[3] - 1.f) < 1e-4f && fabsf(g[2] - .8913f) < 1e-3f && fabsf(g[0] - .7079f) < 1e-3f,
+          "controls-76: 4 levels: the newest full, each older one 1 dB down (the first loop -3 dB)");
     Wait(30);
     bool isr = eng->isr_count_ == 4;
     for(int i = 0; i < 4 && isr; i++) isr = fabsf(eng->isr_target_[i] - g[i]) < 1e-4f;
@@ -1866,11 +1873,11 @@ static void LoopFade(){
   // A muted level still counts its age; its own volume scales it.
   ToggleLayers({2});
   { float g[10]; eng->LayerTargets(g);
-    Check(g[2] == 0.f && fabsf(g[1] - .5f) < 1e-3f && fabsf(g[0] - .3536f) < 1e-3f, "a muted layer is silent, the older ones keep their step"); }
+    Check(g[2] == 0.f && fabsf(g[1] - .7943f) < 1e-3f && fabsf(g[0] - .7079f) < 1e-3f, "a muted layer is silent, the older ones keep their step"); }
   ToggleLayers({2});
   eng->SetLayerVol(1, .5f);
   { float g[10]; eng->LayerTargets(g);
-    Check(fabsf(g[1] - .25f) < 1e-3f, "a layer's own volume scales its step"); }
+    Check(fabsf(g[1] - .3972f) < 1e-3f, "a layer's own volume scales its step"); }
   eng->SetLayerVol(1, 1.f);
   // controls-51 (Steve Dec 14: "the first time it stops automatically,
   // but on subsequent layers it doesnt"): a layer is one pass, then it
@@ -1884,10 +1891,10 @@ static void LoopFade(){
     Check(stopped && eng->GetLoopLayerCount() == 5 && pk > 0, "a new layer records one pass, then stops by itself");
     const float* y = led_pth[KidPage::kPthLoop];
     Check(!(y[0] > .5f && y[1] < .1f), "and yellow's red is off"); }
-  // Fill to ten, the oldest muted: it's -27 dB, and an 11th pushes it out.
+  // Fill to ten, the oldest muted: it's -9 dB, and an 11th pushes it out.
   while(eng->GetLoopLayerCount() < 10){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
   { float g[10]; eng->LayerTargets(g);
-    Check(eng->GetLoopLayerCount() == 10 && fabsf(20.f * log10f(g[0]) + 27.f) < .2f && g[9] == 1.f, "ten levels: the oldest about -27 dB"); }
+    Check(eng->GetLoopLayerCount() == 10 && fabsf(20.f * log10f(g[0]) + 9.f) < .05f && g[9] == 1.f, "controls-76: ten levels: the oldest -9 dB"); }
   // A fading layer brought back: hold blue, tap it, turn black up.
   Press(PLAY); Wait(100); PickKey(2); Turn(5, 200); Wait(50);
   Check(fabsf(eng->GetLoopLayerGain(2) - 1.f) < 1e-3f && fabsf(eng->GetLayerMix(2) - 1.f) < 1e-3f,
@@ -1906,7 +1913,7 @@ static void LoopFade(){
     Wait(100);
     bool gone = true; for(int k = 0; k < eng->isr_count_; k++) if(eng->isr_mem_[k] == first) gone = false;
     Check(gone && !eng->LoopLocked() && eng->isr_count_ == 10, "then it's let go");
-    Check(fabsf(eng->GetLayerMix(1) - .7071f) < 2e-3f, "the brought-back layer still ages: one step older, 3 dB down from full");
+    Check(fabsf(eng->GetLayerMix(1) - .8913f) < 2e-3f, "the brought-back layer still ages: one step older, 1 dB down from full");
     Press(Key(10)); Wait(100); Release(Key(10)); Wait(1100); Tap(LOOP); Wait(300); }
   // The 11th (muted oldest) drops too, mute and all.
   { Tap(LOOP); Wait(150);
@@ -1941,7 +1948,7 @@ static void LoopFade(){
   Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(1500);
   { float g[10]; eng->LayerTargets(g);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 9 && fabsf(eng->GetLayerVol(3) - 1.5f) < .01f
-          && fabsf(g[0] - .0625f) < 1e-3f && fabsf(g[8] - 1.f) < 1e-4f && fabsf(g[3] - std::min(1.f, 1.5f * .17678f)) < 1e-3f,
+          && fabsf(g[0] - .3981f) < 1e-3f && fabsf(g[8] - 1.f) < 1e-4f && fabsf(g[3] - std::min(1.f, 1.5f * .5623f)) < 1e-3f,
           "a version 2 file reopens: nine levels by age, its own fade ignored, volumes kept"); }
 }
 static FSIZE_t FileSize(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK ? fi.fsize : 0; }
@@ -2085,86 +2092,88 @@ static void LoopPads(){
     Check(g > 0, "chromatic, after a CHOMPI tap: the loop key dim white too"); }
 }
 
-// controls-35 (Dec 5, Steve: "long press selects"): under yellow a quick
-// tap on a layer key mutes it, a long press picks it, and knob 6 pressed
-// then sets that layer's own volume.
+// controls-35, controls-76 (Steve Dec 16): under held blue a tap on a
+// layer key picks it, a double tap deletes it, and knob 6 sets its level.
 static void LayerVol(){
-  printf("--- a long press on a layer key picks it for its own volume ---\n");
+  printf("--- a tap on a layer key picks it for its own volume, a double tap deletes it ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2, "(a loop and one layer)");
   Press(PLAY); Wait(100);
-  // controls-54 (Steve Dec 14: "we need to swap mute and select for
-  // layers"): a tap mutes, a long press picks.
+  // controls-76 (Steve Dec 16): a tap picks a layer at once; no mute.
   Press(LayerKey(1)); Wait(30);
-  Check(page->sel_layer_ < 0 && eng->GetLoopLayerOn(1), "a quick tap waits for its release");
-  Release(LayerKey(1)); Wait(20);
-  Check(!eng->GetLoopLayerOn(1) && page->sel_layer_ < 0, "then mutes the layer and picks nothing");
-  Wait(100);
-  { const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]];
-    Check(c1[0] > c1[1] && c1[1] > 0.f && c1[2] == 0.f, "the muted layer's key is amber"); }
-  Tap(LayerKey(1)); Wait(20);
-  Check(eng->GetLoopLayerOn(1), "another tap brings it back");
-  Press(LayerKey(1)); Wait(700);
-  Check(page->sel_layer_ == 1 && eng->GetLoopLayerOn(1), "a long press picks it and mutes nothing");
-  Release(LayerKey(1)); Wait(20);
+  Check(page->sel_layer_ == 1 && eng->GetLoopLayerOn(1), "controls-76: a tap on a layer key picks it at once, nothing muted");
+  Release(LayerKey(1)); Wait(450);
   Check(page->sel_layer_ == 1, "letting go leaves it picked");
-  PickKey(1);
-  Check(page->sel_layer_ < 0, "another long press on the picked layer lets it go");
+  Tap(LayerKey(1)); Wait(450);
+  Check(page->sel_layer_ == 1 && eng->GetLoopLayerCount() == 2, "a slow second tap keeps it picked (nothing deleted)");
   PickKey(0); Wait(70);
-  Check(page->sel_layer_ == 0 && eng->GetLoopLayerOn(0) && eng->GetLoopLayerOn(1), "a long press picks the first loop");
+  Check(page->sel_layer_ == 0 && eng->GetLoopLayerOn(0) && eng->GetLoopLayerOn(1), "a tap picks the first loop");
   { const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]]; const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]];
     Check(c0[0] == 0.f && c0[1] > c0[2] && c0[1] > 0.f && c1[0] == c1[1] && c1[1] > 0.f, "the picked layer is green, the other white"); }
-  // controls-56 (Steve Dec 14: "Amber wins"): muting the picked layer shows amber.
-  MuteKey(0); Wait(40);
-  { const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]];
-    Check(page->sel_layer_ == 0 && !eng->GetLoopLayerOn(0) && c0[0] > c0[1] && c0[1] > 0.f && c0[2] == 0.f,
-          "a tap mutes the picked layer, and its key shows amber (it stays picked)"); }
-  MuteKey(0); Wait(40);
-  { const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]];
-    Check(page->sel_layer_ == 0 && eng->GetLoopLayerOn(0) && c0[0] == 0.f && c0[1] > 0.f,
-          "another tap brings it back, green again"); }
   Check(page->loop_picked_, "the knobs are on the loop");
   const float lv = eng->GetLoopVolTarget();
   const float g1 = eng->GetLoopLayerGain(1);
-  // controls-47 ("Drop both"): blue held, a plain turn of knob 6.
-  // controls-48: knob 6 sets the layer's level as heard, 0 to full.
-  Check(fabsf(eng->GetLayerMix(0) - .7071f) < .001f, "(the first loop, one layer older, plays 3 dB down)");
-  Turn(5, -40); Wait(50);
-  Check(fabsf(eng->GetLayerMix(0) - .307f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .001f
-        && eng->GetLoopVolTarget() == lv, "blue held, layer picked: knob 6 sets just that layer's level");
+  auto dB = [](float g){ return 20.f * log10f(g); };
+  Check(fabsf(dB(eng->GetLayerMix(0)) + 1.f) < .01f, "controls-76: (the first loop, one layer older, plays 1 dB down)");
+  Turn(5, -30); Wait(50);
+  Check(fabsf(dB(eng->GetLayerMix(0)) + 11.f) < .2f && fabsf(eng->GetLayerVol(1) - 1.f) < .001f
+        && eng->GetLoopVolTarget() == lv, "blue held, layer picked: knob 6 sets just that layer's level, 1 dB a click");
   Check(fabsf(eng->GetLoopLayerGain(1) - g1) < .001f && fabsf(eng->GetLoopLayerGain(0) - eng->GetLayerMix(0)) < .001f,
         "the layer plays at its new level, the other as it was");
   Turn(5, 140); Wait(50);
   Check(fabsf(eng->GetLayerMix(0) - 1.f) < .001f && fabsf(eng->GetLoopLayerGain(0) - 1.f) < .001f, "up to full, never past it");
-  Turn(5, -30); Wait(50);
+  Turn(5, -18); Wait(50);
   Release(PLAY); Wait(100);
-  Check(page->sel_layer_ < 0 && fabsf(eng->GetLayerMix(0) - .7f) < .02f, "letting go of blue ends the pick; the layer keeps its level");
+  const float m0 = eng->GetLayerMix(0);
+  Check(page->sel_layer_ < 0 && fabsf(dB(m0) + 6.f) < .2f, "letting go of blue ends the pick; the layer keeps its level");
   { const float l0 = eng->GetLayerVol(0), v = eng->GetLoopVolTarget();
     Press(KNOB6_SW); Wait(50); Turn(5, -10); Release(KNOB6_SW); Wait(100);
     Check(eng->GetLayerVol(0) == l0 && eng->GetLoopVolTarget() == v, "press and turn on knob 6 no longer sets a layer's or the loop's volume");
-    Turn(5, 10); Wait(50); }
+    Press(KNOB6_SW); Wait(50); Turn(5, 10); Release(KNOB6_SW); Wait(100); }
   { Press(PLAY); Wait(100); const float l0 = eng->GetLayerVol(0), v = eng->GetLoopVolTarget();
-    Turn(5, -10); Wait(50);
-    Check(eng->GetLayerVol(0) == l0 && eng->GetLoopVolTarget() < v - .05f, "blue held, nothing picked: knob 6 is the loop's volume");
-    Turn(5, 10); Wait(50); Release(PLAY); Wait(100); }
+    Turn(5, -9); Wait(50);
+    Check(eng->GetLayerVol(0) == l0 && fabsf(dB(eng->GetLoopVolTarget() / v) + 3.f) < .2f, "blue held, nothing picked: knob 6 is the loop's volume, in dB steps");
+    Turn(5, 9); Wait(50); Release(PLAY); Wait(100); }
   // Kept and reopened: the layer keeps its volume.
   KeepLoopOn(4); Wait(3000);
   Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "(kept on a key)");
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
   Check(page->sel_layer_ < 0, "a new layer ends the pick: knob 6 is the whole loop's again");
   Tap(CHOMPI); Press(Key(4)); Wait(60); Release(Key(4)); Wait(800);
-  Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerMix(0) - .7f) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .02f,
+  Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerMix(0) - m0) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .02f,
         "a kept loop comes back with each layer's level");
-  // A layer can go silent, and holding knob 6 puts it back.
+  // A layer turned all the way down: silent, steady amber, no play blink.
   Press(PLAY); Wait(100); PickKey(1);
-  Turn(5, -100); Wait(50);
-  Check(eng->GetLayerVol(1) < .005f && eng->GetLoopLayerGain(1) < .005f, "a layer can go silent");
-  Press(KNOB6_SW); Wait(3300); Release(KNOB6_SW); Wait(100);
-  Check(page->sel_layer_ == 1 && fabsf(eng->GetLayerVol(1) - 1.f) < .001f, "holding knob 6 puts the picked layer back to 1");
-  Release(PLAY); Wait(100);
+  Turn(5, -200); Wait(50);
+  Check(eng->GetLayerVol(1) == 0.f && eng->GetLoopLayerGain(1) == 0.f, "a layer can go silent (the bottom click)");
+  { const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]]; bool steady = true; float a0 = c1[0];
+    for(int i = 0; i < 400; i++){ Wait(1); if(fabsf(c1[0] - a0) > 1e-4f) steady = false; }
+    Check(c1[0] > c1[1] && c1[1] > 0.f && c1[2] == 0.f && steady, "controls-76: its key is steady amber"); }
+  // controls-76: a tap on knob 6 puts every level back where it was
+  // recorded (each at its age step), the loop and keys to their start;
+  // master stays.
+  { const float mv = eng->master_vol_target_;
+    Turn(5, 6); Wait(50); Release(PLAY); Wait(100);
+    Press(KNOB6_SW); Wait(40); Turn(5, -6); Release(KNOB6_SW); Wait(100);
+    Check(eng->GetPlayVol() < .99f, "(the keys turned down)");
+    Tap(KNOB6_SW); Wait(100);
+    Check(eng->GetLayerVol(0) == 1.f && eng->GetLayerVol(1) == 1.f && fabsf(dB(eng->GetLayerMix(0)) + 1.f) < .01f
+          && fabsf(eng->GetLoopVolTarget() - .8f) < 1e-4f && eng->GetPlayVol() == 1.f && eng->master_vol_target_ == mv,
+          "controls-76: a tap on knob 6: layers back at their recorded level (tape fade kept), loop and keys to start, master as it was"); }
+  // controls-76: a double tap on a layer key deletes that layer.
+  Wait(450); Tap(LOOP); Press(Key(10)); Wait(200); Release(Key(10)); Wait(1500); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 3, "(three levels)");
+  { const int16_t* keep0 = eng->GetLoopLevelMem(0); const int16_t* keep2 = eng->GetLoopLevelMem(2);
+    Press(PLAY); Wait(100); Tap(LayerKey(1)); Wait(100); Tap(LayerKey(1)); Wait(300);
+    Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLevelMem(0) == keep0 && eng->GetLoopLevelMem(1) == keep2
+          && page->sel_layer_ < 0 && eng->IsLoopPlaying(), "controls-76: a double tap on the middle layer's key deletes just it; the loop plays on");
+    Check(fabsf(dB(eng->GetLayerMix(0)) + 1.f) < .01f, "the others shift up a step in age");
+    Tap(LayerKey(0)); Wait(100); Tap(LayerKey(0)); Wait(300);
+    Check(eng->GetLoopLayerCount() == 1 && eng->GetLoopLevelMem(0) == keep2 && eng->IsLoopPlaying(), "the first loop can go too; the newer layer plays on");
+    Release(PLAY); Wait(100); }
   Check(page->sel_layer_ < 0, "letting go of blue ends the pick");
 }
 
@@ -2800,7 +2809,7 @@ static void Controls32(){
   const float v0 = eng->GetLoopVolTarget();
   Press(PLAY); Wait(100); Turn(5, -20); Release(PLAY); Wait(60);
   printf("  loop volume %.2f -> %.2f\n", v0, eng->GetLoopVolTarget());
-  Check(eng->GetLoopVolTarget() < v0 - .1f && fabsf(page->master_vol_ - .7f) < 1e-3f, "hold yellow + turn knob 6: the loop gets quieter, the volume stays");
+  Check(eng->GetLoopVolTarget() < v0 - .1f && fabsf(page->master_vol_ - KidPage::kMasterVolDef) < 1e-3f, "hold yellow + turn knob 6: the loop gets quieter, the volume stays");
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1, "and letting go starts no layer");
   // A take on CHOMPI: the effect is on it, and keeping it bakes it in.
   Check(eng->fx_on_loop_, "and the effect is on it");
@@ -2841,7 +2850,7 @@ static void Controls32(){
   bool changed = false;
   for(size_t f = 0; f < before0.size() && !changed; f++) changed = m0[f] != before0[f] || m1[f] != before1[f];
   Check(!page->loop_picked_ && !eng->fx_on_loop_ && eng->BakeCount() == b1 && !changed, "picking a sound bakes nothing into the loop");
-  Check(!eng->FxIsOn() && eng->IsLoopPlaying() && eng->GetLayerFx(1, 0) > .05f && eng->lbus_on_, "the layer's echo still plays, knob 4 is CHOMPI's (none)");
+  Check(eng->FxIsOn() && page->enc_values_[3] > .9f && eng->IsLoopPlaying() && eng->GetLayerFx(1, 0) > .05f && eng->lbus_on_, "the layer's echo still plays, knob 4 is CHOMPI's echo again (controls-76: never baked)");
   { const float* ch = led_pth[KidPage::kPthChompi]; int off=0; Wait(3500);
     for(int i=0;i<1200;i++){ Wait(1); if(!Blue(ch)) off++; }
     Check(off == 1200, "a kept sound back on CHOMPI while the loop plays: CHOMPI dark (controls-52)"); }
@@ -3493,8 +3502,8 @@ static void Layers45(){
     Check(eng->bend_rate_[b] == 1.f && eng->bend_off_[b] == 0.0, "(locked to the loop again)"); }
   // Unbend everything: blue held, nothing picked.
   Press(PLAY); Wait(100); PickKey(1); Turn(4, 100); Wait(50);
-  PickKey(1);
-  Check(page->sel_layer_ < 0, "(a tap on the picked layer lets it go)");
+  Release(PLAY); Wait(100); Press(PLAY); Wait(100);
+  Check(page->sel_layer_ < 0, "(letting go of blue lets the pick go; controls-76: a tap only picks)");
   Hold(KNOB5_SW, 3100); Wait(100); Release(PLAY); Wait(100);
   Check(eng->GetLayerBend(1) == 1.f && fabsf(page->enc_values_[4] - .5f) < 1e-4f, "blue held, nothing picked: the hold resets the loop's speed and every bend");
   // And with blue up, the same.
@@ -3822,16 +3831,22 @@ static void Boot55(){
   PowerOn(false);
   Record(1200); KeepOn(0);
   Check(eng->SlotHasRecording(0), "key 1 keeps a sound");
-  Reboot(false);
+  g_real_vol = true; Reboot(false); g_real_vol = false;
   Check(eng->SlotHasRecording(0) && !eng->SlotHasRecording(eng->GetSelectedSlot()) && eng->GetPlaySlot() < 0,
         "after power on the keys play the theremin, not key 1's sound");
   Check(!eng->HasPick() && !eng->TempWaiting(), "and nothing is on CHOMPI");
-  Check(fabsf(kKidMasterGainCap - .56f) < 1e-6f, "the volume tops out 2 dB lower (0.56)");
+  // controls-76: tops out at -8 dB, starts 6 dB under that (-14 dB).
+  Check(fabsf(20.f * log10f(kKidMasterGainCap) + 8.f) < .05f, "controls-76: the volume tops out at -8 dB");
+  Check(fabsf(20.f * log10f(eng->master_vol_target_) + 14.f) < .1f, "controls-76: it powers up at -14 dB, 6 dB under the top");
   // A brisk twist down: 6 clicks, 10 ms apart (each click is 3 steps).
-  const float v0 = page->master_vol_;
+  const float g0 = eng->master_vol_target_;
   for(int i=0;i<6;i++){ page->OnEncoderTurned(5, -3, 0); Wait(10); }
-  Check(fabsf(page->master_vol_ - (v0 - .18f)) < 1e-3f, "a brisk twist on the volume knob moves it 3 steps a click, no speed-up");
-  Check(page->master_vol_ > .4f, "so 6 fast clicks don't take it to silent");
+  Check(fabsf(20.f * log10f(eng->master_vol_target_ / g0) + 6.f) < .05f, "controls-76: a brisk twist moves it 1 dB a click, no speed-up");
+  Check(eng->master_vol_target_ > 0.f, "so 6 fast clicks don't take it to silent");
+  for(int i=0;i<200;i++) page->OnEncoderTurned(5, -3, 0);
+  Check(eng->master_vol_target_ == 0.f, "controls-76: the bottom click is silence");
+  page->OnEncoderTurned(5, 3, 0);
+  Check(fabsf(20.f * log10f(eng->master_vol_target_ / kKidMasterGainCap) + 39.f) < .05f, "one click up is 39 dB under the top");
 }
 static void RecordClean54();
 static void Layers53(){
@@ -4161,6 +4176,30 @@ static void Controls73(){
 // half speed?", "the sample can get truncated even though it should
 // really echo through the loop", "when you hold it down it should change
 // colors ... green for loop"; then "yes").
+// controls-76 (Steve Dec 15: "the state of the fx knob seems to get lost.
+// fx still plays, but knob goes dark"): an echo on CHOMPI isn't baked when a
+// loop takes the knobs; it plays on live, and knob 4 shows it when the
+// knobs come back.
+static void Controls76(){
+  printf("--- controls-76: CHOMPI's effect stays live when a loop is made ---\n");
+  PowerOn(false);
+  Record(1300);
+  Check(eng->TempWaiting(), "(a take on CHOMPI)");
+  DialTo(0, .8f); Wait(100);
+  const float dial = page->enc_values_[3];
+  const size_t len = eng->temp_.Length();
+  const uint32_t b0 = eng->BakeCount();
+  Check(eng->FxIsOn() && !Dark(led_pth[4]), "an echo on CHOMPI, knob 4 lit");
+  Tap(LOOP); Press(Key(7)); Wait(200); Release(Key(7)); Wait(6000);
+  Check(eng->IsLoopPlaying() && page->loop_picked_, "(a loop made: the knobs are on it)");
+  Check(eng->BakeCount() == b0 && eng->temp_.Length() == len && eng->FxIsOn(), "nothing baked: CHOMPI keeps its dry take and its echo");
+  // CHOMPI's sound still plays through its echo while the loop has the knobs.
+  { Press(Key(10)); float tail = 0.f; Wait(150); Release(Key(10));
+    for(int i = 0; i < 300; i++){ Wait(1); tail = std::max(tail, eng->fx_cur_[0]); }
+    Check(tail > .05f && eng->fx_active_, "a key plays CHOMPI's sound through its echo, live"); }
+  Tap(CHOMPI); Wait(1200);
+  Check(!page->loop_picked_ && fabsf(page->enc_values_[3] - dial) < 1e-3f && !Dark(led_pth[4]), "knobs back on CHOMPI: knob 4 on the echo again, lit");
+}
 static void Controls74(){
   printf("--- controls-74: purple stops, layers wait for the sound, the volume light ---\n");
   PowerOn(false);
@@ -4543,7 +4582,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72(); Controls73(); Controls74();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72(); Controls73(); Controls74(); Controls76();
   Layers45();
   Controls46();
   TrimLights();
