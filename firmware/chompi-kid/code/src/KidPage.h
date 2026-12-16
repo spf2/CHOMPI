@@ -2651,13 +2651,9 @@ namespace chompi
             {
                 settings_booted_ = true;
                 engine_->BootSelectEmpty(); // controls-55: boot on the theremin
-                // controls-66: an unsaved sound on CHOMPI is back, breathing.
-                const float speed = engine_->BootRestoreChompi();
-                engine_->BootRestoreLoop(); // controls-72: the unsaved loop too, stopped
-                if(speed >= 0.f)
-                    SetKeysSpeedKnob(speed);
+                engine_->BootDropUnsaved(); // controls-77: no unsaved work kept
                 const int slot = engine_->GetPlaySlot();
-                if(slot >= 0 && speed < 0.f)
+                if(slot >= 0)
                     ApplySoundSettings(engine_->GetSlotSettings(slot));
             }
             const KidSoundSettings cur = CurrentSoundSettings();

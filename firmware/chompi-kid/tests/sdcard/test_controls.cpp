@@ -3835,9 +3835,9 @@ static void Boot55(){
   Check(eng->SlotHasRecording(0) && !eng->SlotHasRecording(eng->GetSelectedSlot()) && eng->GetPlaySlot() < 0,
         "after power on the keys play the theremin, not key 1's sound");
   Check(!eng->HasPick() && !eng->TempWaiting(), "and nothing is on CHOMPI");
-  // controls-76: tops out at -8 dB, starts 6 dB under that (-14 dB).
-  Check(fabsf(20.f * log10f(kKidMasterGainCap) + 8.f) < .05f, "controls-76: the volume tops out at -8 dB");
-  Check(fabsf(20.f * log10f(eng->master_vol_target_) + 14.f) < .1f, "controls-76: it powers up at -14 dB, 6 dB under the top");
+  // controls-77: tops out at -6 dB, starts 6 dB under that (-12 dB).
+  Check(fabsf(20.f * log10f(kKidMasterGainCap) + 6.f) < .05f, "controls-77: the volume tops out at -6 dB");
+  Check(fabsf(20.f * log10f(eng->master_vol_target_) + 12.f) < .1f, "controls-77: it powers up at -12 dB, 6 dB under the top");
   // A brisk twist down: 6 clicks, 10 ms apart (each click is 3 steps).
   const float g0 = eng->master_vol_target_;
   for(int i=0;i<6;i++){ page->OnEncoderTurned(5, -3, 0); Wait(10); }
@@ -4258,50 +4258,6 @@ static void Controls74(){
   Check(n == 2 && bars == 4, "a key held 5.5 s over a 2.4 s loop: the layer grows to 4 bars");
   Check(lit * 480 > (size_t)(5.0f * 48000), "and the whole held sound is in it, not cut a bar after the press");
 }
-static void Controls72(){
-  printf("--- controls-72: the unsaved loop survives a restart ---\n");
-  PowerOn(false);
-  Turn(2, -100);
-  const int at[] = {0, 600, 1200, 1800};
-  AutoLoopTake(at, 4, 0);
-  Tap(LOOP); Press(Key(10)); Wait(200); Release(Key(10)); Wait(5500);
-  ToggleLayers({1});
-  const int n = eng->GetLoopLayerCount(), on = eng->GetLoopLayersOn();
-  const size_t len = eng->loop_.Length();
-  Check(n == 2 && on == 1, "a loop with a layer, the layer muted");
-  Check(!FileExists("loop.lay"), "not written while it's still changing (2 s quiet first)");
-  Wait(3500);
-  Check(FileExists("loop.lay"), "then written to the card (loop.lay)");
-  std::vector<int16_t> l0(eng->GetLoopLevelMem(0), eng->GetLoopLevelMem(0) + len * 2);
-  std::vector<int16_t> l1(eng->GetLoopLevelMem(1), eng->GetLoopLevelMem(1) + len * 2);
-  std::fill(loopb.begin(), loopb.end(), 0); // the RAM really is lost at power off
-  Reboot(false); Wait(1500);
-  Check(eng->GetLoopLayerCount() == n && eng->GetLoopLayersOn() == on && !eng->GetLoopLayerOn(1) && eng->loop_.Length() == len,
-        "after power on the loop is back: both levels, the layer still muted");
-  Check(memcmp(eng->GetLoopLevelMem(0), l0.data(), len * 4) == 0 && memcmp(eng->GetLoopLevelMem(1), l1.data(), len * 4) == 0,
-        "every level as it was");
-  Check(eng->GetLoopState() == KidLoopState::PAUSED && eng->LoopUnkept(), "stopped, and still unsaved");
-  Tap(PLAY); Wait(300);
-  Check(eng->IsLoopPlaying(), "blue plays it");
-  Wait(3000); Check(FileExists("loop.lay"), "the file stays while it's unsaved");
-  KeepLoopOn(5); Wait(3500);
-  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && !FileExists("loop.lay"), "kept on a key: the file is gone");
-  Reboot(false); Wait(1500);
-  Check(eng->loop_.Empty(), "and power on has no loop in the looper, as before");
-  // A loop that's cleared takes its file with it.
-  AutoLoopTake(at, 4, 0); Wait(3000);
-  Check(FileExists("loop.lay"), "a new loop is written");
-  Tap(PLAY); Wait(600); Tap(LOOP); Wait(80); Tap(LOOP); Wait(3500);
-  Check(eng->loop_.Empty() && !FileExists("loop.lay"), "clearing it removes the file");
-  // A layer recording while the file is written: the write gives way.
-  AutoLoopTake(at, 4, 0); Wait(2050);
-  Tap(LOOP); Press(Key(10)); Wait(200); Release(Key(10)); Wait(5500); Wait(3500);
-  Check(eng->GetLoopLayerCount() == 2 && FileExists("loop.lay"), "a layer added mid-write: the loop is written again once it's still");
-}
-
-// controls-71 (Dec 15, Steve: "when it works well, it feels like a robot
-// starts playing the thing you just played"): a steady first take closes
-// at 2 bars of the beat he plays; an unsteady one at the knob's.
 static void Controls71(){
   printf("--- controls-71: the first take closes on his own beat ---\n");
   PowerOn(false);
@@ -4402,33 +4358,73 @@ static void Controls67(){
   Check(same, "a line-in take isn't touched (only the CHOMPI mic has this hiss)");
   eng->record_source_ = KidRecordSource::MIC;
 }
-static void Controls66(){
-  printf("--- controls-66: CHOMPI's unsaved sound survives a restart ---\n");
+// controls-77 (Steve Dec 16: "if you want to save, learn to save"):
+// nothing unsaved goes to the card; a copy left by 66 to 76 goes at power on.
+static void Controls77Unsaved(){
+  printf("--- controls-77: unsaved work isn't kept over a restart ---\n");
   PowerOn(false);
-  Record(1300);
-  const size_t len = eng->temp_.Length();
-  Turn(0, 3); Wait(1000);
-  const float k1 = page->enc_values_[0];
-  Check(!FileExists("chompi.wav"), "not written while CHOMPI's sound is still changing (2 s quiet first)");
-  Wait(2500);
-  Check(FileExists("chompi.wav"), "a new take on CHOMPI is written to the card (chompi.wav)");
-  Reboot(false);
-  Check(eng->TempWaiting() && eng->GetTempOrigin() == -1 && eng->temp_.Length() == len,
-        "after power on the take is back on CHOMPI, unsaved");
-  Check(fabsf(page->enc_values_[0] - k1) < 1e-4f, "with knob 1 where it was");
-  Wait(3000); Check(FileExists("chompi.wav"), "the file stays while the take is unsaved");
-  KeepOn(3); Wait(3000);
-  Check(eng->SlotHasRecording(3) && !FileExists("chompi.wav"), "once kept on a key the file is gone");
-  Reboot(false);
-  Check(!eng->TempWaiting(), "and power on starts on the theremin, as before (controls-55)");
-  Tap(CHOMPI); Tap(Key(3)); Wait(600); Turn(0, 3); Wait(4500);
-  Check(eng->TempEdited() && FileExists("chompi.wav"), "a sound brought from a key and changed is written too");
-  Reboot(false);
-  Check(eng->TempWaiting() && eng->GetTempOrigin() == 3 && eng->TempEdited(), "and comes back as that key's changed copy, unsaved");
-  ClearWaiting(); Wait(3000);
-  Check(!eng->TempWaiting() && !FileExists("chompi.wav"), "emptying CHOMPI removes the file");
-  Reboot(false);
-  Check(!eng->TempWaiting() && eng->SlotHasRecording(3), "power on: CHOMPI empty, the key still has its sound");
+  { FIL f; UINT bw; const char junk[8] = "RIFFxxx";
+    for(const char* n : {"chompi.wav", "loop.lay"}){ f_open(&f, n, FA_CREATE_ALWAYS | FA_WRITE); f_write(&f, junk, 8, &bw); f_close(&f); } }
+  Reboot(false); Wait(500);
+  Check(!FileExists("chompi.wav") && !FileExists("loop.lay") && !eng->TempWaiting() && eng->loop_.Empty(),
+        "a copy left by an older build is removed at power on, nothing comes back");
+  Record(1300); Wait(4000);
+  Check(eng->TempWaiting() && !FileExists("chompi.wav"), "an unsaved take isn't written to the card");
+  const int at[] = {0, 600, 1200, 1800};
+  Turn(2, -100); AutoLoopTake(at, 4, 0); Wait(4000);
+  Check(!eng->loop_.Empty() && !FileExists("loop.lay"), "nor an unsaved loop");
+  std::fill(loopb.begin(), loopb.end(), 0);
+  Reboot(false); Wait(1500);
+  Check(!eng->TempWaiting() && eng->loop_.Empty(), "power on: CHOMPI empty, no loop");
+}
+// controls-77 (Steve Dec 16: "the thrub should be smart enough to know if
+// i've returned to the same state").
+static void Controls77Breath(){
+  printf("--- controls-77: CHOMPI breathes only while it differs from its key ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(2); Wait(500);
+  ClearWaiting(); Tap(CHOMPI); Tap(Key(2)); Wait(600);
+  Check(eng->GetTempOrigin() == 2 && !page->ChompiUnsaved(), "(its sound brought to CHOMPI)");
+  Turn(2, -5); Wait(100);
+  Check(page->ChompiUnsaved(), "a trim turned: it breathes");
+  Turn(2, 5); Wait(100);
+  Check(!page->ChompiUnsaved(), "turned back to the same click: it stops");
+  Turn(3, 20); Wait(100);
+  Check(page->ChompiUnsaved(), "an effect turned up: it breathes");
+  Turn(3, -20); Wait(100);
+  Check(!page->ChompiUnsaved(), "turned back: it stops");
+  Turn(3, 20); Wait(100); Tap(KNOB4_SW); Wait(200);
+  Check(!page->ChompiUnsaved(), "or a tap back to dry, as the key has it: it stops");
+  Turn(0, 3); Wait(1500);
+  Check(page->ChompiUnsaved(), "knob 1 bent: it breathes");
+  Tap(KNOB1_SW); Wait(300);
+  Check(!page->ChompiUnsaved(), "a tap back in tune, as the key has it: it stops");
+}
+// controls-77 (Steve Dec 16: "it makes a sample from a uke sound like an
+// organ", "adding some variance to the harmonics? or slight misalignment?").
+static void Controls77Held(){
+  printf("--- controls-77: a held note comes alive once it loops ---\n");
+  PowerOn(false); RecordWith(PianoReal, 4500); KeepOn(4); Wait(3000); eng->DiscardTemp(); Wait(1200);
+  auto voice=[](int slot)->KidVoice*{ for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==slot) return &eng->voices_[i]; return nullptr; };
+  Press(Key(4)); Wait(80);
+  KidVoice* v = voice(4);
+  Check(v && v->sus && !v->wrapped && v->sus_mod == 0.f && v->sus_lpa == 1.f, "before it loops: as recorded");
+  float cents = v ? fabsf(v->sus_det) / 5.7779e-4f : 0.f;
+  const float d1 = v ? v->sus_det : 0.f;
+  bool split = false;
+  for(int i = 0; i < 3000; i++){ Wait(1); if(v && v->wrapped && fabsf(v->sus_yl - v->sus_yr) > 1e-4f) split = true; }
+  Check(v && v->wrapped && v->sus_mod == 1.f, "looping: the variety comes in");
+  Check(cents >= 2.99f && cents <= 5.01f, "a few cents off (3 to 5)");
+  Check(split, "left and right a hair apart");
+  Check(v && v->sus_lpa < .7f && v->sus_lpa > kKidSusDarkFloor, "darkening as it's held");
+  Wait(3000);
+  Check(v && fabsf(v->sus_lpa - kKidSusDarkFloor) < 1e-4f, "closed after a few seconds");
+  Release(Key(4)); Wait(1500);
+  Press(Key(4)); Wait(80); v = voice(4);
+  Check(v && v->sus_det != d1, "the next note is off by its own amount");
+  Release(Key(4)); Wait(1500);
+  Press(Key(4)); Wait(60); v = voice(4); Release(Key(4));
+  Check(v && v->sus_mod == 0.f && v->sus_lpa == 1.f, "a tap plays as recorded");
 }
 static void Controls65(){
   printf("--- controls-65: the output limiter leaves the sound alone below 0.75 ---\n");
@@ -4545,11 +4541,10 @@ static void Controls63(){
 int main(){
   if(getenv("ONLY35")){ Controls74(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY34")){ Controls73(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY33")){ Controls72(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY32")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY31")){ Controls68(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY30")){ Controls67(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY29")){ Controls66(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY77")){ Controls77Unsaved(); Controls77Breath(); Controls77Held(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY28")){ Controls65(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY27")){ Controls64(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY26")){ Controls63(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4582,7 +4577,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls66(); Controls67(); Controls68(); Controls71(); Controls72(); Controls73(); Controls74(); Controls76();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held();
   Layers45();
   Controls46();
   TrimLights();

@@ -72,7 +72,7 @@
  *  in PollStreams (also main loop). The ISR only reads the stream chunk
  *  buffers, never the SD card.
  *
- *  Volume cap: master gain is capped at kKidMasterGainCap (0.56) in firmware.
+ *  Volume cap: master gain is capped at kKidMasterGainCap (0.501, -6 dB) in firmware.
  *  With the headphone output gain of 0.2, the loudest possible headphone
  *  signal is 0.14 of full scale (~-17 dBFS) — comfortable, not painful,
  *  even with the volume knob all the way up. A limiter sits on the final
@@ -170,6 +170,22 @@ static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 static constexpr float  kKidSusPluckDbS     = 3.f;
 static constexpr float  kKidSusPluckLoopSec = .3f;  // the stretch (found: 70-100% of it)
 static constexpr float  kKidSusPluckStep    = .2f;  // slide per pass, of the stretch
+// controls-77 (Steve Dec 16, a held uke chord: "it makes a sample from a
+// uke sound like an organ, but organs have nicer harmonics", "i feel like
+// adding some variance to the harmonics? or slight misalignment?"): once a
+// held note loops, it comes alive the way the stock CHOMPI sound does
+// (its left side plays a little sharp of its right). Each held note gets
+// its own few cents off, drifting slowly, its right side reads a hair
+// behind its left on a slow swing, and it darkens over a few seconds held,
+// as a string loses its overtones. A tap, and a note's start, are as
+// recorded.
+static constexpr float  kKidSusDetuneMin   = 3.f;     // cents off, per note (either way)
+static constexpr float  kKidSusDetuneMax   = 5.f;
+static constexpr float  kKidSusDriftCents  = 2.f;     // its slow swing around that
+static constexpr float  kKidSusSplitFrames = 64.f;    // right behind left, up to 2x this
+static constexpr float  kKidSusModRampSec  = .5f;     // comes in once it loops
+static constexpr float  kKidSusDarkSec     = 4.f;     // to closed
+static constexpr float  kKidSusDarkFloor   = .2f;     // one-pole coefficient, ~1.5 kHz
 // Echo delay time (knob 4, hold-and-rotate on the echo page): 0.1..1 s,
 // default 0.375 s. Fits the 1 s delay line.
 static constexpr float kKidDelayMinSec = 0.1f;
@@ -207,8 +223,8 @@ static constexpr size_t kKidLiveHoldFrames = 12000; // dark after 0.25 s with no
 // controls-76 (Steve Dec 16: "initial volume is too high. we may also want
 // to bring down max", "Queue both"): 0.56 -> 0.398, 3 dB down at the top
 // (-8 dB); the knob starts 6 dB under that (-14 dB).
-static constexpr float kKidMasterGainCap = 0.398f;
-static constexpr float kKidMasterBootGain = 0.1995f; // -14 dB: 6 dB under the top, where the knob starts
+static constexpr float kKidMasterGainCap = 0.501f; // controls-77 (Steve: "maybe a notch louder all around"): -6 dB
+static constexpr float kKidMasterBootGain = 0.2512f; // -12 dB: 6 dB under the top, where the knob starts
 static constexpr float kKidHpGain        = 0.2f; // headphone out gain
 static constexpr float kKidLineGain      = 0.3f; // master/line out gain
 static constexpr float kKidAwakeFloor    = 4e-5f; // never exact silence (+-2e-5, about -94 dBFS)
@@ -456,6 +472,8 @@ struct KidVoice
     float sus_step = 0.f, sus_off = 0.f; // controls-70: the slide so far
     float sus_gain = 1.f; // the held tail's slow fade
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
+    float sus_det = 0.f, sus_ph = 0.f, sus_dph = 0.f; // controls-77: its cents off, the swing
+    float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
     bool looping = false; // loop-sourced slot: loops; re-press stops it
     double pos = 0.0;       // read position, stereo frames. Double: at
                             // very slow speeds a float position past a
@@ -1560,15 +1578,13 @@ public:
         while(e > 0 && SlotHasRecording(e)) e--;
         selected_slot_ = e;
     }
-    // controls-66: CHOMPI's unsaved sound, back from the card (see RestoreChompi).
-    inline float BootRestoreChompi() { return RestoreChompi(); }
-    // controls-72: at power on, once the keys are loaded: the unsaved loop
-    // back, stopped.
-    void BootRestoreLoop()
+    // controls-77: unsaved work isn't kept over a restart any more
+    // (controls-66 and 72 are off); a copy left on the card by 66 to 76
+    // is removed at power on.
+    KID_SMALL void BootDropUnsaved()
     {
-        FILINFO fi;
-        if(loop_.Empty() && f_stat("loop.lay", &fi) == FR_OK)
-            reopen_request_slot_ = (int)kKidNumSlots;
+        f_unlink("chompi.wav");
+        f_unlink("loop.lay");
     }
     inline bool ReopenWasKept() const { return reopen_slot_ == (int)kKidNumSlots; }
     // The sound the knobs edit, or -1. Chromatic: the selected slot.
@@ -1592,7 +1608,30 @@ public:
     // key and then changed with a knob is an unsaved edit: CHOMPI breathes
     // blue as for a fresh take, and a 2 s hold can write it over a key.
     // Bringing, saving or a new take ends it.
-    inline bool TempEdited() const { return temp_waiting_ && temp_origin_ >= 0 && temp_edited_; }
+    // controls-77 (Steve Dec 16: "the thrub should be smart enough to know
+    // if i've returned to the same state"): it breathes only while what's
+    // on CHOMPI differs from its key: turned back to the same click, or
+    // tapped back to the key's own setting, it stops.
+    inline bool TempEdited() const
+    {
+        return temp_waiting_ && temp_origin_ >= 0 && temp_edited_ && TempDiffers();
+    }
+    KID_SMALL bool TempDiffers() const
+    {
+        // A key's sound always comes to CHOMPI dry (its effects are baked
+        // in), so an effect away from dry is a change; the rest compares
+        // with what the key keeps.
+        const KidSlotMeta& k = slot_meta_[temp_origin_];
+        const KidSoundSettings& a = cur_settings_;
+        auto ne = [](float x, float y) { return fabsf(x - y) > 1e-4f; };
+        if(ne(temp_meta_.start_trim, k.start_trim) || ne(temp_meta_.end_trim, k.end_trim)
+           || ne(temp_meta_.attack, k.attack) || ne(temp_meta_.decay, k.decay)
+           || ne(a.speed_knob, k.settings.speed_knob))
+            return true;
+        for(int i = 0; i < kFxPages; i++)
+            if(ne(fx_amount_[i], FxNeutral(i))) return true;
+        return false;
+    }
     inline void MarkTempEdited() { if(temp_waiting_ && temp_origin_ >= 0) temp_edited_ = true; }
     // CHOMPI, then a key with a sound (controls-24): copy that sound onto
     // CHOMPI with everything it keeps (trims, pitch, fades, volume, its
@@ -5815,8 +5854,10 @@ public:
         PollLoopReopen(); // controls-26: a loop key read back runs here too
         PollLong();       // controls-38: a long take or the song, to the card
         PollDryLoad();    // controls-63: a brought key's dry take
-        PollChompiKeep(); // controls-66: CHOMPI's unsaved sound, to the card
-        PollLoopKeep();   // controls-72: the unsaved loop, to the card
+        // controls-77 (Steve Dec 16: "are we being silly to auto-save
+        // layers? maybe we turn that off and also chompi buffer. if you
+        // want to save, learn to save."): nothing unsaved goes to the card
+        // any more (controls-66 and 72 are off).
         if(!store_active_)
             return true;
         if(lay_phase_)
@@ -6672,7 +6713,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-76";
+    static constexpr const char* kKidFwTag = "controls-77";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -7863,6 +7904,51 @@ private:
               + (float)src->mem[i1 * 2 + 1] * f) * (1.f / 32768.f);
     }
 
+    // Smart sustain's read at p: evened out once round (exp(lnk * (le - p))
+    // cancels the fade the recording has between p and le), crossfaded by
+    // t into the same place one loop back (back = L - step).
+    inline void SusRead(const KidVoice& v, double p, float t, double back, bool even,
+                        float* l, float* r) const
+    {
+        float al, ar;
+        ReadSrcFrame(v.src, p, &al, &ar);
+        if(even && v.wrapped)
+        {
+            const float g = expf(v.sus_lev * (float)(v.sus_le - p));
+            al *= g;
+            ar *= g;
+        }
+        if(t > 0.f)
+        {
+            float bl, br;
+            ReadSrcFrame(v.src, p - back, &bl, &br);
+            if(even)
+            {
+                const float g = expf(v.sus_lev * (float)(v.sus_le - p + back));
+                bl *= g;
+                br *= g;
+            }
+            al += (bl - al) * t;
+            ar += (br - ar) * t;
+        }
+        *l = al;
+        *r = ar;
+    }
+    // controls-77: a new note's own cents off and swing, chosen at random.
+    KID_SMALL void SusVary(KidVoice& v)
+    {
+        auto rnd = [this]() {
+            sus_rng_ = sus_rng_ * 1664525u + 1013904223u;
+            return (float)(sus_rng_ >> 8) * (1.f / 16777216.f);
+        };
+        const float c = kKidSusDetuneMin + (kKidSusDetuneMax - kKidSusDetuneMin) * rnd();
+        v.sus_det = (rnd() < .5f ? -c : c) * 5.7779e-4f; // cents -> speed
+        v.sus_ph = 6.2831853f * rnd() * .999f;
+        v.sus_dph = 6.2831853f * (.15f + .2f * rnd()) / sr_; // a 3 to 7 s swing
+        v.sus_mod = 0.f;
+        v.sus_lpa = 1.f;
+        v.sus_yl = v.sus_yr = 0.f;
+    }
     // Sine of x in [0, 2pi), parabolic with one refinement step: about
     // 0.1% error, a fraction of the cost of sinf.
     static inline float FastSin(float x)
@@ -8041,39 +8127,41 @@ private:
                 voice.sus_le += (float)St;
                 voice.wrapped = true;
             }
-            float al, ar;
-            ReadSrcFrame(voice.src, voice.pos, &al, &ar);
             // The loop is long (most of the steady part), so a fading
             // recording would swell back up at each pass. Once round, each
-            // frame is evened out to the level of the loop's end:
-            // exp(lnk * (le - p)) cancels the fade the recording has
-            // between p and le. sus_gain then fades the whole at the
-            // recording's own rate.
+            // frame is evened out to the level of the loop's end (see
+            // SusRead); sus_gain then fades the whole at the recording's
+            // own rate.
             const bool even = voice.sus_lev != 0.f;
-            if(even && voice.wrapped)
-            {
-                const float g = expf(voice.sus_lev * (float)(voice.sus_le - voice.pos));
-                al *= g;
-                ar *= g;
-            }
             const double xs = (double)(voice.sus_le - voice.sus_xf);
-            if(voice.pos > xs && voice.sus_xf > 0.f)
+            const float t = (voice.pos > xs && voice.sus_xf > 0.f)
+                                ? (float)((voice.pos - xs) / (double)voice.sus_xf) : 0.f;
+            float al, ar, bl, br;
+            SusRead(voice, voice.pos, t, L - St, even, &al, &ar);
+            // controls-77: alive once it loops (see kKidSusDetuneMin).
+            float mul = 1.f;
+            if(voice.wrapped)
             {
-                float bl, br;
-                ReadSrcFrame(voice.src, voice.pos - L + St, &bl, &br);
-                if(even)
-                {
-                    const float g = expf(voice.sus_lev * (float)(voice.sus_le - voice.pos + L));
-                    bl *= g;
-                    br *= g;
-                }
-                const float t = (float)((voice.pos - xs) / (double)voice.sus_xf);
-                al += (bl - al) * t;
-                ar += (br - ar) * t;
+                if(voice.sus_mod < 1.f)
+                    voice.sus_mod = std::min(1.f, voice.sus_mod + 1.f / (kKidSusModRampSec * sr_));
+                voice.sus_lpa = std::max(kKidSusDarkFloor, voice.sus_lpa * sus_dark_k_);
+                float ph = voice.sus_ph + voice.sus_dph;
+                if(ph >= 6.2831853f) ph -= 6.2831853f;
+                voice.sus_ph = ph;
+                float ph2 = ph + 1.5707963f;
+                if(ph2 >= 6.2831853f) ph2 -= 6.2831853f;
+                const float m = voice.sus_mod;
+                mul = 1.f + m * (voice.sus_det + kKidSusDriftCents * 5.7779e-4f * FastSin(ph));
+                const double off = (double)(m * kKidSusSplitFrames * (1.f + FastSin(ph2)));
+                SusRead(voice, voice.pos - off, t, L - St, even, &bl, &br);
+                ar = br;
             }
-            *l = al * voice.sus_gain;
-            *r = ar * voice.sus_gain;
-            voice.pos += voice.speed;
+            const float a = voice.sus_lpa;
+            voice.sus_yl += a * (al - voice.sus_yl);
+            voice.sus_yr += a * (ar - voice.sus_yr);
+            *l = voice.sus_yl * voice.sus_gain;
+            *r = voice.sus_yr * voice.sus_gain;
+            voice.pos += voice.speed * mul;
             return;
         }
         // Advance within [start, end]: looping voices wrap; one-shot voices
@@ -8421,6 +8509,7 @@ private:
         voice.sus_keep = false;
         voice.sus_off = 0.f;
         voice.sus_gain = 1.f;
+        SusVary(voice); // controls-77
         // The real-time sine is retired — empty slots now play the
         // pre-rendered default tone (above). A loop slot whose stream
         // failed to open stays silent (it has a recording; a tone
@@ -10010,6 +10099,8 @@ private:
     float loop_scrub_turns_ = 0.f;
     float master_vol_ = kKidMasterBootGain, master_vol_target_ = kKidMasterBootGain;
     uint32_t dith_ = 22222u; // keep-awake floor's noise
+    uint32_t sus_rng_ = 77777u; // controls-77: held notes' variety
+    float sus_dark_k_ = powf(kKidSusDarkFloor, 1.f / (kKidSusDarkSec * 48000.f)); // per frame
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
     bool loop_duck_ = false;     // controls-51: CHOMPI pressed over the loop
     float loop_duck_lvl_ = 1.f;
