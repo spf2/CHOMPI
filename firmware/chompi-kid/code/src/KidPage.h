@@ -1210,8 +1210,9 @@ namespace chompi
                     bend_layer_ = sel_layer_;
                     bend_pos_ = KidEngine::SignedSpeedToKnob(engine_->GetLayerBend(bend_layer_));
                     bend_start_ = KidEngine::SnapBend(engine_->GetLayerBend(bend_layer_));
+                    stop_held_ = false; // controls-80: the loop's stop hold isn't the layer's
                 }
-                bend_pos_ = StepSpeedKnob(bend_pos_, turns);
+                bend_pos_ = PurpleTurn(bend_pos_, turns); // controls-80: stops, short slow zone
                 bool rev = false;
                 const float m = KidEngine::KnobToSpeed(bend_pos_, &rev);
                 engine_->SetLayerBend(bend_layer_, rev ? -m : m);
@@ -1260,7 +1261,7 @@ namespace chompi
                 return true;
             }
             if(encoderID == 4)
-                enc_values_[4] = LoopSpeedTurn(enc_values_[4], turns);
+                enc_values_[4] = PurpleTurn(enc_values_[4], turns);
             else
                 enc_values_[encoderID] = daisysp::fclamp(
                     enc_values_[encoderID] + (float)turns * (encoderID == 3 ? kFxDialStep : .01f), 0.f, 1.f);
@@ -1301,32 +1302,58 @@ namespace chompi
         uint32_t seen_dry_restore_ = 0; // controls-63
         int knob_mult_ = 1; // the last turn's speed-up (1..4), for knob 1's note grid
         static const uint32_t kAccelResetMs = 200;
-        // Speed knobs (1 and 5): .01 per click, but a third of that in the
-        // slow zone (0.01x .. 0.5x, either direction), so the slowest
-        // speeds get many small steps instead of a few big jumps (Steve
-        // Dec 3: "the knob gets quantized" at very low speeds). With the
-        // log curve that's under 2 semitones a click, and the engine
-        // glides between them.
-        static float StepSpeedKnob(float v, int16_t turns)
-        {
-            const int dir = turns > 0 ? 1 : -1;
-            for(int i = 0; i < (turns > 0 ? turns : -turns); i++)
-            {
-                const float step = KidEngine::SpeedKnobStep(v, dir);
-                v = daisysp::fclamp(v + dir * step, 0.f, 1.f);
-            }
-            return v;
-        }
         // controls-74 (Steve Dec 15: "how do i know if i'm at half
-        // speed? is purple quantized?", then "yes"): the loop's speed
-        // stops at exactly half, normal and double speed. A turn that
-        // crosses one lands on it with a quick white flash on the two
-        // purple lights, and the next click in the same turn stays there,
-        // so it's easy to land on. (A picked layer's bend snaps on its own.)
-        float LoopSpeedTurn(float v, int16_t turns)
+        // speed? is purple quantized?", then "yes"): purple stops at
+        // exactly half, normal and double speed. A turn that crosses one
+        // lands on it with a quick white flash on the two purple lights,
+        // and the next click in the same turn stays there, so it's easy
+        // to land on.
+        // controls-80 (Steve Dec 17: "Bring it back for 80"), for the
+        // whole loop and a picked layer's bend alike:
+        //  - the same stops backwards: 0.5x, 1x and 2x in reverse (2x is
+        //    the knob's end), with the same flash;
+        //  - the slow zone between 0.5x forward and 0.5x reverse is
+        //    kSlowClicks clicks each side (0.5x, 0.19x, 0.07x, 0.03x,
+        //    0.01x, then reverse 0.03x, 0.07x, 0.19x, 0.5x), not ~40;
+        //  - a quick spin (the knob's speed-up at kSlowJumpMult or more,
+        //    clicks under ~28 ms apart) jumps straight across it, from
+        //    0.5x to 0.5x the other way; a slow turn still crawls through.
+        static constexpr int kSlowClicks = 4;
+        static constexpr int kSlowJumpMult = 2;
+        // Slow zone grid point i, 0..2*kSlowClicks: 0 = 0.5x reverse,
+        // kSlowClicks = 0.01x forward, 2*kSlowClicks = 0.5x forward.
+        static float SlowGrid(int i)
         {
-            static const float kStops[3] = {KidEngine::kSpeedHalfEdge, .5f, 1.f};
+            const float re = KidEngine::kSpeedRevEdge;
+            if(i >= kSlowClicks)
+                return re + (float)(i - kSlowClicks) * (KidEngine::kSpeedHalfEdge - re) / (float)kSlowClicks;
+            return re - (float)(kSlowClicks - i) * (.35f * re) / (float)kSlowClicks;
+        }
+        static float PurpleStep(float v, int dir, bool fast)
+        {
+            const float lo = SlowGrid(0), hi = SlowGrid(2 * kSlowClicks);
+            const bool inside = dir < 0 ? (v > lo + 1e-4f && v <= hi + 1e-4f)
+                                        : (v < hi - 1e-4f && v >= lo - 1e-4f);
+            if(!inside)
+                return daisysp::fclamp(v + (float)dir * .01f, 0.f, 1.f);
+            if(fast)
+                return dir < 0 ? lo : hi;
+            if(dir > 0)
+            {
+                for(int i = 0; i <= 2 * kSlowClicks; i++)
+                    if(SlowGrid(i) > v + 1e-4f) return SlowGrid(i);
+                return hi;
+            }
+            for(int i = 2 * kSlowClicks; i >= 0; i--)
+                if(SlowGrid(i) < v - 1e-4f) return SlowGrid(i);
+            return lo;
+        }
+        float PurpleTurn(float v, int16_t turns)
+        {
+            const float re = KidEngine::kSpeedRevEdge;
+            const float kStops[6] = {0.f, re * .35f, re * .65f, KidEngine::kSpeedHalfEdge, .5f, 1.f};
             const int dir = turns > 0 ? 1 : -1;
+            const bool fast = knob_mult_ >= kSlowJumpMult;
             const uint32_t now = daisy::System::GetNow();
             if(dir != stop_dir_) stop_held_ = false;
             stop_dir_ = dir;
@@ -1337,16 +1364,22 @@ namespace chompi
                     stop_held_ = false;
                     continue;
                 }
-                const float n = daisysp::fclamp(v + dir * KidEngine::SpeedKnobStep(v, dir), 0.f, 1.f);
+                const float n = PurpleStep(v, dir, fast);
+                // The first stop the click crosses (or lands on) wins.
                 float land = n;
                 for(float st : kStops)
-                    if(dir > 0 ? (st > v + 1e-4f && st <= n + 1e-4f) : (st < v - 1e-4f && st >= n - 1e-4f))
+                    if(dir > 0 ? (st > v + 1e-4f && st <= n + 1e-4f && st < land + 1e-4f)
+                               : (st < v - 1e-4f && st >= n - 1e-4f && st > land - 1e-4f))
                         land = st;
                 bool hit = false;
-                for(float st : kStops) if(fabsf(land - st) < 1e-4f && fabsf(v - st) >= 1e-4f) hit = true;
+                for(float st : kStops)
+                    if(fabsf(land - st) < 1e-4f && fabsf(v - st) >= 1e-4f)
+                    {
+                        land = st;
+                        hit = true;
+                    }
                 if(hit)
                 {
-                    land = land < .4f ? KidEngine::kSpeedHalfEdge : (land < .75f ? .5f : 1.f);
                     stop_held_ = true;
                     reset_flash_until_[4] = now + kStopFlashMs;
                     reset_flash_len_[4] = kStopFlashMs;

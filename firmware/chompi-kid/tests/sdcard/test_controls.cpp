@@ -3538,7 +3538,9 @@ static void Layers45(){
   Hold(KNOB5_SW, 3100); Wait(100);
   Check(eng->GetLayerBend(1) == 1.f && fabsf(page->enc_values_[4] - .5f) < 1e-4f, "blue up: the hold resets the loop's speed and every bend");
   // Half speed, kept on a key and brought back.
-  Press(PLAY); Wait(100); PickKey(1); Turn(4, -30); Wait(50); Release(PLAY); Wait(100);
+  // controls-80: 15 clicks to the 0.5x stop, one held there, one into the
+  // (now 4-click) slow zone.
+  Press(PLAY); Wait(100); PickKey(1); Turn(4, -17); Wait(50); Release(PLAY); Wait(100);
   Check(eng->GetLayerBend(1) == .5f, "a little down snaps to exactly 0.5x");
   { // The mix the key keeps: the bent layer as it plays the first pass.
     ToggleLayers({0});
@@ -4431,6 +4433,71 @@ static void Controls77Breath(){
 // controls-80 (Steve Dec 17: "should fx knob work on top loop?", "Add it to
 // 80"): under held blue, knob 4 is on the same layer as knobs 1 to 3, even
 // when CHOMPI has the knobs.
+// controls-80 (Steve Dec 17: "Bring it back for 80"): purple's slow zone is
+// 4 clicks each side of zero, the same stops backwards, a quick spin jumps it.
+static void FastTurn(int knob, int steps){ for(int i=0;i<abs(steps);i++){ page->OnEncoderTurned(knob, steps>0?1:-1, 0); Wait(5); } }
+static float Signed(){ return eng->GetLoopReverse() ? -eng->GetLoopSpeedMagnitude() : eng->GetLoopSpeedMagnitude(); }
+static void Controls80Purple(){
+  printf("--- controls-80: purple's slow zone, reverse stops, a quick spin ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 2 && eng->IsLoopPlaying(), "(a loop and one layer)");
+  Turn(4, -15); Turn(4, -1);
+  Check(fabsf(Signed() - .5f) < 1e-4f, "(slow, down to the half speed stop and held)");
+  Turn(4, -3);
+  Check(Signed() > .02f && Signed() < .05f, "3 slow clicks more: about 0.03x, still forward");
+  Turn(4, -1);
+  Check(fabsf(Signed() - .01f) < 1e-3f, "the 4th: the slowest, 0.01x forward");
+  { const uint32_t f0 = page->reset_flash_until_[4];
+    Turn(4, -3);
+    Check(Signed() < -.1f && Signed() > -.3f && page->reset_flash_until_[4] == f0, "3 more: about 0.19x backwards, no flash yet");
+    Turn(4, -1);
+    Check(fabsf(Signed() + .5f) < 1e-4f && page->reset_flash_until_[4] != f0, "the 4th: exactly 0.5x backwards, with the white flash"); }
+  Turn(4, -1);
+  Check(fabsf(Signed() + .5f) < 1e-4f, "(held for a click, like forward)");
+  { const uint32_t f0 = page->reset_flash_until_[4];
+    Turn(4, -6);
+    Check(Signed() < -.6f && Signed() > -1.f, "6 clicks on: between 0.5x and 1x backwards");
+    Turn(4, -1);
+    Check(fabsf(Signed() + 1.f) < 1e-4f && page->reset_flash_until_[4] != f0, "the 7th: exactly 1x backwards, with the flash"); }
+  Turn(4, -1); Turn(4, -8);
+  Check(fabsf(Signed() + 2.f) < 1e-3f, "and 2x backwards at the knob's end");
+  Turn(4, 8); Turn(4, 1); Turn(4, 7); Turn(4, 1);
+  Check(fabsf(Signed() + .5f) < 1e-4f, "back up: 0.5x backwards is a stop that way too");
+  Turn(4, 1); Turn(4, 8);
+  Check(fabsf(Signed() - .5f) < 1e-4f, "8 slow clicks across zero to 0.5x forward");
+  // A quick spin from normal speed: nothing between the two half speeds.
+  Tap(KNOB5_SW); Wait(500);
+  Check(fabsf(Signed() - 1.f) < 1e-4f, "(a tap: normal speed)");
+  { bool inzone = false, jumped = false; float prev = page->enc_values_[4];
+    const float lo = KidPage::SlowGrid(0), hi = KidPage::SlowGrid(2 * KidPage::kSlowClicks);
+    for(int i = 0; i < 24; i++){
+      FastTurn(4, -1); const float v = page->enc_values_[4];
+      if(v > lo + 1e-4f && v < hi - 1e-4f) inzone = true;
+      if(prev > hi - 1e-4f && v < lo + 1e-4f) jumped = true;
+      prev = v; }
+    Check(!inzone && jumped, "a quick spin down jumps from 0.5x forward straight past 0.5x backwards");
+    Check(fabsf(Signed() + 2.f) < 1e-3f, "(and on to 2x backwards)"); }
+  Wait(400);
+  { bool inzone = false;
+    const float lo = KidPage::SlowGrid(0), hi = KidPage::SlowGrid(2 * KidPage::kSlowClicks);
+    for(int i = 0; i < 30; i++){ FastTurn(4, 1); const float v = page->enc_values_[4];
+      if(v > lo + 1e-4f && v < hi - 1e-4f) inzone = true; }
+    Check(!inzone && Signed() > .5f, "and a quick spin up jumps back the same way"); }
+  // A picked layer's bend under held blue: the same stops and slow zone.
+  Tap(KNOB5_SW); Wait(500);
+  Press(PLAY); Wait(100); PickKey(1);
+  Turn(4, -15);
+  Check(fabsf(eng->GetLayerBend(1) - .5f) < 1e-4f, "blue held, layer picked: the bend stops at 0.5x");
+  Turn(4, -1); Turn(4, -8);
+  Check(fabsf(eng->GetLayerBend(1) + .5f) < 1e-4f, "8 slow clicks on: exactly 0.5x backwards");
+  Turn(4, -1); Turn(4, -7);
+  Check(fabsf(eng->GetLayerBend(1) + 1.f) < 1e-4f, "and 1x backwards");
+  Release(PLAY); Wait(100);
+  Check(fabsf(eng->GetLayerBend(1) + 1.f) < 1e-4f, "(let go of blue: it stays at 1x backwards)");
+}
 static void Controls80Fx(){
   printf("--- controls-80: knob 4 under blue follows the layer ---\n");
   PowerOn(false);
@@ -4732,6 +4799,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY80P")){ Controls80Purple(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY35")){ Controls74(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY34")){ Controls73(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY32")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4776,7 +4844,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple();
   Layers45();
   Controls46();
   TrimLights();
