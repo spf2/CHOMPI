@@ -3770,6 +3770,7 @@ namespace chompi
             // darker than a floor, so a quiet moment doesn't read as
             // muted), and a muted one steady amber.
             const int n = engine_->GetLoopLayerCount();
+            const int knob_layer = TrimLayer();
             for(int i = 0; i < n && i < 15; i++)
             {
                 const int sw = white_swid_[i];
@@ -3785,7 +3786,10 @@ namespace chompi
                 if(!engine_->GetLoopLayerOn(i) || engine_->GetLayerVol(i) <= 0.f)
                     SetSmtLedFloat(led_map[sw], kNopeR * kLayerMutedDim, kNopeG * kLayerMutedDim,
                                    kNopeB * kLayerMutedDim);
-                else if(i == sel_layer_)
+                // controls-81 (Steve Dec 17: "right green"): green is the
+                // layer the knobs act on, the picked one or else the newest,
+                // so the key matches the knobs' green; the others white.
+                else if(i == knob_layer)
                     SetSmtLedFloat(led_map[sw], kLoopR * k, kLoopG * k, kLoopB * k);
                 else
                     SetSmtLedFloat(led_map[sw], k, k, k);

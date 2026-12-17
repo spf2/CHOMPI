@@ -2131,6 +2131,11 @@ static void LayerVol(){
   Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2, "(a loop and one layer)");
   Press(PLAY); Wait(100);
+  // controls-81 (Steve Dec 17: "right green"): nothing picked, the newest
+  // layer (the one the knobs act on) is green, the other white.
+  { Wait(500); const float* c0 = led_smt[KidPage::led_map[LayerKey(0)]]; const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]];
+    Check(page->sel_layer_ < 0 && c1[0] == 0.f && c1[1] > c1[2] && c1[1] > 0.f && c0[0] == c0[1] && c0[1] > 0.f,
+          "controls-81: nothing picked, the newest layer's key is green (the knobs' layer), the other white"); }
   // controls-76 (Steve Dec 16): a tap picks a layer at once; no mute.
   Press(LayerKey(1)); Wait(30);
   Check(page->sel_layer_ == 1 && eng->GetLoopLayerOn(1), "controls-76: a tap on a layer key picks it at once, nothing muted");
