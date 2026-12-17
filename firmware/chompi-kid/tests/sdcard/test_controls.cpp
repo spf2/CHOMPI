@@ -2054,12 +2054,10 @@ static void LoopPads(){
   Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && eng->GetLoopPad() == 5, "the kept loop is pad 6's");
   Wait(20);
   Check(FullGreen(p5), "its pad is bright green while it plays");
-  // A new loop, not on a pad yet: a green pad never swaps it out.
+  // A new loop, not on a pad yet (controls-80: a green pad would swap it
+  // out; that is checked below, with a layer added).
   MuteAll(); Wait(450); Tap(LOOP); Press(Key(0)); Wait(150); Release(Key(0)); Wait(900); Tap(LOOP); Wait(800);
-  const int n = eng->GetLoopLayerCount();
-  Tap(Key(5)); Wait(1500);
-  Check(eng->GetLoopSwitchSlot() < 0 && !eng->IsLoopReopening() && eng->GetLoopPad() < 0
-        && eng->GetLoopLayerCount() == n, "a new loop isn't swapped out: the green pad plays its mix over it");
+  Check(eng->LoopUnkept() && eng->GetLoopPad() < 0, "(a new loop, not on a pad)");
   KeepLoopOn(6); Wait(3000);
   Check(eng->GetLoopPad() == 6, "kept on pad 7, it's that pad's loop");
   Wait(20);
@@ -2091,9 +2089,11 @@ static void LoopPads(){
   Wait(450); Tap(LOOP); Wait(450); Tap(Key(6)); Wait(50);
   Check(eng->GetLoopSwitchSlot() < 0, "while a layer records, a green pad just plays its mix");
   Press(Key(0)); Wait(150); Release(Key(0)); Wait(600); Tap(LOOP); Wait(500);
-  Tap(Key(6)); Wait(2500);
-  Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 5 && !eng->IsLoopReopening(), "with a layer added it isn't swapped out either");
-  Tap(Key(5)); Wait(800);
+  Check(eng->LoopUnkept(), "(a layer added: the loop isn't pad 6's as it is)");
+  Tap(Key(6)); Wait(4000);
+  Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 6 && !eng->IsLoopReopening() && !eng->LoopUnkept() && eng->IsLoopPlaying(),
+        "controls-80 (Steve: \"swap\"): with a layer added, pad 7 still swaps in; the unkept loop is dropped");
+  Tap(Key(6)); Wait(800);
   Check(!eng->IsLoopPlaying(), "its own pad still stops it");
   // After a CHOMPI tap: dim blue and dim green, not white.
   Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(DimWhite(p6)) g++; if(DimWhite(p0)) b++; } }
@@ -2102,8 +2102,8 @@ static void LoopPads(){
   // Chromatic: a green key plays the loop's mix, as before.
   hw.toggle = false; Wait(200);
   Check(!eng->GetPerKeyMode(), "(chromatic)");
-  Tap(Key(6)); Wait(2500);
-  Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 5 && !eng->IsLoopReopening(), "chromatic: a loop key doesn't swap the loop");
+  Tap(Key(5)); Wait(2500);
+  Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 6 && !eng->IsLoopReopening(), "chromatic: a loop key doesn't swap the loop");
   Tap(CHOMPI); { int g = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20) && DimWhite(p6)) g++; }
     Check(g > 0, "chromatic, after a CHOMPI tap: the loop key dim white too"); }
 }

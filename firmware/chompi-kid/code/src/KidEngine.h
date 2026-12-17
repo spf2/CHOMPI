@@ -7080,15 +7080,15 @@ public:
     // on the pad whose loop is in the looper stops it (or starts it
     // again); a tap on the pad waiting to swap in calls the swap off.
     // A loop that isn't on a key as it is (new, or a layer or an effect
-    // since) is never swapped out: false, and the pad plays its mix over
-    // it, as before. False too while the looper records or is busy.
+    // since) is swapped out too (controls-80). False while the looper
+    // records or is busy.
     inline int GetLoopPad() const { return loop_pad_; }
     inline int GetLoopSwitchSlot() const { return switch_slot_; }
     // 1 = done, 0 = not a loop key (play it as a sound), -1 = refused.
     // controls-78 (Steve Dec 16: "simplify or disable playing multiple loops
     // at once", "refuse is fine here"): one loop at a time. A loop key never
-    // plays its mix over the looper; while the loop that plays is changed
-    // or not on a key, another loop key is refused (amber).
+    // plays its mix over the looper. controls-80: refused (amber) only
+    // while a loop is armed or recording or a save or load runs.
     int LoopPadTap(int slot)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots
@@ -7108,8 +7108,9 @@ public:
             ToggleLoopPlay();
             return 1;
         }
-        if(!loop_.Empty() && !IsLoopSilent() && (loop_pad_ < 0 || loop_changed_))
-            return -1;
+        // controls-80 (Steve Dec 17, "swap"): a loop that isn't kept as it
+        // is goes too. Losing unsaved work is fine (it teaches saving);
+        // yellow's breathing already said it wasn't kept.
         switch_slot_ = slot;
         switch_bar_ = LoopBar();
         switch_pos_ = loop_pos_;
