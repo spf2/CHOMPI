@@ -738,6 +738,12 @@ namespace chompi
                     // is the loop's own key.
                     select_armed_until_ = 0;
                     chompi_taps_ = 0;
+                    // controls-80 (Steve Dec 17: "it would be nice if it
+                    // changed color on press instead of release"): yellow
+                    // shows at once what the tap will do. The tap itself
+                    // still acts on the release (a hold is the song, hold
+                    // + knob 1 the beat strength).
+                    yellow_preview_ = YellowTapPreview();
                 }
                 else if(released)
                 {
@@ -766,6 +772,22 @@ namespace chompi
                         // while the song records ends it.
                         if(engine_->IsSongRecording())
                             engine_->StopSong();
+                        else if(engine_->LoopLocked() && !engine_->IsLoopReopening())
+                        {
+                            // controls-80 (Steve Dec 17: "if it is doing a
+                            // save and paused on i/o, it should indicate
+                            // this is happening"): the loop is busy (a layer
+                            // just closing and being folded, a level fading
+                            // out, the loop going to a key): yellow blinks
+                            // green while it waits, and the tap runs the
+                            // moment the loop is free, up to 2 s; past
+                            // that, the amber "can't".
+                            if(!yellow_pending_)
+                            {
+                                yellow_pending_ = true;
+                                yellow_pending_t0_ = now;
+                            }
+                        }
                         else
                             LoopTap(now);
                     }
@@ -1941,6 +1963,30 @@ namespace chompi
                 engine_->CancelLoopRecord();
             engine_->StartSong();
         }
+        // controls-80: the light a yellow tap leads to, shown while it is
+        // pressed: 1 red (it arms a loop or a layer), 2 the loop's green
+        // (it ends a layer or a layer's arm), 3 dark (it cancels an armed
+        // first loop), 4 the busy green blink (the loop is busy), 0 none
+        // (a first take recording, or the song: nothing to show ahead).
+        int YellowTapPreview() const
+        {
+            if(engine_->IsSongRecording()) return 0;
+            if(engine_->LoopLocked() && !engine_->IsLoopReopening()) return 4;
+            switch(engine_->GetLoopState())
+            {
+                case KidLoopState::EMPTY: return 1;
+                case KidLoopState::ARMED: return 3;
+                case KidLoopState::RECORDING: return 0;
+                case KidLoopState::PLAYING:
+                case KidLoopState::PAUSED: return 1;
+                case KidLoopState::OVERDUBBING: return 2;
+            }
+            return 0;
+        }
+        int yellow_preview_ = 0;
+        bool yellow_pending_ = false;
+        uint32_t yellow_pending_t0_ = 0;
+        static const uint32_t kYellowWaitMs = 2000;
         // A heard loop yellow could send to a key.
         bool LoopCanGo() const
         {
@@ -2091,6 +2137,20 @@ namespace chompi
                 SyncVolumeKnob();
             }
 
+            // ---- controls-80: a yellow tap waiting for a busy loop ----
+            if(yellow_pending_)
+            {
+                if(!engine_->LoopLocked())
+                {
+                    yellow_pending_ = false;
+                    LoopTap(now);
+                }
+                else if(now - yellow_pending_t0_ >= kYellowWaitMs)
+                {
+                    yellow_pending_ = false;
+                    Nope(kPthLoop, true);
+                }
+            }
             // ---- a layer started by a yellow tap, no second tap came ----
             // (controls-45: the muted layers stay; they used to go here.)
             if(yellow_layer_started_ && now - last_yellow_tap_ > kDoubleTapMs)
@@ -4457,7 +4517,25 @@ namespace chompi
                 auto_beat_seen_ = engine_->GetAutoBeatCount();
                 beat_flash_until_ = now_ + 150;
             }
-            if(yellow_holding_ && !yellow_song_hold_ && !engine_->IsSongBusy()
+            const bool yel_busy = yellow_pending_
+                || (yellow_holding_ && yellow_preview_ == 4 && now_ - yellow_press_time_ < kLayerShowMs);
+            if(yel_busy)
+            {
+                // controls-80: the tap waits for the busy loop: green blinks
+                // (as a loop coming back from a key), from the press.
+                const uint32_t t0 = yellow_pending_ && !yellow_holding_ ? yellow_pending_t0_ : yellow_press_time_;
+                const float on = ((now_ - t0) / 250) % 2 == 0 ? 1.f : 0.f;
+                SetPthLedFloat(kPthLoop, on * kLoopR, on * kLoopG, on * kLoopB);
+            }
+            else if(yellow_holding_ && yellow_preview_ != 0 && !yellow_song_hold_
+                    && now_ - yellow_press_time_ < kLayerShowMs)
+            {
+                // controls-80: pressed, what the tap will do.
+                if(yellow_preview_ == 1) SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
+                else if(yellow_preview_ == 2) SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
+                else SetPthLedFloat(kPthLoop, 0.f, 0.f, 0.f);
+            }
+            else if(yellow_holding_ && !yellow_song_hold_ && !engine_->IsSongBusy()
                && now_ - yellow_press_time_ >= kLayerShowMs)
             {
                 // controls-41: yellow held past a tap: red fills in toward

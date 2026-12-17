@@ -3194,7 +3194,7 @@ static void Song(){
     Wait(1450); const float fill = y[0]; const bool not_yet = !eng->IsSongRecording();
     Release(LOOP); Wait(60);
     printf("  yellow red at 0.3 s %.2f, at 1.75 s %.2f\n", early, fill);
-    Check(early == 0.f && fill > .3f && fill < .8f && not_yet, "a yellow hold: no red before 0.5 s, then red fills in");
+    Check(early == 1.f && fill > .3f && fill < .8f && not_yet, "a yellow hold: red at once (controls-80: what a tap would do), then from 0.5 s red fills in");
     Check(!eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::EMPTY, "let go before 3 s: nothing (no song, no loop armed)"); }
   Wait(500);
   Press(LOOP); Wait(3050);
@@ -4498,6 +4498,44 @@ static void Controls80Purple(){
   Release(PLAY); Wait(100);
   Check(fabsf(eng->GetLayerBend(1) + 1.f) < 1e-4f, "(let go of blue: it stays at 1x backwards)");
 }
+// controls-80 (Steve Dec 17: "it would be nice if it changed color on press
+// instead of release", "if it is doing a save and paused on i/o, it should
+// indicate this is happening").
+static void Controls80Yellow(){
+  printf("--- controls-80: yellow lights on the press, waits for a busy loop ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  const float* y = led_pth[KidPage::kPthLoop];
+  Press(LOOP); Wait(60);
+  Check(RedOnly(y) && eng->GetLoopState() == KidLoopState::EMPTY, "pressed, before the release: yellow is red already (it will arm)");
+  Release(LOOP); Wait(60);
+  Check(eng->IsLoopArmed(), "(the release arms, as ever)");
+  Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Wait(3000);
+  Check(eng->IsLoopPlaying(), "(a loop)");
+  Press(LOOP); Wait(60);
+  Check(RedOnly(y) && eng->GetLoopState() == KidLoopState::PLAYING, "pressed on a playing loop: red at once (a layer)");
+  Release(LOOP); Wait(60);
+  Press(Key(12)); Wait(200); Release(Key(12)); Wait(300);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && !eng->IsLayerArmed(), "(the layer records)");
+  Press(LOOP); Wait(60);
+  Check(GreenOnly(y) && eng->GetLoopState() == KidLoopState::OVERDUBBING, "pressed while it records: the loop's green at once (it will end)");
+  Release(LOOP); Wait(3000);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 2, "(the layer kept)");
+  // Busy: the loop going to a key, its layer's echo rendered first.
+  Press(PLAY); Wait(100); Turn(3, 20); Wait(50); Release(PLAY); Wait(100);
+  SendLoop(); Press(Key(6));
+  { int t = 0; while(!eng->LoopLocked() && t++ < 3000) Wait(1); }
+  Release(Key(6)); Wait(20);
+  Check(eng->LoopLocked(), "(keeping the loop: the looper is busy)");
+  Press(LOOP); Wait(20);
+  { const bool green = GreenOnly(y); Release(LOOP); Wait(1);
+    const bool pend = page->yellow_pending_ && eng->LoopLocked();
+    Check(green && pend, "a yellow tap while it's written: yellow blinks green (from the press), the tap waits"); }
+  { int t = 0; while(eng->LoopLocked() && t++ < 2000) Wait(1); Wait(30);
+    Check(!page->yellow_pending_ && eng->IsLayerArmed(), "the moment the loop is free, the tap runs (a layer armed)"); }
+  Tap(LOOP); Wait(600);
+}
 static void Controls80Fx(){
   printf("--- controls-80: knob 4 under blue follows the layer ---\n");
   PowerOn(false);
@@ -4799,6 +4837,7 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY80Y")){ Controls80Yellow(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80P")){ Controls80Purple(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY35")){ Controls74(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY34")){ Controls73(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4844,7 +4883,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow();
   Layers45();
   Controls46();
   TrimLights();
