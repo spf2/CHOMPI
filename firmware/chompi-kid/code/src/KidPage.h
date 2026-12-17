@@ -871,7 +871,7 @@ namespace chompi
                     // flash"): a tap resets the knob, a short flash. Dead
                     // while blue is held, like the turn.
                     const bool ktap = KnobRelease(k, now);
-                    if(ktap && loop_held_)
+                    if(ktap && TrimOnLoop())
                     {
                         // controls-79: a tap under blue puts the layer's
                         // start (knob 2) or length (knob 3) back as played.
@@ -1083,7 +1083,7 @@ namespace chompi
                 }
                 return true;
             }
-            if((encoderID == 1 || encoderID == 2) && loop_held_)
+            if((encoderID == 1 || encoderID == 2) && TrimOnLoop())
             {
                 // controls-79 (Steve Dec 16: "i think we mostly just want to
                 // change what bar it starts on?", "knob3 could be length",
@@ -3577,46 +3577,54 @@ namespace chompi
         // first stays at its strongest while the next comes in, then fades
         // out, so warble runs into echo (echoes that wobble) and the filter
         // opens into the reverb (a muffled sound into a big room).
-        struct FxDialSeg { int page; float lo, hi; float in, out; }; // in: the range's edge nearer dry
+        // controls-80 (Steve Dec 17: "yes make it deeper as you turn. same
+        // on left. picture out-of-phase sine waves with a dead spot in the
+        // middle"): each side is one stretch, x 0 at the dry edge to 1 at
+        // the end (about 29 slow clicks). The inner effect (warble right,
+        // filter left) is half a sine: it deepens to its strongest a third
+        // of the way out (x .375, about 11 clicks past dry) and back to
+        // nothing at x .75. The outer one (echo right, reverb left) comes
+        // in as a quarter sine from the inner's peak and is at its
+        // strongest at the end. Every effect's depth follows its curve (the
+        // warble's wobble too, not only how often).
+        struct FxDialSeg { int page; float lo, hi; float in, out; }; // hi: its strongest; in..out: where it's the one to hear (tests)
         static constexpr float kFxDryHalf = .06f;
         static constexpr float kFxDialStep = .005f; // per turn unit (ui.h: 3 a click): half the other knobs' step
-        static constexpr float kFxBlend = .03f;     // the blend each side of where two effects meet (about 2 clicks)
+        static constexpr float kFxInnerEnd = .75f;  // the inner effect is gone here
+        static constexpr float kFxOuterIn = .375f;  // the outer effect starts here (the inner's peak)
         static constexpr int kFxDialSegs = 4;
+        static float FxDialV(bool right, float x) { const float d = kFxDryHalf + x * (.5f - kFxDryHalf); return right ? .5f + d : .5f - d; }
         static FxDialSeg FxDial(int i)
         {
-            static const FxDialSeg t[kFxDialSegs] = {
-                {kFxWarble, .12f, .55f, .56f, .78f},
-                {kFxEcho, .25f, .85f, .78f, 1.f}, // controls-80 (Steve Dec 17: "the echo is too weak"): was .15 .. .55
-                {kFxFilter, .40f, .12f, .44f, .22f}, // the filter's open is .5; lower is darker
-                {kFxReverb, .2f, .8f, .22f, 0.f},
+            const float n = KidEngine::FxNeutral(kFxFilter);
+            const FxDialSeg t[kFxDialSegs] = {
+                {kFxWarble, 0.f, .85f, FxDialV(true, 0.f), FxDialV(true, kFxOuterIn)},
+                {kFxEcho, 0.f, .85f, FxDialV(true, kFxInnerEnd), FxDialV(true, 1.f)}, // controls-80 ("the echo is too weak"): was .55
+                {kFxFilter, n, .12f, FxDialV(false, 0.f), FxDialV(false, kFxOuterIn)}, // the filter's open is .5; lower is darker
+                {kFxReverb, 0.f, .8f, FxDialV(false, kFxInnerEnd), FxDialV(false, 1.f)},
             };
             return t[i < 0 ? 0 : (i >= kFxDialSegs ? kFxDialSegs - 1 : i)];
         }
-        // The range next to dry on its side (its far edge meets the next).
-        static bool FxDialInner(const FxDialSeg& d) { return fabsf(d.in - .5f) < .07f; }
+        // How deep each of a side's two effects is at x (0..1).
+        static float FxInnerCurve(float x) { return x < kFxInnerEnd ? sinf(3.14159265f * x / kFxInnerEnd) : 0.f; }
+        static float FxOuterCurve(float x) { return x > kFxOuterIn ? sinf(1.57079633f * (x - kFxOuterIn) / (1.f - kFxOuterIn)) : 0.f; }
         static void FxDialAmounts(float v, float* a, int* seg, float* frac)
         {
             for(int p = 0; p < kFxPages; p++) a[p] = KidEngine::FxNeutral(p);
             *seg = -1;
             *frac = 0.f;
             if(fabsf(v - .5f) <= kFxDryHalf) return;
-            for(int i = 0; i < kFxDialSegs; i++)
-            {
-                const FxDialSeg d = FxDial(i);
-                const float len = fabsf(d.out - d.in);
-                const float u = (v - d.in) * (d.out > d.in ? 1.f : -1.f); // how far in from its near edge
-                const float off = KidEngine::FxNeutral(d.page);
-                if(u >= 0.f && u <= len)
-                {
-                    const float f = u / len;
-                    a[d.page] = d.lo + (d.hi - d.lo) * f;
-                    if(*seg < 0) { *seg = i; *frac = f; }
-                }
-                else if(FxDialInner(d) && u > len && u <= len + kFxBlend)
-                    a[d.page] = d.hi + (off - d.hi) * ((u - len) / kFxBlend); // fading out past the line
-                else if(!FxDialInner(d) && u < 0.f && u >= -kFxBlend)
-                    a[d.page] = off + (d.lo - off) * (1.f + u / kFxBlend); // coming in before the line
-            }
+            const bool right = v > .5f;
+            float x = (fabsf(v - .5f) - kFxDryHalf) / (.5f - kFxDryHalf);
+            x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
+            const int ii = right ? 0 : 2, io = ii + 1;
+            const FxDialSeg di = FxDial(ii), dout = FxDial(io);
+            const float ci = FxInnerCurve(x), co = FxOuterCurve(x);
+            const float ni = KidEngine::FxNeutral(di.page), no = KidEngine::FxNeutral(dout.page);
+            a[di.page] = ni + (di.hi - ni) * ci;
+            a[dout.page] = no + (dout.hi - no) * co;
+            if(ci >= co) { *seg = ii; *frac = ci; }
+            else { *seg = io; *frac = co; }
         }
         // Where the dial sits for a sound's or a layer's saved effects: the
         // spot whose settings are nearest (dry if nothing on the dial is
@@ -3635,6 +3643,20 @@ namespace chompi
                 float dd = 0.f;
                 for(int p = 0; p < kFxPages; p++) dd += fabsf(t[p] - a[p]);
                 if(dd < bd - 1e-6f) { bd = dd; best = v; }
+            }
+            // controls-80: then finer, round the best (the curves bend).
+            const float c = best;
+            for(int k = -25; k <= 25; k++)
+            {
+                const float v = c + (float)k * .0002f;
+                if(v < 0.f || v > 1.f || k == 0) continue;
+                float t[kFxPages];
+                int sg;
+                float fr;
+                FxDialAmounts(v, t, &sg, &fr);
+                float dd = 0.f;
+                for(int p = 0; p < kFxPages; p++) dd += fabsf(t[p] - a[p]);
+                if(dd < bd - 1e-7f) { bd = dd; best = v; }
             }
             return best;
         }
@@ -3682,6 +3704,20 @@ namespace chompi
         // on = bright green, off = dim green, so it can be found again.
         // controls-78: the layer the trim knobs act on under held blue,
         // the picked one or else the newest; -1 if none.
+        // controls-80 (Steve Dec 17: "i have nothing on chompi and i'm
+        // trying to edit the top loop. i feel like the trim knobs should
+        // work and not just be dead", "green when it would operate on a
+        // loop; blue when it would operate on a sample"): knobs 2/3 move a
+        // layer's start and length (as under held blue) whenever there's no
+        // sound on CHOMPI for them, or the loop has the knobs: the same
+        // layer knob 4 is on, the picked one or the newest. Lights green.
+        bool TrimOnLoop() const
+        {
+            if(loop_held_) return true;
+            if(engine_->IsLoopEmpty() || engine_->IsLoopSilent()) return false;
+            if(loop_picked_) return true;
+            return !engine_->TempWaiting() && !engine_->IsRecording() && engine_->GetEditSlot() < 0;
+        }
         int TrimLayer() const
         {
             if(engine_->IsLoopEmpty()) return -1;
@@ -4487,7 +4523,10 @@ namespace chompi
                 // while a loop plays"): off while the loop is heard, unless
                 // its sound is unsaved (then it still breathes).
                 float lv = ChompiUnsaved() ? UnsavedBreath() : 1.f;
-                if(loop_picked_)
+                // controls-80 (Steve Dec 17: "the breathing is really dim
+                // still", then "yes"): an unsaved sound breathes 10% to full
+                // even while the loop has the knobs; only steady blue dims.
+                if(loop_picked_ && !ChompiUnsaved())
                     lv *= kUnfocusedDim;
                 if(LoopHeard() && !ChompiUnsaved())
                     lv = 0.f;
@@ -4679,7 +4718,7 @@ namespace chompi
             // detected sound boundary); envelope page is cyan, brightness
             // = attack/decay. The colours never collide: cyan is not
             // used on any other knob ring.
-            if(loop_held_)
+            if(TrimOnLoop())
             {
                 // controls-78 (Steve Dec 16: "the lights over them should be
                 // blue when editing a sample and green when editing a

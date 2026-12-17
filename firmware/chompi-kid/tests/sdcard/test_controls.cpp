@@ -887,8 +887,14 @@ static void LoopTrimReset(){
     printf("  %s: length %zu, end %zu\n", late ? "notes early on" : "notes to the end", L, auto_end);
     Check(L > 0 && eng->GetLoopStartFrame() == 0 && auto_end == L, late ? "notes early on: the loop keeps its dead air (its whole bars)" : "notes to the end: the loop is its whole bars");
     Tap(CHOMPI); Wait(100); Tap(LOOP); Wait(100);
-    Turn(1, 20); Turn(2, -20); Wait(100);
-    Check(eng->GetLoopStartFrame() == 0 && eng->GetLoopEndFrame() == L, "knobs 2 and 3 don't trim it");
+    // controls-80 (Steve Dec 17: "the trim knobs should work and not just
+    // be dead"): with nothing on CHOMPI they move the layer by beats and
+    // bars, never trim the loop's window.
+    const int lb = eng->GetLayerLenBars(0);
+    Turn(2, -20); Wait(100);
+    Check(eng->GetLoopStartFrame() == 0 && (lb <= 1 || eng->GetLayerLenBars(0) < lb), "knob 3 shortens the layer by whole bars, no trim");
+    Tap(KNOB3_SW); Wait(100);
+    Check(eng->GetLayerLenBars(0) == lb, "(a tap puts it back)");
   }
 }
 
@@ -2269,27 +2275,41 @@ static void FxStack(){
   Check(eng->GetFxAmount(kFxWarble) > .1f && eng->GetFxAmount(kFxEcho) == 0.f, "a turn right: the warble comes in (controls-58)");
   Turn(3, -24); Wait(100);
   Check(!eng->FxIsOn(), "back to the middle: dry");
-  Turn(3, -48); Wait(300);
-  printf("  knob 4 after 16 clicks left: %.3f, filter %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxFilter));
+  Turn(3, -30); Wait(300); // controls-80: 10 clicks (by 16 the reverb is coming in)
+  printf("  knob 4 after 10 clicks left: %.3f, filter %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxFilter));
   Check(eng->GetFxAmount(kFxFilter) < .45f && eng->GetFxAmount(kFxReverb) == 0.f, "a turn left: the filter comes in (controls-58)");
   // controls-58 (Steve Dec 15: "Build the pick"): right is warble then
   // echo, left the filter then reverb; where two meet they blend.
   auto On = [&](int p){ return fabsf(eng->GetFxAmount(p) - KidEngine::FxNeutral(p)) > 1e-3f; };
-  page->enc_values_[3] = .78f; page->ApplyKnob(3); Wait(20);
-  Check(fabsf(eng->GetFxAmount(kFxWarble) - .55f) < 1e-3f && fabsf(eng->GetFxAmount(kFxEcho) - .25f) < 1e-3f, "where warble meets echo: warble at its strongest, the echo coming in");
-  { bool smooth = true; float pw = 1, pe = 0;
-    for(float v = .75f; v <= .81f; v += .005f){ page->enc_values_[3] = v; page->ApplyKnob(3);
+  // controls-80 (Steve Dec 17: "yes make it deeper as you turn. same on
+  // left. picture out-of-phase sine waves with a dead spot in the middle").
+  { const float pk = KidPage::FxDialV(true, KidPage::kFxOuterIn);
+    page->enc_values_[3] = pk; page->ApplyKnob(3); Wait(20);
+    Check(fabsf(eng->GetFxAmount(kFxWarble) - .85f) < 1e-3f && !On(kFxEcho), "controls-80: a third of the way right, the warble at its deepest, the echo just starting");
+    bool rise = true, up = true; float pw = 0, pe = 0;
+    for(float v = .561f; v <= 1.f; v += .005f){ page->enc_values_[3] = v; page->ApplyKnob(3);
       const float w = eng->GetFxAmount(kFxWarble), e = eng->GetFxAmount(kFxEcho);
-      if(v > .751f && (fabsf(w - pw) > .12f || fabsf(e - pe) > .06f)) smooth = false; pw = w; pe = e; }
-    Check(smooth, "turning through it, neither jumps: one fades out as the other comes in"); }
-  page->enc_values_[3] = .82f; page->ApplyKnob(3); Wait(20);
-  Check(!On(kFxWarble) && On(kFxEcho), "a little further: just the echo");
+      if(v < pk && w < pw - 1e-4f) rise = false;
+      if(v > pk + .01f && (w > pw + 1e-4f || e < pe - 1e-4f)) up = false;
+      if(v > .562f && (fabsf(w - pw) > .1f || fabsf(e - pe) > .1f)) rise = false;
+      if(!(rise && up)){ printf("  at %.3f: warble %.3f (was %.3f), echo %.3f (was %.3f)\n", v, w, pw, e, pe); break; }
+      pw = w; pe = e; }
+    Check(rise && up, "turning right: the warble deepens smoothly to its peak, then fades as the echo deepens (no jumps)"); }
+  { const float mid = KidPage::FxDialV(true, .6f); page->enc_values_[3] = mid; page->ApplyKnob(3); Wait(20);
+    Check(On(kFxWarble) && On(kFxEcho), "between them: both, out of phase (echoes that wobble)"); }
+  page->enc_values_[3] = KidPage::FxDialV(true, .8f); page->ApplyKnob(3); Wait(20);
+  Check(!On(kFxWarble) && On(kFxEcho), "further: just the echo");
   page->enc_values_[3] = 1.f; page->ApplyKnob(3); Wait(20);
   Check(fabsf(eng->GetFxAmount(kFxEcho) - .85f) < 1e-3f && !On(kFxWarble), "all the way right: the echo at its strongest (controls-80: .85, was .55)");
-  page->enc_values_[3] = .22f; page->ApplyKnob(3); Wait(20);
-  Check(fabsf(eng->GetFxAmount(kFxFilter) - .12f) < 1e-3f && fabsf(eng->GetFxAmount(kFxReverb) - .2f) < 1e-3f, "where the filter meets the reverb: both on");
+  { page->enc_values_[3] = KidPage::FxDialV(false, KidPage::kFxOuterIn); page->ApplyKnob(3); Wait(20);
+    Check(fabsf(eng->GetFxAmount(kFxFilter) - .12f) < 1e-3f && !On(kFxReverb), "left the same: the filter at its darkest a third of the way, then opening as the reverb comes in");
+    page->enc_values_[3] = KidPage::FxDialV(false, .6f); page->ApplyKnob(3); Wait(20);
+    Check(On(kFxFilter) && On(kFxReverb), "between them: both"); }
   page->enc_values_[3] = 0.f; page->ApplyKnob(3); Wait(20);
   Check(fabsf(eng->GetFxAmount(kFxReverb) - .8f) < 1e-3f && !On(kFxFilter), "all the way left: the reverb at its strongest");
+  { int clicks = 0; float v = .5f; while(v < KidPage::FxDialV(true, KidPage::kFxOuterIn)){ v += 3 * KidPage::kFxDialStep; clicks++; }
+    int c2 = 0; float u = .5f; while(u < 1.f){ u += 3 * KidPage::kFxDialStep; c2++; }
+    printf("  slow clicks from the middle: warble deepest at %d, the end at %d\n", clicks, c2); }
   { bool back = true; for(float v = 0.f; v <= 1.f; v += .05f){ if(fabsf(v - .5f) < .061f) continue; float a[kFxPages]; int sg; float fr;
       KidPage::FxDialAmounts(v, a, &sg, &fr); if(fabsf(KidPage::FxDialFromAmounts(a) - v) > .003f) back = false; }
     Check(back, "a saved sound's effects put the dial back where it was, blends too"); }
@@ -4220,6 +4240,8 @@ static void Controls76(){
   Tap(LOOP); Press(Key(7)); Wait(200); Release(Key(7)); Wait(6000);
   Check(eng->IsLoopPlaying() && page->loop_picked_, "(a loop made: the knobs are on it)");
   Check(eng->BakeCount() == b0 && eng->temp_.Length() == len && eng->FxIsOn(), "nothing baked: CHOMPI keeps its dry take and its echo");
+  { float hi = 0.f, lo = 1.f; for(int i = 0; i < 2200; i++){ Wait(1); const float b = led_pth[KidPage::kPthChompi][2]; hi = std::max(hi, b); lo = std::min(lo, b); }
+    Check(page->ChompiUnsaved() && hi > .9f && lo < .15f, "controls-80 (Steve: \"the breathing is really dim\"): unsaved, CHOMPI breathes 10% to full though the loop has the knobs"); }
   // CHOMPI's sound still plays through its echo while the loop has the knobs.
   { Press(Key(10)); float tail = 0.f; Wait(150); Release(Key(10));
     for(int i = 0; i < 300; i++){ Wait(1); tail = std::max(tail, eng->fx_cur_[0]); }
@@ -4537,6 +4559,42 @@ static void Controls80Yellow(){
     Check(!page->yellow_pending_ && eng->IsLayerArmed(), "the moment the loop is free, the tap runs (a layer armed)"); }
   Tap(LOOP); Wait(600);
 }
+// controls-80 (Steve Dec 17: "i have nothing on chompi and i'm trying to
+// edit the top loop. i feel like the trim knobs should work", "green when
+// it would operate on a loop; blue when it would operate on a sample").
+static void Controls80TrimLoop(){
+  printf("--- controls-80: knobs 2/3 on the loop's layer when CHOMPI has nothing ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetLoopBars(2);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying() && page->loop_picked_ && !eng->TempWaiting(), "(a 2-bar loop, the knobs on it, nothing on CHOMPI)");
+  auto green = [&](int i){ const float* c = led_pth[i]; return c[1] > .5f && c[0] == 0.f; };
+  Check(green(2) && green(3), "knobs 2 and 3 light green: they'd act on the loop");
+  Turn(2, -3); Wait(100);
+  Check(eng->GetLayerLenBars(0) == 1 && eng->GetLayerBars(0) == 1, "knob 3 left a step, no blue held: the layer plays 1 bar");
+  Turn(1, 2); Wait(100);
+  Check(eng->GetLayerStartBeat(0) == 7, "knob 2 right 2 clicks: the sound a beat later");
+  Tap(KNOB2_SW); Wait(100); Tap(KNOB3_SW); Wait(100);
+  Check(eng->GetLayerStartBeat(0) == 0 && eng->GetLayerLenBars(0) == 2, "taps put start and length back");
+  Check(eng->IsLoopPlaying(), "(still playing)");
+  // A CHOMPI tap with nothing on it: the knobs leave the loop, but CHOMPI
+  // has nothing to trim, so 2/3 stay on the layer.
+  Wait(450); Tap(CHOMPI); Wait(3500);
+  Check(!page->loop_picked_ && !eng->TempWaiting() && green(2) && green(3), "CHOMPI empty: knobs 2/3 still green on the layer");
+  Turn(2, -3); Wait(100);
+  Check(eng->GetLayerLenBars(0) == 1, "and still move it");
+  Tap(KNOB3_SW); Wait(100);
+  // A sound on CHOMPI: they trim it again, blue.
+  Record(600);
+  Check(eng->TempWaiting(), "(a take on CHOMPI)");
+  auto bluish = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[2] > 0.f && c[2] > 2.f * c[1]; };
+  Check(bluish(2) && bluish(3), "a sound on CHOMPI: knobs 2 and 3 blue (dim at the take's ends), on the sound");
+  const int lb = eng->GetLayerLenBars(0);
+  const float s0 = page->enc_values_[1];
+  Turn(1, 5); Wait(100);
+  Check(page->enc_values_[1] > s0 && eng->GetLayerLenBars(0) == lb && eng->GetLayerStartBeat(0) == 0, "knob 2 trims the take, the layer untouched");
+}
 static void Controls80Fx(){
   printf("--- controls-80: knob 4 under blue follows the layer ---\n");
   PowerOn(false);
@@ -4838,6 +4896,8 @@ static void Controls63(){
 }
 
 int main(){
+  if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY80T")){ Controls80TrimLoop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80Y")){ Controls80Yellow(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80P")){ Controls80Purple(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY35")){ Controls74(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4884,7 +4944,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop();
   Layers45();
   Controls46();
   TrimLights();

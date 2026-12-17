@@ -55,10 +55,14 @@ class Warble
     }
 
     /** adjusts how often warbles happen. Should be above 0 */
-    void SetFreq(float val) 
+    // controls-80 (Steve Dec 17: "yes make it deeper as you turn"): the
+    // amount no longer mostly speeds the wobbles up (it was val * 30 a
+    // second, mixed in at val): fully wet from a quarter on, 3 to 9
+    // wobbles a second, and the depth (SetDepth) follows the amount.
+    void SetFreq(float val)
     {
-        mix_target_ = val;
-        freq_ctrl_= val * 30.f + .1f;
+        mix_target_ = val * 4.f > 1.f ? 1.f : val * 4.f;
+        freq_ctrl_ = val > 0.f ? 3.f + val * 7.f : .1f;
     }
 
     /** depth of the pitch wobble: scales the delay range. 1 = the full

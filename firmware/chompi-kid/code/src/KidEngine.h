@@ -660,6 +660,7 @@ enum class KidRecordSource : uint8_t { MIC, LINE_IN, RESAMPLE };
 // reverb its own effect; every effect set plays at once, stacked).
 // controls-80 (Steve Dec 17: "the echo is too weak"): the echo's repeats,
 // CHOMPI's (times the amount) and the layers' shared echo (out of it).
+static constexpr float kKidWarbleTop = .85f;   // controls-80: the dial's strongest warble, full depth
 static constexpr float kKidEchoWet = .8f;      // was .5
 static constexpr float kKidLayerEchoOut = .8f; // was .5
 enum : int { kFxEcho = 0, kFxWarble = 1, kFxReverb = 2, kFxLofi = 3, kFxFilter = 4, kFxPages = 5 };
@@ -9567,7 +9568,7 @@ private:
             f.on |= 4;
             f.w = w;
             w->SetFreq(wa);
-            w->SetDepth(warble_depth_);
+            w->SetDepth(warble_depth_ * (wa >= kKidWarbleTop ? 1.f : wa / kKidWarbleTop)); // controls-80: deeper as it turns
         }
         if(ldel_ok_ && (ec > .001f || t[kFxEcho] > .001f))
         {
