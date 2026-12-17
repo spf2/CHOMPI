@@ -4830,6 +4830,95 @@ static void Controls81Dark(){
   Check(!white(3), "no shorter than 1 bar: no white blink");
   Tap(KNOB2_SW); Wait(100); Tap(KNOB3_SW); Wait(100);
 }
+// controls-81 (Steve Dec 17: "it's too hard to get it to recognize a
+// song", "Do the sung fix"): a rough male voice singing a tune (formants,
+// jittered pulses, vibrato, breath, consonants), as a whole-take pitch
+// usually misses, and a beatbox that must stay tape.
+static std::vector<float> voice81, beat81;
+static uint32_t v81r = 12345;
+static float V81Rand(){ v81r = v81r * 1664525u + 1013904223u; return (float)(v81r >> 8) / 16777216.f; }
+static float V81Gauss(){ float a = 0.f; for(int i = 0; i < 6; i++) a += V81Rand(); return (a - 3.f) * 1.414f; }
+static void MakeVoice81(){
+  const int sr = 48000; voice81.assign((size_t)(5.3f * sr), 0.f);
+  struct Syl { int midi; float dur; int cons_ms; int vowel; };
+  const Syl mel[] = {{52,.35f,40,1},{52,.25f,0,0},{55,.3f,60,2},{55,.25f,30,1},{57,.3f,50,0},{55,.45f,60,0},
+                     {52,.35f,50,0},{50,.3f,60,3},{52,.5f,40,1},{55,.3f,50,0},{57,.6f,0,2}};
+  const float F[4][3] = {{700,1200,2500},{300,2200,2900},{500,900,2400},{450,1800,2550}};
+  const float B[4][3] = {{80,90,120},{60,100,120},{70,80,120},{70,100,120}};
+  size_t at = (size_t)(.25f * sr); int prev = 0; float t0 = 0.f;
+  for(const Syl& y : mel){
+    const size_t n = (size_t)(y.dur * sr), nc = (size_t)(y.cons_ms * sr / 1000);
+    for(size_t i = 0; i < nc; i++) voice81[at + i] = .15f * V81Gauss() * .5f * (1.f - cosf(6.2832f * (float)i / (float)nc));
+    const float f0 = 440.f * powf(2.f, (y.midi - 69) / 12.f);
+    const float st = prev ? 440.f * powf(2.f, (prev - 69) / 12.f) : f0 * .944f;
+    float y1[3] = {0, 0, 0}, y2[3] = {0, 0, 0}, ph = 0.f, pj = 1.f, g = 0.f, peak = 0.f;
+    std::vector<float> v(n - nc);
+    for(size_t i = 0; i < v.size(); i++){
+      const float t = (float)i / sr;
+      float f = st + (f0 - st) * fminf(t / .06f, 1.f);
+      f *= powf(2.f, .45f / 12.f * sinf(6.2832f * 5.5f * (t + t0)));
+      ph += f * pj / sr; if(ph >= 1.f){ ph -= 1.f; g = 1.f; pj = 1.f + .02f * V81Gauss(); }
+      const float src = g; g *= expf(-1.f / 12.f);
+      float out = 0.f;
+      for(int k = 0; k < 3; k++){
+        const float r = expf(-3.1416f * B[y.vowel][k] / sr), th = 6.2832f * F[y.vowel][k] / sr;
+        const float val = src + 2.f * r * cosf(th) * y1[k] - r * r * y2[k];
+        y2[k] = y1[k]; y1[k] = val; out += val * (1.f - r); }
+      v[i] = out; peak = fmaxf(peak, fabsf(out)); }
+    const float lv = .6f + .4f * V81Rand();
+    for(size_t i = 0; i < v.size(); i++){
+      const float t = (float)i / sr, tl = (float)(v.size() - i) / sr;
+      const float env = fminf(1.f, fminf(t / .03f, tl / .05f));
+      voice81[at + nc + i] = .4f * (v[i] / peak * env * lv + .05f * V81Gauss()); }
+    at += n; prev = y.midi; t0 += y.dur; }
+  // The beatbox: low thumps, hisses, a booming hum, clicks.
+  beat81.assign((size_t)(5.3f * sr), 0.f);
+  for(int b = 0; b < 16; b++){
+    const size_t a = (size_t)((.25f + b * .28f) * sr); const int n = sr / 5;
+    for(int i = 0; i < n; i++){ const float t = (float)i / sr; float k = 0.f;
+      switch(b % 4){
+        case 0: k = sinf(6.2832f * (80.f * t + 200.f / 40.f * (1.f - expf(-t * 40.f)))) * expf(-t * 15.f); break;
+        case 1: k = .4f * V81Gauss() * expf(-t * 40.f); break;
+        case 2: k = sinf(6.2832f * (110.f * t + 60.f / 20.f * (1.f - expf(-t * 20.f)))) * expf(-t * 8.f) + .05f * V81Gauss(); break;
+        default: k = .6f * V81Gauss() * expf(-t * 60.f); }
+      beat81[a + i] += .35f * k; } }
+}
+static float Voice81At(uint64_t n){ return n < voice81.size() ? voice81[n] : 0.f; }
+static float Beat81At(uint64_t n){ return n < beat81.size() ? beat81[n] : 0.f; }
+static void Controls81Sung(){
+  printf("--- controls-81: a rough sung tune is read as sung, every note moves with the key ---\n");
+  MakeVoice81();
+  PowerOn(false);
+  const uint32_t s0 = eng->SungCount(), m0 = eng->MelodyCount();
+  RecordWith(Voice81At, 5300); Wait(6000);
+  printf("  sung %d, melodies %u, marks %u, pitch %.1f Hz (%s)\n", eng->TempSung(), eng->MelodyCount() - m0, eng->TempMarkCount(),
+         eng->GetTempMeta().pitch_freq, eng->GetTempMeta().has_pitch ? "pitched" : "none");
+  Check(eng->TempWaiting() && eng->TempSung() && eng->SungCount() == s0 + 1, "a rough voice singing a tune: sung");
+  // Every voiced stretch an octave apart on keys 12 apart.
+  auto Play = [&](int key, std::vector<float>& c){ c.clear(); cap = &c; Press(Key(key)); Wait(100); Release(Key(key)); Wait(5200); cap = nullptr; };
+  std::vector<float> lo, hi; Play(6, lo); Play(18, hi);
+  size_t ol = 0; while(ol < lo.size() && fabsf(lo[ol]) < .02f) ol++;
+  size_t oh = 0; while(oh < hi.size() && fabsf(hi[oh]) < .02f) oh++;
+  int n = 0, oct = 0, still = 0;
+  for(size_t at = 2400; at + 4800 < lo.size() - ol && at + 4800 < hi.size() - oh; at += 2400){
+    float el = 0.f; for(size_t i = 0; i < 2400; i++) el += lo[ol + at + i] * lo[ol + at + i];
+    if(el / 2400.f < 1e-4f) continue;
+    const float pl = PitchOf(lo, ol + at, 1200), ph = PitchOf(hi, oh + at, 1200);
+    if(pl <= 0.f || ph <= 0.f) continue;
+    const float iv = 12.f * log2f(ph / pl);
+    n++; if(fabsf(iv - 12.f) < 1.f || fabsf(iv - 24.f) < 1.f) oct++;
+    if(fabsf(iv) < .6f && pl > 60.f && pl < 450.f) still++;
+    if(getenv("V81")) printf("   %.2fs %.0f %.0f %.1f\n", at / 48000.f, pl, ph, 12.f * log2f(ph / pl)); }
+  // (The measure itself slips an octave or onto a formant now and then;
+  // what matters is how much stays at one pitch on both keys.)
+  printf("  key 6 vs key 18, 50 ms stretches: %d of %d an octave (or two, a measuring slip) apart, %d at the same pitch\n", oct, n, still);
+  Check(n >= 40 && oct >= n * 6 / 10 && still <= n / 8, "the sung stretches move with the key: few stay at one pitch on both");
+  // A beatbox: tape.
+  RecordWith(Beat81At, 5300); Wait(6000);
+  Check(eng->TempWaiting() && !eng->TempSung(), "a beatbox (thumps, a hum, hisses): not sung");
+  hz = 220.f; RecordWith(ToneAt, 1300); Wait(3000);
+  Check(eng->TempWaiting() && !eng->TempSung(), "one held note: not sung");
+}
 static void Controls80Fx(){
   printf("--- controls-80: knob 4 under blue follows the layer ---\n");
   PowerOn(false);
@@ -5133,6 +5222,7 @@ static void Controls63(){
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80S")){ Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5183,7 +5273,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung();
   Layers45();
   Controls46();
   TrimLights();

@@ -244,7 +244,8 @@ inline float YinPeriod(const float* x, size_t n, float threshold,
 // peak 1 in place, then runs YIN with the RMS (on the un-normalised
 // window), dip, confidence and range gates. Returns the frequency, or 0.
 inline float WindowFreq(float* w, float sr, size_t tau_min, size_t tau_max,
-                        float* scratch_cmnd, float* conf_out, size_t n = kYinWindow)
+                        float* scratch_cmnd, float* conf_out, size_t n = kYinWindow,
+                        float thr = kYinThreshold, float conf_min = kYinConfMin)
 {
     float mean = 0.f;
     for(size_t i = 0; i < n; i++)
@@ -267,12 +268,12 @@ inline float WindowFreq(float* w, float sr, size_t tau_min, size_t tau_max,
     for(size_t i = 0; i < n; i++)
         w[i] *= inv_peak;
     float cmnd = 1.f;
-    const float period = YinPeriod(w, n, kYinThreshold,
+    const float period = YinPeriod(w, n, thr,
                                    tau_min, tau_max, scratch_cmnd, &cmnd);
     if(period <= 0.f)
         return 0.f; // no dip below threshold
     const float conf = 1.f - cmnd;
-    if(conf < kYinConfMin)
+    if(conf < conf_min)
         return 0.f; // not confident enough
     const float freq = sr / period;
     if(freq < kYinFreqMin || freq > kYinFreqMax)
@@ -657,6 +658,8 @@ inline KidChordResult KidChordDetect(const int16_t* stereo, size_t frames,
 // (1024 samples at 24 kHz), the same gates as the take's own pitch. Returns
 // the note as a MIDI number (fractional), or 0 for no clear note.
 static constexpr size_t kTuneWinFrames = 2048;
+static constexpr float kTuneYinThreshold = 0.25f;
+static constexpr float kTuneYinConfMin = 0.75f;
 inline float KidTuneWindow(const int16_t* stereo, size_t ws, float sr,
                            float* win /* 1024 */, float* cmnd /* kYinCmndSize */)
 {
@@ -671,7 +674,12 @@ inline float KidTuneWindow(const int16_t* stereo, size_t ws, float sr,
     const size_t tau_min = (size_t)(fs / kYinFreqMax) < 2 ? 2 : (size_t)(fs / kYinFreqMax);
     const size_t tau_max = (size_t)(fs / kYinFreqMin);
     if(tau_max + 1 > kYinCmndSize || tau_max >= n) return 0.f;
-    const float f = yin_detail::WindowFreq(win, fs, tau_min, tau_max, cmnd, nullptr, n);
+    // controls-81 (Steve Dec 17: "Do the sung fix"): looser than a whole
+    // take's pitch (a dip under .25, confidence .75 for .90): a voice's
+    // breath and roughness no longer drop half its windows. Drums and
+    // strums still read as no note.
+    const float f = yin_detail::WindowFreq(win, fs, tau_min, tau_max, cmnd, nullptr, n,
+                                           kTuneYinThreshold, kTuneYinConfMin);
     if(f <= 0.f) return 0.f;
     if(yin_detail::LowHarmonicEnergyRatio(win, n, f, fs) < kYinFundMin) return 0.f;
     return 69.f + 12.f * log2f(f / 440.f);

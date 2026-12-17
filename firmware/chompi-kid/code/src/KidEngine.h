@@ -1569,7 +1569,8 @@ public:
     inline bool TempWaiting() const { return temp_waiting_; }
     // The waiting temp's pitch is known (detection ran). False while a
     // filled-buffer recording still waits for PollAutoTrim.
-    inline bool TempPitchReady() const { return temp_waiting_ && !auto_trim_pending_; }
+    inline bool TempPitchReady() const { return temp_waiting_ && !auto_trim_pending_ && !TempMelodyPending(); }
+    inline uint32_t MelodyCount() const { return melody_count_; }
     inline float GetTempSeconds() const { return (float)temp_.Length() / sr_; }
     // Seconds of room left in the 7 s temp buffer while recording.
     inline float TempSecondsLeft() const
@@ -2218,6 +2219,12 @@ public:
     {
         DetectPitch(temp_, &temp_meta_);
         if(!temp_meta_.has_pitch && !TempLong()) ReadChordRoot(temp_, &temp_meta_);
+        // controls-81: no one pitch, or a chord: read note by note before
+        // the keys are tuned (it may be a sung melody).
+        melody_pend_ = !TempLong() && (!temp_meta_.has_pitch || temp_meta_.chord)
+                       && temp_.Length() <= kKidSlotFrames && temp_.Length() >= 4 * kTuneWinFrames
+                       && temp_.tune != nullptr;
+        melody_pend_gen_ = temp_.gen;
     }
     // controls-79 (Steve Dec 17: "let's try chord-root reader and autotune
     // (no ui)"): a take with no note may be a strummed chord. Its root
@@ -2268,14 +2275,21 @@ public:
         temp_.note = notes + kKidNumSlots * kKidTuneSteps;
     }
     static constexpr size_t kTuneMaxWin = kKidSlotFrames / kTuneWinFrames + 1;
+    // controls-81 (Steve Dec 17: "it's too hard to get it to recognize a
+    // song", "Do the sung fix"): a fresh take with no one pitch (a melody
+    // with vibrato rarely has one) or read as a chord is read note by note
+    // too; if he sang (two notes or more, each held), its most held note
+    // becomes its pitch and it's read again as a pitched take.
+    bool TempMelodyPending() const { return melody_pend_ && melody_pend_gen_ == temp_.gen; }
     bool TuneWants(const KidBuffer& b, const KidSlotMeta& m, bool temp) const
     {
-        if(b.tune == nullptr || b.Empty() || !m.has_pitch || m.chord || m.pitch_freq <= 0.f
-           || b.Length() > kKidSlotFrames || b.Length() < 4 * kTuneWinFrames)
+        if(b.tune == nullptr || b.Empty() || b.Length() > kKidSlotFrames || b.Length() < 4 * kTuneWinFrames)
             return false;
+        const bool pitched = m.has_pitch && !m.chord && m.pitch_freq > 0.f;
         if(temp)
-            return temp_waiting_ && !recording_ && !TempLong() && !prerolling_;
-        return m.source == KidSlotSource::MIC && m.file_frames == 0;
+            return temp_waiting_ && !recording_ && !TempLong() && !prerolling_
+                   && (pitched || TempMelodyPending());
+        return pitched && m.source == KidSlotSource::MIC && m.file_frames == 0;
     }
     inline bool TuneFresh(const KidBuffer& b, const KidSlotMeta& m) const
     {
@@ -2335,9 +2349,36 @@ public:
         }
         if(!tune_mk_on_)
         {
+            if(temp && TempMelodyPending())
+            {
+                // controls-81: a take with no one pitch, read note by note.
+                // Sung: its most held note is its pitch (the next pass reads
+                // it again as a pitched take). Not: it stays as it was, no
+                // tuning.
+                float home = 0.f;
+                const int held = TuneFinish(b, 0.f, &home);
+                melody_pend_ = false;
+                if(held >= 2 && home > 0.f)
+                {
+                    KidSlotMeta& tm = temp_meta_;
+                    const float near = roundf(home);
+                    tm.has_pitch = true;
+                    tm.chord = 0;
+                    tm.pitch_freq = 440.f * powf(2.f, (home - 69.f) / 12.f);
+                    tm.pitch_cents = 100.f * (home - near);
+                    melody_count_++;
+                    MarkTakeNote();
+                }
+                for(size_t e = 0; e < kKidTuneSteps; e++) b.tune[e] = 0;
+                b.tune_f0 = tune_job_f0_; // a new pitch: read again
+                b.tune_gen = tune_job_gen_;
+                b.tune_ok = 0;
+                tune_buf_ = nullptr;
+                return;
+            }
             // controls-80: sung (two notes or more, one after another):
             // its pitch marks next, a few a pass, while tune_m_ still
-            // holds its notes.
+            // holds its notes. controls-81: each held about 0.2 s.
             if(TuneFinish(b, tune_meta_->pitch_freq) >= 2 && b.marks != nullptr)
             {
                 tune_mk_on_ = true;
@@ -2380,10 +2421,18 @@ public:
         tune_buf_ = nullptr;
     }
     // Notes from the windows, then each table step's cents.
-    int TuneFinish(KidBuffer& b, float f0)
+    // controls-81 (Steve Dec 17: "Do the sung fix"): returns how many
+    // different notes are each held about 0.2 s (5 windows) or more; two
+    // or more is singing. *home: the most held one's MIDI note. Gaps
+    // inside a note (a breath, a rough patch) take the note's pitch, so
+    // the whole note moves with the key.
+    static constexpr int kSungHeldWin = 5;
+    int TuneFinish(KidBuffer& b, float f0, float* home = nullptr)
     {
-        int notes = 0;          // controls-80: notes one after another
-        float last_med = -100.f;
+        int held = 0;           // controls-81: distinct notes held 0.2 s
+        float held_med[8];
+        int home_cnt = 0;
+        if(home != nullptr) *home = 0.f;
         const int nw = (int)tune_nw_;
         float* m = tune_m_;
         // A lone window far from both neighbours (an octave slip): dropped.
@@ -2391,7 +2440,9 @@ public:
             if(m[w] > 0.f && m[w - 1] > 0.f && m[w + 1] > 0.f && fabsf(m[w] - m[w - 1]) > 1.f
                && fabsf(m[w] - m[w + 1]) > 1.f && fabsf(m[w - 1] - m[w + 1]) < .5f)
                 m[w] = 0.f;
-        const float base = 69.f + 12.f * log2f(f0 / 440.f);
+        // controls-81: no pitch for the whole take yet (a melody): the A440
+        // grid, worked out again once its home note is its pitch.
+        const float base = f0 > 0.f ? 69.f + 12.f * log2f(f0 / 440.f) : 69.f;
         // Runs: a note goes on while the pitch stays within 3/4 of a
         // semitone of its mean so far, across gaps of up to 2 windows.
         int8_t* step = tune_step_; // per window: the note's cents, or 127 = none
@@ -2407,8 +2458,15 @@ public:
                 for(int w = rs; w < end; w++) if(m[w] > 0.f) v[k++] = m[w];
                 for(int i = 1; i < k; i++) { const float t = v[i]; int j = i; while(j > 0 && v[j - 1] > t) { v[j] = v[j - 1]; j--; } v[j] = t; }
                 const float med = (k & 1) ? v[k / 2] : .5f * (v[k / 2 - 1] + v[k / 2]);
-                if(fabsf(med - last_med) >= .75f) notes++;
-                last_med = med;
+                if(cnt >= kSungHeldWin)
+                {
+                    bool fresh = true;
+                    for(int h = 0; h < held && h < 8; h++)
+                        if(fabsf(held_med[h] - med) < .75f) fresh = false;
+                    if(fresh && held < 8) held_med[held++] = med;
+                    if(cnt > home_cnt && home != nullptr) { home_cnt = cnt; *home = med; }
+                }
+                for(int w = rs; w < end; w++) if(m[w] <= 0.f) m[w] = med; // controls-81
                 const float x = med - base; // the whole take's step is already in
                 float c = 100.f * (roundf(x) - x);
                 c = c > 50.f ? 50.f : (c < -50.f ? -50.f : c);
@@ -2451,7 +2509,7 @@ public:
             if(b.note != nullptr) b.note[e] = -1;
             b.tune[e++] = hold;
         }
-        return notes;
+        return held;
     }
     // controls-80: pitch marks, one a period of the voice where tune_m_
     // has a note (each found by lining the next period up with the last),
@@ -11069,6 +11127,8 @@ private:
     uint32_t tune_mk_i_ = 0, tune_mk_top_ = 0;
     int64_t tune_mk_cur_ = 0, tune_mk_lm_ = -1;
     uint32_t tune_mk_n_ = 0, sung_done_ = 0;
+    bool melody_pend_ = false;      // controls-81: a pitchless take waits for its note read
+    uint32_t melody_pend_gen_ = 0, melody_count_ = 0;
     float hann_[258] = {}; // controls-80: half a raised cosine, 0 to 1
     float tune_m_[kKidSlotFrames / kTuneWinFrames + 1] = {};
     int8_t tune_step_[kKidSlotFrames / kTuneWinFrames + 1] = {};
