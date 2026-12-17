@@ -8047,7 +8047,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-81";
+    static constexpr const char* kKidFwTag = "controls-82";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -8727,7 +8727,10 @@ public:
             {
                 voice.sus = false;
                 const int idx = voice.is_temp ? (int)kKidNumSlots : voice.slot;
-                if(idx >= 0 && idx <= (int)kKidNumSlots && (voice.speed >= 0.f || voice.psola))
+                // controls-82 (Steve Dec 17: "singing should repeat whole
+                // sample, not sustain"): a sung take held replays the whole
+                // take from its start (RenderPsola), never a tail loop.
+                if(idx >= 0 && idx <= (int)kKidNumSlots && voice.speed >= 0.f && !voice.psola)
                 {
                     const KidSustain& c = sus_cache_[idx][sus_active_[idx]];
                     const bool same = c.gen == voice.src->gen
@@ -9472,6 +9475,18 @@ private:
         if(voice.oneshot && !voice.held && voice.tail_frames > 0.f && to_end < voice.tail_frames)
         {
             const float gg = to_end / voice.tail_frames;
+            *l *= gg;
+            *r *= gg;
+        }
+        // controls-82: held, the whole take repeats; a short fade at each
+        // end of it, so the seam doesn't click.
+        if(voice.oneshot && voice.held)
+        {
+            const float seam = kKidLoopSeamSec * sr_;
+            const float from_start = (float)(voice.pos - start);
+            float gg = to_end < seam ? to_end / seam : 1.f;
+            if(voice.wrapped && from_start < seam) gg = fminf(gg, from_start / seam);
+            gg = gg < 0.f ? 0.f : gg;
             *l *= gg;
             *r *= gg;
         }

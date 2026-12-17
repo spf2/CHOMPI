@@ -4918,6 +4918,37 @@ static void Controls81Sung(){
   hz = 220.f; RecordWith(ToneAt, 1300); Wait(3000);
   Check(eng->TempWaiting() && !eng->TempSung(), "one held note: not sung");
 }
+// controls-82 (Steve Dec 17: "singing should repeat whole sample, not
+// sustain"): a held key on a sung take replays the whole take.
+static void Controls82SungHold(){
+  printf("--- controls-82: a held sung take repeats from its start ---\n");
+  MakeVoice81();
+  PowerOn(false);
+  RecordWith(Voice81At, 5300); Wait(6000);
+  Check(eng->TempWaiting() && eng->TempSung(), "(a sung take)");
+  std::vector<float> c; cap = &c;
+  Press(Key(6));
+  bool psola = false, sus = false, wrapped = false; double top = 0, after = 1e18, st = 0, en = 0; size_t wrap_at = 0;
+  for(int i = 0; i < 12000; i++){ Wait(1);
+    int vi = -1; for(size_t k = 0; k < kKidMaxPoly; k++) if(eng->voices_[k].active && eng->voices_[k].is_temp){ vi = (int)k; break; }
+    if(vi < 0) break; const auto& v = eng->voices_[vi];
+    psola = psola || v.psola; sus = sus || v.sus; st = v.start_frame; en = v.end_frame;
+    if(!wrapped && v.wrapped){ wrapped = true; wrap_at = c.size(); after = v.pos; }
+    if(!wrapped) top = std::max(top, v.pos); }
+  Release(Key(6)); Wait(300); cap = nullptr;
+  printf("  take %.2f to %.2f s; before the repeat up to %.2f s, then back at %.2f s\n", st / 48000., en / 48000., top / 48000., after / 48000.);
+  Check(psola && !sus, "held: no tail loop on a sung take");
+  Check(wrapped && top > en - 4800 && after < st + 4800, "it plays to its end, then from its start again");
+  float e1 = 0.f, e2 = 0.f; const size_t span = 48000;
+  if(wrap_at > span && wrap_at + span < c.size()){
+    for(size_t i = 0; i < span; i++){ e2 += c[wrap_at + i] * c[wrap_at + i]; }
+    size_t o = 0; while(o < c.size() && fabsf(c[o]) < .02f) o++;
+    for(size_t i = 0; i < span && o + i < c.size(); i++) e1 += c[o + i] * c[o + i]; }
+  printf("  first second %.4f, first second again %.4f\n", sqrtf(e1 / span), sqrtf(e2 / span));
+  Check(e2 > e1 * .3f, "the second time round, the start is heard again");
+  float jmp = 0.f; for(size_t i = (wrap_at > 960 ? wrap_at - 960 : 1); i < wrap_at + 960 && i < c.size(); i++) jmp = fmaxf(jmp, fabsf(c[i] - c[i - 1]));
+  Check(jmp < .08f, "no click at the seam");
+}
 static void Controls81Jump(){
   printf("--- controls-81: knob 2 under blue, a beat a click, and the hit heard at once ---\n");
   PowerOn(false);
@@ -5408,6 +5439,7 @@ int main(){
   if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81R")){ Controls81Repeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY82H")){ Controls82SungHold(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81P")){ LoopPads(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81E")){ Controls81Echo(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5461,7 +5493,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung(); Controls81Jump(); Controls81Echo(); Controls81Repeat(); Controls81Save();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung(); Controls81Jump(); Controls81Echo(); Controls81Repeat(); Controls81Save(); Controls82SungHold();
   Layers45();
   Controls46();
   TrimLights();
