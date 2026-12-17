@@ -1127,6 +1127,15 @@ namespace chompi
                     // quick white blink, heard or not (a paused loop).
                     reset_flash_until_[encoderID] = daisy::System::GetNow() + kStepFlashMs;
                     reset_flash_len_[encoderID] = kStepFlashMs;
+                    // controls-81 (Steve Dec 17: "i can't hear anything
+                    // moving around"; "Add the jump to 81"): a quarter
+                    // second after the last knob 2 step, the loop jumps to a
+                    // beat before the hit, so it is heard landing at once.
+                    if(encoderID == 1)
+                    {
+                        hit_jump_at_ = daisy::System::GetNow() + kHitJumpMs;
+                        hit_jump_layer_ = L;
+                    }
                 }
                 return true;
             }
@@ -1639,10 +1648,20 @@ namespace chompi
                     int seg = -1;
                     float frac = 0.f;
                     FxDialAmounts(enc_values_[3], a, &seg, &frac);
+                    const int es0 = engine_->EchoStep(engine_->GetFxAmount(kFxEcho));
                     for(int p = 0; p < kFxPages; p++)
                     {
                         fx_amount_pos_[p] = a[p];
                         engine_->SetFxAmount(p, a[p]);
+                    }
+                    // controls-81 (Steve Dec 17: "fx knob should stretch the
+                    // echo the more you turn"): the echo's time steps with
+                    // its amount; each step blinks the knob white.
+                    const int es1 = engine_->EchoStep(engine_->GetFxAmount(kFxEcho));
+                    if(es0 >= 0 && es1 >= 0 && es0 != es1)
+                    {
+                        reset_flash_until_[3] = daisy::System::GetNow() + kStepFlashMs;
+                        reset_flash_len_[3] = kStepFlashMs;
                     }
                     fx_page_ = seg < 0 ? 0 : FxDial(seg).page;
                     engine_->SetFxPage(fx_page_);
@@ -2113,6 +2132,13 @@ namespace chompi
         {
             const uint32_t now = now_;
             TickSettle();
+            // controls-81: the knob 2 hit audition (see the turn handler).
+            if(hit_jump_at_ != 0 && (int32_t)(now - hit_jump_at_) >= 0)
+            {
+                hit_jump_at_ = 0;
+                if(loop_held_ && engine_->IsLoopPlaying())
+                    engine_->CueLayerHit(hit_jump_layer_);
+            }
             // controls-57: a hands-free take over a loop is over (or the
             // arm ended): the loop comes back from the top.
             if(hf_resume_ && !engine_->IsHandsFreeArmed() && !engine_->IsRecording())
@@ -5305,7 +5331,10 @@ namespace chompi
         int trim_acc_[2] = {0, 0};        // controls-78: knob 2/3 clicks toward a beat
         static const uint32_t kTrimShowMs = 1500;
         static const int kBarsClicks = 3;
-        static const int kBeatClicks = 2; // controls-80: knob 2 under blue
+        static const int kBeatClicks = 1; // controls-81 (Steve Dec 17: "Add the jump to 81"): a beat a click (80: 2)
+        static const uint32_t kHitJumpMs = 250; // controls-81: after the last knob 2 step, hear the hit land
+        uint32_t hit_jump_at_ = 0;        // controls-81: when to jump the loop to the moved hit (0: none)
+        int hit_jump_layer_ = -1;
         static constexpr float kDropShare = .2f; // under 20% of its sound plays
         // controls-44: no loop, or one paused (not armed, recording or playing).
         bool LoopStopped() const { return engine_->IsLoopEmpty() || engine_->IsLoopPaused(); }

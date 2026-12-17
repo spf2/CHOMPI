@@ -688,6 +688,14 @@ enum class KidRecordSource : uint8_t { MIC, LINE_IN, RESAMPLE };
 // controls-80 (Steve Dec 17: "the echo is too weak"): the echo's repeats,
 // CHOMPI's (times the amount) and the layers' shared echo (out of it).
 static constexpr float kKidWarbleTop = .85f;   // controls-80: the dial's strongest warble, full depth
+// controls-81 (Steve Dec 17: "fx knob should stretch the echo the more you
+// turn so you can dial in the right echo"): the echo's time steps with
+// its amount, on the beat: a 16th, an 8th, a dotted 8th, a beat, two
+// beats (those that fit the 1 s line). The amount's range (0..its dial
+// top) is cut into that many equal zones.
+static constexpr float kKidEchoBeats[5] = {.25f, .5f, .75f, 1.f, 2.f};
+static constexpr float kKidEchoTop = .85f;      // the dial's echo at its strongest
+static constexpr float kKidEchoXfadeSec = .03f; // a new time crossfades in, no pitch glide
 static constexpr float kKidEchoWet = .8f;      // was .5
 static constexpr float kKidLayerEchoOut = .8f; // was .5
 enum : int { kFxEcho = 0, kFxWarble = 1, kFxReverb = 2, kFxLofi = 3, kFxFilter = 4, kFxPages = 5 };
@@ -1428,6 +1436,75 @@ public:
         ldel_ok_ = true;
         SetDelayTime(delay_time_);
     }
+    // controls-81: the beat the echo steps on: the loop's, else the tempo.
+    inline size_t EchoBeatFrames() const
+    {
+        if(!loop_.Empty() && loop_bf_ > 0) return loop_bf_;
+        return BeatFrames(tempo_bpm_);
+    }
+    // How many of the echo's steps fit the delay line at this beat.
+    inline int EchoZones() const
+    {
+        const size_t bf = EchoBeatFrames();
+        int n = 0;
+        while(n < 5 && (float)bf * kKidEchoBeats[n] <= (float)(kKidDelayFrames - 4)) n++;
+        return n < 1 ? 1 : n;
+    }
+    // The step an echo amount sits on (-1: no echo).
+    inline int EchoStep(float a) const
+    {
+        if(a <= .001f) return -1;
+        const int n = EchoZones();
+        const int z = (int)(a * (1.f / kKidEchoTop) * (float)n);
+        return z < 0 ? 0 : (z >= n ? n - 1 : z);
+    }
+    // Its time, in frames (fits the line).
+    inline float EchoFrames(float a) const
+    {
+        const int z = EchoStep(a);
+        if(z < 0) return delay_time_ * sr_;
+        const float f = (float)EchoBeatFrames() * kKidEchoBeats[z];
+        return fminf(fmaxf(f, 64.f), (float)(kKidDelayFrames - 4));
+    }
+    // Main loop: CHOMPI's echo and the loop's shared echo follow their
+    // amounts (the loop's: its strongest layer echo). The ISR crossfades
+    // to a new time over 30 ms, so a step never glides in pitch.
+    KID_SMALL void PollEchoTime()
+    {
+        chompi_tap_.want = EchoFrames(fx_amount_[kFxEcho]);
+        float mx = 0.f;
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            const float a = lfx_[BufIdx(lvl_mem_[i])].amt[kFxEcho];
+            if(a > mx) mx = a;
+        }
+        loop_tap_.want = EchoFrames(mx);
+    }
+    struct EchoTap { volatile float want = 0.f; float cur = 0.f, old = 0.f, x = 1.f; };
+    // ISR: one read of an echo line at its tap's time, crossfading from
+    // the old time when it has just stepped.
+    inline InterpolatedDelayLine::AudioSample TapRead(InterpolatedDelayLine& d, EchoTap& t, float xstep)
+    {
+        if(t.x >= 1.f && t.want > 0.f && t.want != t.cur)
+        {
+            t.old = t.cur > 0.f ? t.cur : t.want;
+            t.cur = t.want;
+            t.x = 0.f;
+        }
+        const float c = t.cur > 0.f ? t.cur : delay_time_ * sr_;
+        InterpolatedDelayLine::AudioSample a = d.Read(c);
+        if(t.x < 1.f)
+        {
+            const InterpolatedDelayLine::AudioSample o = d.Read(t.old);
+            const float x = t.x;
+            a.l = (int16_t)((float)o.l * (1.f - x) + (float)a.l * x);
+            a.r = (int16_t)((float)o.r * (1.f - x) + (float)a.r * x);
+            t.x = fminf(1.f, t.x + xstep);
+        }
+        return a;
+    }
+    inline float GetChompiEchoSec() const { return chompi_tap_.cur / sr_; }
+    inline float GetLoopEchoSec() const { return loop_tap_.cur / sr_; }
     // Echo delay time, seconds (0.1..1, default 0.375). Set by holding
     // knob 4 and turning it on the echo page; live — the delay line
     // retunes as you turn. Session-only (resets to 0.375 s at boot).
@@ -2180,6 +2257,7 @@ public:
         if(loop_state_ == KidLoopState::OVERDUBBING && od_done_)
             StopOverdub(); // controls-53: the layer closed: fold it, it plays
         PollLayerEdit();   // controls-53: a layer being shortened
+        PollEchoTime();    // controls-81: the echo's time follows its amount
         PollShift();       // controls-79: a layer's pitch
         if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
         {
@@ -4579,6 +4657,7 @@ public:
         if(!any) return false;
         if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
         mix_fb_ = mx * .6f;
+        mix_del_.SetDelay(EchoFrames(mx)); // controls-81: the time it plays at
         MixdownLoop(loop_mix_mem_, true);
         mix_lvl_ = -1;
         // controls-37: the job borrows the loop's reverb, so the ISR
@@ -5219,6 +5298,46 @@ public:
     // controls-81 (Steve Dec 17: "rule: if not active, they should be
     // dark"): whether knob 2 / knob 3 can move this layer at all (its
     // lights go dark when not).
+    // controls-81 (Steve Dec 17: "i can't hear anything moving around";
+    // "Add the jump to 81"): knob 2 under blue moved layer i: the loop
+    // jumps to a beat before its hit (the first frame at half the window's
+    // peak), in the pass now playing, so the hit is heard landing at once
+    // against the other layers. Backwards: a beat after it. The ISR dips
+    // the loop out for 5 ms around the jump, so it never clicks.
+    KID_SMALL bool CueLayerHit(int i)
+    {
+        if(loop_state_ != KidLoopState::PLAYING || loop_pause_pending_ || jump_to_ >= 0) return false;
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln) || take == 0 || ln == 0) return false;
+        const size_t wid = LoopWidth(), beat = bar / 4;
+        if(wid == 0 || beat == 0) return false;
+        const int16_t* x = lvl_mem_[i] + loop_start_frame_ * 2;
+        const size_t n = ln < wid ? ln : wid;
+        int pk = 0;
+        for(size_t o = 0; o < n; o += 4)
+        {
+            const size_t f = (lo + o) % take;
+            const int v = abs((int)x[f * 2]) + abs((int)x[f * 2 + 1]);
+            if(v > pk) pk = v;
+        }
+        if(pk < 66) return false; // silent (under -60 dBFS)
+        size_t hit = 0;
+        for(size_t o = 0; o < n; o += 4)
+        {
+            const size_t f = (lo + o) % take;
+            if((abs((int)x[f * 2]) + abs((int)x[f * 2 + 1])) * 2 >= pk) { hit = o; break; }
+        }
+        // The repeat of the layer that plays in this pass of the loop.
+        const size_t cur = loop_pos_ > (double)loop_start_frame_ ? (size_t)(loop_pos_ - (double)loop_start_frame_) % wid : 0;
+        size_t at = (cur / n) * n + hit;
+        if(at >= wid) at = hit;
+        const bool rev = GetLoopReverse();
+        at = rev ? (at + beat) % wid : (at + wid - beat % wid) % wid;
+        jump_to_ = (int32_t)(loop_start_frame_ + at);
+        hit_jumps_++;
+        return true;
+    }
+    inline uint32_t HitJumps() const { return hit_jumps_; }
     KID_SMALL bool CanMoveLayerStart(int i) const
     {
         size_t bar = 0, take = 0, lo = 0, ln = 0;
@@ -9895,6 +10014,20 @@ private:
             }
             if(loop_pos_ >= end) loop_pos_ = end - 1.f;
         }
+        // controls-81: a knob 2 hit audition: out 5 ms, jump, back in.
+        if(jump_to_ >= 0)
+        {
+            jump_g_ -= kJumpStep;
+            if(jump_g_ <= 0.f)
+            {
+                jump_g_ = 0.f;
+                if((size_t)jump_to_ >= loop_start_frame_ && (size_t)jump_to_ < loop_end_frame_)
+                    loop_pos_ = (double)jump_to_;
+                jump_to_ = -1;
+            }
+        }
+        else if(jump_g_ < 1.f)
+            jump_g_ = std::min(1.f, jump_g_ + kJumpStep);
         const double fpos = loop_pos_ < 0.0 ? 0.0
                           : (loop_pos_ > (double)(len - 1) ? (double)(len - 1) : loop_pos_);
         const size_t ipos = (size_t)fpos;
@@ -10015,10 +10148,11 @@ private:
             const float pk = g * (fabsf(sl) + fabsf(sr)) * .5f;
             if(pk > buf_peak_[b]) buf_peak_[b] = pk;
         }
-        nl *= (1.f / 32768.f);
-        nr *= (1.f / 32768.f);
+        nl *= jump_g_ * (1.f / 32768.f);
+        nr *= jump_g_ * (1.f / 32768.f);
         *l = nl;
         *r = nr;
+        el *= jump_g_; er *= jump_g_; rl *= jump_g_; rr *= jump_g_;
         if(lsend_n_ < 64)
         {
             lsend_l_[lsend_n_] = el;
@@ -10203,12 +10337,13 @@ private:
         lbus_on_ = true;
         daisysp::fonepole(lbus_lvl_, lbus_target_, .002f);
         const float fb = lbus_lvl_ * .6f;
+        const float xstep = 1.f / (kKidEchoXfadeSec * sr_);
         const float out = loop_vol_ * kKidLayerEchoOut; // controls-80: was .5
         for(size_t i = 0; i < size; i++)
         {
             const float sl = i < lsend_n_ ? lsend_l_[i] : 0.f;
             const float sr = i < lsend_n_ ? lsend_r_[i] : 0.f;
-            const InterpolatedDelayLine::AudioSample d = ldel_.Read();
+            const InterpolatedDelayLine::AudioSample d = TapRead(ldel_, loop_tap_, xstep); // controls-81
             const float dl = s162f(d.l), dr = s162f(d.r);
             const float din = (sl + sr) * .5f + dr * fb;
             const InterpolatedDelayLine::AudioSample w = {
@@ -10456,12 +10591,13 @@ private:
         // repeats (wet was e * .5), and the dial reaches further (.85).
         const float fb = e * .6f;
         const float wet = e * kKidEchoWet;
+        const float xstep = 1.f / (kKidEchoXfadeSec * sr_);
         for(size_t i = 0; i < size; i++)
         {
             if(f.on) LayerFxSample(f, l[i], r[i]);
             if(echo)
             {
-                const InterpolatedDelayLine::AudioSample d = del_.Read();
+                const InterpolatedDelayLine::AudioSample d = TapRead(del_, chompi_tap_, xstep); // controls-81
                 const float dl = s162f(d.l), dr = s162f(d.r);
                 const float mono = (l[i] + r[i]) * .5f;
                 const float din = mono + dr * fb;
@@ -11554,6 +11690,7 @@ private:
     // The loop's one echo: each layer sends into it as much as its echo is
     // turned up (a ping-pong delay, as on CHOMPI, without the reverb).
     InterpolatedDelayLine ldel_, mix_del_;
+    EchoTap chompi_tap_, loop_tap_; // controls-81: each echo's time
     bool     ldel_ok_ = false;
     float    lsend_l_[64], lsend_r_[64];
     float    lrsend_l_[64], lrsend_r_[64]; // controls-37: the reverb sends
@@ -11561,6 +11698,10 @@ private:
     float    lrev_target_ = 0.f;
     int32_t  lrev_tail_ = 0;
     bool     lrev_on_ = false;
+    volatile int32_t jump_to_ = -1; // controls-81: the loop frame a knob 2 audition jumps to
+    float    jump_g_ = 1.f;
+    uint32_t hit_jumps_ = 0;
+    static constexpr float kJumpStep = 1.f / 240.f; // 5 ms
     float    lfx_gate_ = 1.f; // controls-57: loop echo/reverb, 0 while paused
     size_t   lsend_n_ = 0;
     float    lbus_lvl_ = 0.f, lbus_target_ = 0.f;

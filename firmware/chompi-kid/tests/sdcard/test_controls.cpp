@@ -3982,14 +3982,13 @@ static void Layers53(){
         "knob 3 left a step: the layer plays 1 bar (the loop stays 2)");
   // controls-80 (Steve Dec 17: "i also like moving to beats btw"): a beat
   // every 2 clicks.
+  // controls-81 (Steve: "Add the jump to 81"): a beat every click.
   Turn(1, -1); Wait(100);
-  Check(eng->GetLayerStartBeat(1) == 0, "controls-80: one click of knob 2 isn't a step yet");
-  Turn(1, -1); Wait(100);
-  Check(eng->GetLayerStartBeat(1) == 1 && eng->GetLayerLenBars(1) == 1, "knob 2 left 2 clicks: it starts a beat into the take (the sound plays a beat sooner)");
+  Check(eng->GetLayerStartBeat(1) == 1 && eng->GetLayerLenBars(1) == 1, "knob 2 left a click (controls-81): it starts a beat into the take (the sound plays a beat sooner)");
   Check(LoopHeard() && page->now_ - page->loop_press_time_ >= KidPage::kLayerShowMs, "(still heard)");
-  Turn(1, 2); Wait(100); Turn(1, 2); Wait(100);
+  Turn(1, 1); Wait(100); Turn(1, 1); Wait(100);
   Check(eng->GetLayerStartBeat(1) == 7, "knob 2 right past the start: round the take to its last beat (the sound a beat later)");
-  Turn(1, -2); Turn(1, -2); Turn(1, -2); Turn(1, -2); Wait(100);
+  Turn(1, -1); Turn(1, -1); Turn(1, -1); Turn(1, -1); Wait(100);
   Check(eng->GetLayerStartBeat(1) == 3, "a quick turn of 4 steps: every step lands, none lost while it dips");
   Tap(KNOB2_SW); Wait(100);
   Check(eng->GetLayerStartBar(1) == 0 && eng->GetLayerStartBeat(1) == 0 && eng->GetLayerLenBars(1) == 1,
@@ -4776,8 +4775,8 @@ static void Controls80TrimLoop(){
   Check(green(2) && green(3), "knobs 2 and 3 light green: they'd act on the loop");
   Turn(2, -3); Wait(100);
   Check(eng->GetLayerLenBars(0) == 1 && eng->GetLayerBars(0) == 1, "knob 3 left a step, no blue held: the layer plays 1 bar");
-  Turn(1, 2); Wait(100);
-  Check(eng->GetLayerStartBeat(0) == 7, "knob 2 right 2 clicks: the sound a beat later");
+  Turn(1, 1); Wait(100);
+  Check(eng->GetLayerStartBeat(0) == 7, "knob 2 right a click: the sound a beat later");
   Tap(KNOB2_SW); Wait(100); Tap(KNOB3_SW); Wait(100);
   Check(eng->GetLayerStartBeat(0) == 0 && eng->GetLayerLenBars(0) == 2, "taps put start and length back");
   Check(eng->IsLoopPlaying(), "(still playing)");
@@ -4818,9 +4817,7 @@ static void Controls81Dark(){
   Check(dark(1), "knob 1 dark: nothing for it to turn");
   const int b0 = eng->GetLayerStartBeat(0);
   Turn(1, 1); Wait(30);
-  Check(green(2) && eng->GetLayerStartBeat(0) == b0, "knob 2 one click: not a step yet, no blink");
-  Turn(1, 1); Wait(30);
-  Check(white(2) && eng->GetLayerStartBeat(0) != b0, "the second click: a beat later, a white blink");
+  Check(white(2) && eng->GetLayerStartBeat(0) != b0, "knob 2 one click (a beat a click): a beat later, a white blink");
   Wait(200);
   Check(green(2), "then green again");
   Turn(2, -3); Wait(30);
@@ -4919,6 +4916,78 @@ static void Controls81Sung(){
   hz = 220.f; RecordWith(ToneAt, 1300); Wait(3000);
   Check(eng->TempWaiting() && !eng->TempSung(), "one held note: not sung");
 }
+static void Controls81Jump(){
+  printf("--- controls-81: knob 2 under blue, a beat a click, and the hit heard at once ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetLoopBars(2);
+  const size_t beat = eng->BeatFrames(100.f);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(200); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Wait(1000); Tap(LOOP); Wait(1200); Press(Key(20)); Wait(150); Release(Key(20)); Wait(6000);
+  Check(eng->GetLoopLayerCount() == 2 && eng->IsLoopPlaying(), "(2 layers playing: a key at the top, a late hit)");
+  Press(PLAY); Wait(200); PickKey(1);
+  const uint32_t j0 = eng->HitJumps();
+  Turn(1, 1); Wait(100);
+  Check(eng->HitJumps() == j0, "a step: no jump while knob 2 may still turn");
+  Turn(1, 1); Wait(150);
+  Check(eng->HitJumps() == j0, "another step 150 ms later: still waiting");
+  // Where the loop lands: a beat before the hit. Listen for the hit.
+  std::vector<float> c; cap = &c;
+  for(int i = 0; i < 200 && eng->HitJumps() == j0; i++) Wait(5);
+  const size_t at = c.size();
+  Wait(1500); cap = nullptr;
+  Check(eng->HitJumps() == j0 + 1, "a quarter second after the last step: the loop jumps");
+  auto rms = [&](size_t a, size_t b){ double e = 0; for(size_t i = a; i < b && i < c.size(); i++) e += c[i] * c[i]; return sqrt(e / (double)(b - a)); };
+  float pk = 0.f; size_t pkat = 0;
+  for(size_t i = at + 2000; i + 480 < c.size(); i += 480){ const float e = (float)rms(i, i + 480); if(e > pk){ pk = e; pkat = i; } }
+  const float dt = (float)(pkat - at) / 48000.f, bt = (float)beat / 48000.f;
+  printf("  the hit %.2f s after the jump (a beat is %.2f s)\n", dt, bt);
+  Check(pk > .01f && dt > bt * .8f && dt < bt * 1.6f, "the moved hit is heard about a beat after the jump");
+  float jmp = 0.f; for(size_t i = (at > 480 ? at - 480 : 1); i < at + 960 && i < c.size(); i++) jmp = fmaxf(jmp, fabsf(c[i] - c[i - 1]));
+  Check(jmp < .05f, "the jump dips out and back in: no click");
+  Release(PLAY); Wait(300);
+  const uint32_t j1 = eng->HitJumps();
+  Turn(1, 1); Wait(600);
+  Check(eng->HitJumps() == j1, "knob 2 with blue let go: no jump");
+}
+static void Controls81Echo(){
+  printf("--- controls-81: knob 4 stretches the echo as it turns ---\n");
+  PowerOn(false);
+  eng->SetTempoBpm(100.f);
+  auto white = [&](){ const float* c = led_pth[4]; return c[0] > .9f && c[1] > .9f && c[2] > .9f; };
+  // From the dry middle, right click by click to the end of the dial.
+  std::vector<float> secs; int blinks = 0;
+  for(int i = 0; i < 140; i++)
+  {
+    Turn(3, 1); Wait(5);
+    if(white()) blinks++;
+    Wait(90);
+    const float e = eng->GetFxAmount(kFxEcho);
+    if(e > .001f){ const float t = eng->GetChompiEchoSec(); if(secs.empty() || fabsf(secs.back() - t) > .001f) secs.push_back(t); }
+  }
+  printf("  echo times:"); for(float t : secs) printf(" %.3f", t); printf(" (%d blinks)\n", blinks);
+  bool up = secs.size() == 4;
+  for(size_t i = 1; i < secs.size(); i++) if(secs[i] <= secs[i - 1]) up = false;
+  Check(up, "Steve Dec 17 (\"stretch the echo the more you turn\"): 4 times, each longer, as the echo turns up (100 BPM: 2 beats don't fit)");
+  Check(secs.size() == 4 && fabsf(secs[0] - .15f) < .002f && fabsf(secs[3] - .6f) < .002f, "a 16th to a beat of 100 BPM (0.15 to 0.6 s)");
+  Check(blinks == 3, "a white blink on each step (3), none in between");
+  Check(fabsf(eng->GetChompiEchoSec() - .6f) < .002f, "(the end of the dial: a beat)");
+  // At 130 BPM two beats fit: 5 steps.
+  eng->SetTempoBpm(130.f); Wait(50);
+  Check(eng->EchoZones() == 5 && fabsf(eng->GetChompiEchoSec() - 120.f / 130.f) < .003f, "at 130 BPM two beats fit the line: the top step is 2 beats");
+  eng->SetTempoBpm(100.f); Wait(50);
+  // A loop's layer echo, under blue: the loop's beat.
+  Turn(3, -200); Wait(100);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
+  Press(PLAY); Wait(100);
+  Turn(3, 200); Wait(200);
+  const float lb = (float)eng->loop_bf_ / 48000.f;
+  Check(eng->GetLayerFx(1, kFxEcho) > .5f && fabsf(eng->GetLoopEchoSec() - lb * (eng->EchoZones() == 5 ? 2.f : 1.f)) < .003f,
+        "a layer's echo turned all the way under blue: the loop's echo on the loop's beat");
+  Release(PLAY); Wait(200);
+}
 static void Controls80Fx(){
   printf("--- controls-80: knob 4 under blue follows the layer ---\n");
   PowerOn(false);
@@ -4960,7 +5029,7 @@ static void Controls78Trim(){
   Turn(2, -3); Wait(100);
   { // controls-80 (Steve Dec 17: "at least flash amber if sample has moved
     // off the loop"): the take is one key at its start; 1 bar of it plays.
-    auto amberOn = [&](int dir){ Turn(1, -2 * dir); int a = 0;
+    auto amberOn = [&](int dir){ Turn(1, -dir); int a = 0;
       for(int t = 0; t < 250; t++){ Wait(1); if(Amber(led_pth[2])) a++; } return a; };
     Check(eng->GetLayerShare(0) > .8f, "(1 bar from the start: the key plays)");
     const int a1 = amberOn(-1);
@@ -5222,6 +5291,8 @@ static void Controls63(){
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY81E")){ Controls81Echo(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5273,7 +5344,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung(); Controls81Jump(); Controls81Echo();
   Layers45();
   Controls46();
   TrimLights();
