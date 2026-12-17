@@ -4779,13 +4779,25 @@ public:
         *take = TakeLen(b);
         *lo = ttake_[b] ? tlo_[b] : 0;
         *ln = BufLen(b);
+        if(len_edit_b_ == b)
+        {
+            // controls-80: a move still dipping out (10 ms): the next click
+            // goes on from where it will be, so a quick turn loses none.
+            *lo = tr_take_ ? tr_lo_ : 0;
+            *ln = len_edit_to_;
+        }
         return *take > 0;
     }
     KID_SMALL bool SetLayerWindow(int i, size_t lo, size_t ln)
     {
         size_t bar = 0, take = 0, olo = 0, oln = 0;
-        if(LoopLocked() || len_edit_b_ >= 0 || !GetLayerWindow(i, &bar, &take, &olo, &oln)) return false;
         const int b = LayerBuf(i);
+        // Locked, unless only by this layer's own move still dipping out.
+        const bool locked = len_edit_b_ == b
+            ? ((store_active_ && lay_store_) || reopen_active_ || reopen_request_slot_ >= 0
+               || bake_kind_ == BakeKind::LOOP || mix_job_ || drop_mem_ != nullptr || want_w_ != 0)
+            : LoopLocked();
+        if(locked || !GetLayerWindow(i, &bar, &take, &olo, &oln)) return false;
         if(prend_b_ == b && prend_done_) return false; // its pitch is swapping in
         if(lo == olo && ln == oln) return true;
         len_edit_b_ = b;
@@ -4796,14 +4808,52 @@ public:
         bmute_[b] = 1; // PollLayerEdit does it once it's silent (10 ms)
         return true;
     }
-    // Knob 2: the start a bar on (dir > 0) or back, round the take.
-    KID_SMALL bool MoveLayerStart(int i, int dir)
+    // Knob 2: the start a beat on (dir > 0) or back, round the take.
+    // controls-80 (Steve Dec 17, placing a single drum hit against a rap
+    // layer: "i also like moving to beats btw"): a beat, not a bar, so a
+    // hit can land on any beat; it stays on the grid.
+    KID_SMALL bool MoveLayerStart(int i, int dir, float* share = nullptr)
     {
         size_t bar = 0, take = 0, lo = 0, ln = 0;
-        if(!GetLayerWindow(i, &bar, &take, &lo, &ln) || take <= bar) return false;
-        lo = (lo + take + (dir > 0 ? bar : take - bar)) % take;
-        lo -= lo % bar;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        const size_t beat = bar / 4;
+        if(beat == 0 || bar % 4 != 0 || take <= beat) return false;
+        lo = (lo + take + (dir > 0 ? beat : take - beat)) % take;
+        lo -= lo % beat;
+        if(share != nullptr) *share = LayerWindowShare(i, lo, ln);
         return SetLayerWindow(i, lo, ln);
+    }
+    // controls-80 (Steve Dec 17: "at least flash amber if sample has moved
+    // off the loop"): how much of the take's sound the window from lo, ln
+    // frames long, plays: its energy there over the whole take's (0..1).
+    // 1 when the window holds the whole take (it repeats past its end), or
+    // when the take is near silent. Every 4th frame, so a 4-bar take is a
+    // ms or two of reading, once a click.
+    KID_SMALL float LayerWindowShare(int i, size_t lo, size_t ln) const
+    {
+        const int b = LayerBuf(i);
+        if(b < 0) return 1.f;
+        const size_t take = TakeLen(b);
+        if(take == 0 || ln >= take) return 1.f;
+        const int16_t* x = lvl_mem_[i] + loop_start_frame_ * 2;
+        double all = 0, in = 0;
+        for(size_t f = 0; f < take; f += 4)
+        {
+            const double v = (double)x[f * 2] + (double)x[f * 2 + 1];
+            const double e = v * v;
+            all += e;
+            // Inside the window: from lo, round the take, for ln frames.
+            if((f + take - lo) % take < ln) in += e;
+        }
+        // Near silent take (under -60 dBFS on average): nothing to lose.
+        if(all < (double)(take / 4) * 4.0 * 32.8 * 32.8) return 1.f;
+        return (float)(in / all);
+    }
+    KID_SMALL float GetLayerShare(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return 1.f;
+        return LayerWindowShare(i, lo, ln);
     }
     // Knob 3: the length up (dir > 0) or down through 1, 2 and 4 bars.
     KID_SMALL bool StepLayerLength(int i, int dir)
@@ -4838,6 +4888,12 @@ public:
         size_t bar = 0, take = 0, lo = 0, ln = 0;
         if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return -1;
         return (int)(lo / bar);
+    }
+    KID_SMALL int GetLayerStartBeat(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln) || bar < 4) return -1;
+        return (int)(lo / (bar / 4));
     }
     KID_SMALL int GetLayerLenBars(int i) const
     {
@@ -7371,7 +7427,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-79";
+    static constexpr const char* kKidFwTag = "controls-80";
     void QueueLog(const char* line)
     {
 #if !KID_LOG

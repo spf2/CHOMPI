@@ -3931,14 +3931,20 @@ static void Layers53(){
   Turn(2, -3); Wait(100);
   Check(eng->GetLayerLenBars(1) == 1 && eng->GetLayerBars(1) == 1 && eng->GetLoopLengthBars() == 2 && eng->IsLoopPlaying(),
         "knob 3 left a step: the layer plays 1 bar (the loop stays 2)");
-  Turn(1, 3); Wait(100);
-  Check(eng->GetLayerStartBar(1) == 1 && eng->GetLayerLenBars(1) == 1, "knob 2 right a step: it starts on the take's second bar");
+  // controls-80 (Steve Dec 17: "i also like moving to beats btw"): a beat
+  // every 2 clicks.
+  Turn(1, 1); Wait(100);
+  Check(eng->GetLayerStartBeat(1) == 0, "controls-80: one click of knob 2 isn't a step yet");
+  Turn(1, 1); Wait(100);
+  Check(eng->GetLayerStartBeat(1) == 1 && eng->GetLayerLenBars(1) == 1, "knob 2 right 2 clicks: it starts a beat into the take");
   Check(LoopHeard() && page->now_ - page->loop_press_time_ >= KidPage::kLayerShowMs, "(still heard)");
-  Turn(1, 3); Wait(100);
-  Check(eng->GetLayerStartBar(1) == 0, "knob 2 again: round the take back to bar 0");
-  Turn(1, 3); Wait(100);
+  Turn(1, -2); Wait(100); Turn(1, -2); Wait(100);
+  Check(eng->GetLayerStartBeat(1) == 7, "knob 2 left past the start: round the take to its last beat");
+  Turn(1, 2); Turn(1, 2); Turn(1, 2); Turn(1, 2); Wait(100);
+  Check(eng->GetLayerStartBeat(1) == 3, "a quick turn of 4 steps: every step lands, none lost while it dips");
   Tap(KNOB2_SW); Wait(100);
-  Check(eng->GetLayerStartBar(1) == 0 && eng->GetLayerLenBars(1) == 1, "a tap on knob 2 puts the start back, the length kept");
+  Check(eng->GetLayerStartBar(1) == 0 && eng->GetLayerStartBeat(1) == 0 && eng->GetLayerLenBars(1) == 1,
+        "a tap on knob 2 puts the start back, the length kept");
   Turn(2, 3); Wait(100); Turn(2, 3); Wait(100);
   Check(eng->GetLayerLenBars(1) == 4 && eng->GetLoopLengthBars() == 4,
         "knob 3 right to 4 bars: the take repeats and the loop grows to 4");
@@ -4433,7 +4439,20 @@ static void Controls78Trim(){
   Check(eng->IsLoopPlaying() && eng->loop_.Length() == 2 * bar, "(a 2-bar first take)");
   Check(eng->GetLoopMaxBars() == 4, "Steve Dec 16 (\"Cap at 4 bars\"): a layer is at most 4 bars");
   Press(PLAY); Wait(100);
-  Turn(1, 3); Wait(100); Turn(2, -3); Wait(100);
+  Turn(2, -3); Wait(100);
+  { // controls-80 (Steve Dec 17: "at least flash amber if sample has moved
+    // off the loop"): the take is one key at its start; 1 bar of it plays.
+    auto amberOn = [&](int dir){ Turn(1, 2 * dir); int a = 0;
+      for(int t = 0; t < 250; t++){ Wait(1); if(Amber(led_pth[2])) a++; } return a; };
+    Check(eng->GetLayerShare(0) > .8f, "(1 bar from the start: the key plays)");
+    const int a1 = amberOn(-1);
+    Check(eng->GetLayerStartBeat(0) == 7 && a1 == 0 && eng->GetLayerShare(0) > .5f,
+          "back a beat: the key still plays on beat 2, no amber");
+    Wait(400); amberOn(1); Wait(400);
+    const int a2 = amberOn(1);
+    Check(eng->GetLayerStartBeat(0) == 1 && a2 > 20 && eng->GetLayerShare(0) < .2f,
+          "on a beat: the key is outside the bar that plays, so knob 2 blinks amber");
+    Wait(400); amberOn(1); Wait(400); amberOn(1); Wait(400); amberOn(1); Wait(400); }
   Release(PLAY); Wait(200);
   Check(eng->GetLayerStartBar(0) == 1 && eng->GetLayerLenBars(0) == 1 && eng->GetLayerBars(0) == 1 && eng->loop_.Length() == bar,
         "bar 2 only: the layer plays 1 bar and the loop shrinks to it");

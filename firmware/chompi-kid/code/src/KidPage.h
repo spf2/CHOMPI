@@ -1071,14 +1071,22 @@ namespace chompi
                 loop_peeled_ = true; // the turn was the gesture: no tap
                 int& acc = trim_acc_[encoderID - 1];
                 acc += turns;
-                if(acc < kBarsClicks && acc > -kBarsClicks)
+                // controls-80: knob 2 a beat every 2 clicks, knob 3 a
+                // length every 3.
+                const int need = encoderID == 1 ? kBeatClicks : kBarsClicks;
+                if(acc < need && acc > -need)
                     return true;
                 const int step = acc > 0 ? 1 : -1;
                 acc = 0;
-                const bool ok = encoderID == 1 ? engine_->MoveLayerStart(L, step)
+                float share = 1.f;
+                const bool ok = encoderID == 1 ? engine_->MoveLayerStart(L, step, &share)
                                                : engine_->StepLayerLength(L, step);
-                if(!ok)
-                    Nope(encoderID == 1 ? 2 : 3, true); // at an end, or nothing to move
+                // controls-80 (Steve Dec 17: "at least flash amber if
+                // sample has moved off the loop"): the move left most of
+                // the layer's sound outside what plays (a drum hit cut
+                // out), so the same amber as a knob end: gone too far.
+                if(!ok || share < kDropShare)
+                    Nope(encoderID == 1 ? 2 : 3, true);
                 return true;
             }
             if(encoderID == 1 || encoderID == 2)
@@ -5047,6 +5055,8 @@ namespace chompi
         int trim_acc_[2] = {0, 0};        // controls-78: knob 2/3 clicks toward a beat
         static const uint32_t kTrimShowMs = 1500;
         static const int kBarsClicks = 3;
+        static const int kBeatClicks = 2; // controls-80: knob 2 under blue
+        static constexpr float kDropShare = .2f; // under 20% of its sound plays
         // controls-44: no loop, or one paused (not armed, recording or playing).
         bool LoopStopped() const { return engine_->IsLoopEmpty() || engine_->IsLoopPaused(); }
         static const uint32_t kSongHoldMs = 3000; // controls-78 (Steve Dec 16: "should be more deliberate gesture. maybe 3s?")
