@@ -718,11 +718,15 @@ static void Knobs(){
     Press(KNOB2_SW); Wait(100); Turn(1, 20);
     Check(page->trim_is_envelope_ && eng->GetTempAttack() > a0 + .001f, "press and turn knob 2: a longer fade in");
     const float* r2 = led_pth[2];
-    Check(r2[0] < .05f && r2[1] > .2f && r2[2] > .2f, "its ring is cyan while pressed");
+    Check(r2[0] < .05f && r2[2] > .2f && r2[2] > 2.f * r2[1], "its ring is blue while pressed (controls-80: not cyan)");
     Release(KNOB2_SW); Wait(100);
     Check(!page->trim_is_envelope_ && fabsf(page->enc_values_[1] - st0) < 1e-4f, "let go: back to the start point, unmoved");
     Turn(1, 3); Wait(100);
     Check(page->enc_values_[1] > st0, "a plain turn trims again");
+    { // controls-80: past the sound's start, amber, not red.
+      Turn(1, 40); Wait(100); const float* c = led_pth[2];
+      Check(c[0] > .5f && c[1] > .2f && c[1] < .7f * c[0] && c[2] == 0.f, "trimmed into the sound: knob 2 amber, not red");
+      Turn(1, -40); Wait(100); }
     Turn(1, -3); Wait(100);
     const uint16_t K3 = (uint16_t)Hardware::SwId::ENC_2_SW;
     Press(K3); Wait(100); Turn(2, 10); Release(K3); Wait(100);

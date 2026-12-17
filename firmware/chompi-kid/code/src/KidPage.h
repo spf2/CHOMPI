@@ -4781,10 +4781,9 @@ namespace chompi
                 }
             }
 
-            // Knobs 2/3: trim page is yellow, both (red past the
-            // detected sound boundary); envelope page is cyan, brightness
-            // = attack/decay. The colours never collide: cyan is not
-            // used on any other knob ring.
+            // Knobs 2/3: blue on CHOMPI's sound (amber past the detected
+            // sound boundary), brightness = how much is trimmed; pressed,
+            // blue with brightness = attack/decay; green on a layer.
             if(TrimOnLoop())
             {
                 // controls-78 (Steve Dec 16: "the lights over them should be
@@ -4813,8 +4812,10 @@ namespace chompi
                 {
                     const float a = kRingFloor + (1.f - kRingFloor) * enc_values_[1];
                     const float d = kRingFloor + (1.f - kRingFloor) * enc_values_[2];
-                    SetPthLedFloat(2, 0.f, a, a); // cyan = attack
-                    SetPthLedFloat(3, 0.f, d, d); // cyan = decay
+                    // controls-80 (Steve Dec 17: "Do that"): the fades act
+                    // on CHOMPI's sound, so blue like its trims, not cyan.
+                    SetPthLedFloat(2, kSampleR * a, kSampleG * a, kSampleB * a); // attack
+                    SetPthLedFloat(3, kSampleR * d, kSampleG * d, kSampleB * d); // decay
                 }
             }
             else
@@ -4857,8 +4858,11 @@ namespace chompi
                 }
                 else
                 {
+                    // controls-80 (Steve Dec 17: "Do that"): past the
+                    // sound's edge is amber, as knob 2's warning on a layer;
+                    // red is recording only.
                     if(start_past)
-                        SetPthLedFloat(2, .96f, .25f, .18f); // red (#f43f2e)
+                        SetPthLedFloat(2, kNopeR, kNopeG, kNopeB);
                     else
                     {
                         // controls-78: blue, CHOMPI's sound's colour.
@@ -4866,7 +4870,7 @@ namespace chompi
                         SetPthLedFloat(2, kSampleR * c, kSampleG * c, kSampleB * c);
                     }
                     if(end_past)
-                        SetPthLedFloat(3, .96f, .25f, .18f); // red (#f43f2e)
+                        SetPthLedFloat(3, kNopeR, kNopeG, kNopeB);
                     else
                     {
                         // Brightness = how much is cut from the end.
