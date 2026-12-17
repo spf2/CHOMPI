@@ -2855,6 +2855,27 @@ namespace chompi
         // Knob 1's home for the current sound: the autotuned speed for a
         // pitched sound (a per-key pad then plays its nearest note),
         // else the centre (1x).
+        // controls-80: knob 1's soft pulse. 1 at home (steady); away from
+        // it a raised cosine between .5 and 1, 1.5 Hz a semitone up rising
+        // to 6 Hz an octave up and beyond, .75 Hz a semitone down falling
+        // to .19 Hz an octave down and beyond. The phase runs on, so a turn changes
+        // the rate without a jump.
+        float Knob1Pulse(float semis)
+        {
+            const uint32_t dt = now_ - knob1_pulse_ms_;
+            knob1_pulse_ms_ = now_;
+            if(semis == 0.f)
+            {
+                knob1_phase_ = 0.f;
+                return 1.f;
+            }
+            const float a = fminf(fmaxf(fabsf(semis), 1.f), 13.f); // past an octave: 6 Hz / .19 Hz
+            const float hz = semis > 0.f ? 1.5f * powf(2.f, (a - 1.f) / 6.f)
+                                         : .75f * powf(2.f, -(a - 1.f) / 6.f);
+            knob1_phase_ += hz * (float)(dt > 100 ? 100 : dt) * .001f;
+            knob1_phase_ -= floorf(knob1_phase_);
+            return .75f + .25f * cosf(6.2831853f * knob1_phase_);
+        }
         float TunedKeysKnob() const
         {
             float base = 0.f;
@@ -4689,29 +4710,54 @@ namespace chompi
             }
             // controls-78: the beat moved to the purple knob's lights;
             // knob 1's light is only the pitch.
+            // controls-80 (Steve Dec 17: "it's inconsisten with our plan to
+            // make blue always sample and green always loop"; "rate of
+            // blinking maybe??"; "soft pulse. we can preserve this binary
+            // on/off blink for those intermediate do something states";
+            // "Add it to 80"): the colour says what knob 1 moves, blue
+            // CHOMPI's sound, green a layer under held blue. Steady at its
+            // home pitch (the in-tune note, or 1x); away from it a soft
+            // pulse, half to full, faster the higher, slower the lower.
+            // No red, no purple: backwards pulses for its speed.
             {
-                // controls-52 (Steve Dec 14: "why is speed knob red?"):
-                // green whenever the sound plays in tune, including the
-                // record-time nudge to the nearest note; blue or red only
-                // once he turns it off that.
-                const float v = enc_values_[0];
-                // controls-68 (Steve Dec 15: "why is anything else turning
-                // red?"): while CHOMPI records or waits hands-free, red is
-                // CHOMPI's alone; knob 1 shows plain green.
-                if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
-                    g = 1.f;
-                else if(v >= KidEngine::kSpeedRevEdge && !KnobOneIsTempo())
+                float semis = 0.f;
+                bool lit = true, layer = false;
+                if(loop_held_)
                 {
-                    const float d = v - TunedKeysKnob();
-                    if(fabsf(d) < .004f || (int32_t)(knob1_green_until_ - now_) > 0) { r = 0.f; g = 1.f; b = 0.f; }
-                    else if(d < 0.f) { r = 0.f; g = .4f; b = 1.f; }
-                    else { r = 1.f; g = 0.f; b = 0.f; }
+                    const int L = TrimLayer();
+                    layer = true;
+                    if(L < 0) lit = false;
+                    else semis = (float)engine_->GetLayerShift(L);
                 }
-                else if((int32_t)(knob1_green_until_ - now_) > 0 && !KnobOneIsTempo())
-                    g = 1.f; // controls-64: landed on a note, backwards
+                else if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
+                    semis = 0.f; // CHOMPI recording: steady blue
+                else if((!engine_->TempWaiting() && !SynthPicked()) || loop_picked_)
+                    lit = false; // knob 1 has nothing to turn
                 else
-                    SpeedColor(v, &r, &g, &b);
-                SetPthLedFloat(1, r, g, b);
+                {
+                    const float v = enc_values_[0];
+                    const float home = TunedKeysKnob();
+                    if(fabsf(v - home) >= .004f && (int32_t)(knob1_green_until_ - now_) <= 0)
+                    {
+                        bool rv = false, hr = false;
+                        const float sp = KidEngine::KnobToSpeed(v, &rv);
+                        const float hs = KidEngine::KnobToSpeed(home, &hr);
+                        if(sp > 0.f && hs > 0.f)
+                            semis = 12.f * log2f(sp / hs);
+                        if(fabsf(semis) < .05f) // backwards at home speed
+                            semis = (v < home) ? -.5f : .5f;
+                    }
+                }
+                if(!lit)
+                    SetPthLedFloat(1, kRingFloor, kRingFloor, kRingFloor);
+                else
+                {
+                    const float l = Knob1Pulse(semis);
+                    if(layer)
+                        SetPthLedFloat(1, kLoopR * l, kLoopG * l, kLoopB * l);
+                    else
+                        SetPthLedFloat(1, kSampleR * l, kSampleG * l, kSampleB * l);
+                }
             }
 
             // Knobs 2/3: trim page is yellow, both (red past the
@@ -4932,7 +4978,7 @@ namespace chompi
             if(now_ < beat_show_until_)
             {
                 const float b = engine_->GetBeatStrength();
-                if(b <= 0.f) SetPthLedFloat(1, kRingFloor, 0.f, 0.f);
+                if(b <= 0.f) SetPthLedFloat(1, kLoopR * kRingFloor, kLoopG * kRingFloor, kLoopB * kRingFloor); // controls-80: no red on knob 1
                 else SetPthLedFloat(1, 0.f, kBeatRingMin + (1.f - kBeatRingMin) * b, 0.f);
             }
 
@@ -4996,6 +5042,8 @@ namespace chompi
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds: CHOMPI then a key with a sound (clear, or keep over it)
         bool     metro_armed_ = false;     // controls-52: count-in from the yellow tap
         uint32_t metro_arm_ms_ = 0;
+        float knob1_phase_ = 0.f;          // controls-80: knob 1's soft pulse
+        uint32_t knob1_pulse_ms_ = 0;
         uint32_t knob1_green_until_ = 0;   // controls-64: landed on a note
         bool     settle_pending_ = false;
         uint32_t settle_at_ = 0;

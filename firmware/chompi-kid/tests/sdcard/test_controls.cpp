@@ -3344,6 +3344,21 @@ static void Signals42(){
 
 // controls-43 (Dec 9): knob 1 reaches 4x for a take in memory, 2x for a
 // long take from the card; at either end it blinks amber and nothing moves.
+// controls-80: knob 1's light, sampled over a stretch: its brightest
+// channel's lowest and highest, and how many times it peaked.
+struct K1Seen { float lo, hi; int peaks; bool red; };
+static K1Seen WatchK1(int ms){
+  K1Seen r{1.f, 0.f, 0, false}; bool low = false;
+  for(int i = 0; i < ms; i++){ Wait(1); const float* c = led_pth[KidPage::kPthKnob1];
+    const float m = std::max(c[0], std::max(c[1], c[2]));
+    if(c[0] > .05f) r.red = true;
+    r.lo = std::min(r.lo, m); r.hi = std::max(r.hi, m);
+    if(m < .85f) low = true;
+    else if(m > .97f && low){ r.peaks++; low = false; } }
+  return r; }
+static bool BlueOnly(const float* c){ return c[2] > .5f && c[0] < .05f && c[1] < .5f * c[2]; }
+static bool SteadyFull(int ms){ const K1Seen k = WatchK1(ms); return k.lo > .95f && !k.red; }
+static bool Pulsing(int ms){ const K1Seen k = WatchK1(ms); return k.lo < .7f && k.hi > .95f && !k.red; }
 static void Octaves43(){
   printf("--- controls-43: knob 1 to 4x in memory, 2x from the card, amber at the ends ---\n");
   PowerOn(false);
@@ -3356,7 +3371,7 @@ static void Octaves43(){
     Turn(0, 1); Wait(100);
     Check(fabsf(eng->GetSpeedMagnitude() - 4.f) < .001f, "and stays at 4x");
     const float* k1 = led_pth[KidPage::kPthKnob1]; Wait(600);
-    Check(k1[0] > .9f && k1[1] < .3f && k1[2] < .05f, "knob 1's light is red up there"); }
+    Check(BlueOnly(k1) && Pulsing(600), "controls-80: up there knob 1 pulses blue, fast (no red)"); }
   // kept at 3x: it plays at 3x after a power cycle
   page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(3.f)); Wait(100);
   KeepOn(6); Wait(2500);
@@ -3701,11 +3716,11 @@ static void SpeedGreen(){
   hz = 224.f; RecordWith(ToneAt, 1300); hz = 220.f; Wait(1500);
   const float* k1 = led_pth[1];
   printf("  knob %.4f, tuned %.4f, light %.2f %.2f %.2f\n", page->enc_values_[0], page->TunedKeysKnob(), k1[0], k1[1], k1[2]);
-  Check(page->enc_values_[0] != .5f && k1[1] > .9f && k1[0] == 0.f && k1[2] == 0.f, "a take nudged in tune: knob 1 green");
+  Check(page->enc_values_[0] != .5f && BlueOnly(k1) && SteadyFull(1500), "a take nudged in tune: knob 1 steady blue (controls-80)");
   Turn(0, 2); Wait(100);
-  Check(k1[1] < .5f, "turned off the note: not green");
+  Check(BlueOnly(k1) && Pulsing(1500), "turned off the note: it pulses");
   Tap(KNOB1_SW); Wait(1500);
-  Check(k1[1] > .9f && k1[0] == 0.f && k1[2] == 0.f, "a tap back in tune: green again");
+  Check(BlueOnly(k1) && SteadyFull(1500), "a tap back in tune: steady again");
 }
 // controls-54 (Steve Dec 14: a new layer with one note "sounds like
 // butthole", fine live, about 6 layers playing). The record tap is before
@@ -4150,30 +4165,30 @@ static void Controls64(){
     const float n0 = Note();
     for(int i = 0; i < 5; i++) Turn(0, 1); // a quick spin, 1.25 notes
     Wait(60);
-    const float spun = Note(); const bool green_turning = GreenOnly(k1);
+    const float spun = Note();
     Wait(600);
-    const float landed = Note(); const bool green = GreenOnly(k1);
+    const float landed = Note(); const bool green = BlueOnly(k1) && k1[2] > .95f;
     printf("  %s: from %.3f, spun to %.3f, landed %.3f\n", mode ? "per-key" : "chromatic", n0, spun, landed);
-    Check(fabsf(spun - n0 - 1.25f) < .1f && !green_turning, mode ? "per-key: while turning it bends freely, no green" : "while turning it bends freely, no green");
-    Check(OnNote() && fabsf(landed - roundf(n0 + 1.25f)) < .05f && green, mode ? "per-key: once it stops it slides to the nearest note, knob 1 green" : "once it stops it slides to the nearest note, knob 1 green");
-    Wait(1200);
-    Check(!GreenOnly(k1) && fabsf(Note() - landed) < .01f, "the green lasts about a second; the note stays");
+    Check(fabsf(spun - n0 - 1.25f) < .1f, mode ? "per-key: while turning it bends freely" : "while turning it bends freely");
+    Check(OnNote() && fabsf(landed - roundf(n0 + 1.25f)) < .05f && green, mode ? "per-key: once it stops it slides to the nearest note, knob 1 steady" : "once it stops it slides to the nearest note, knob 1 steady");
+    Wait(500);
+    Check(Pulsing(1500) && fabsf(Note() - landed) < .01f, "steady for about a second, then it pulses (off home); the note stays");
     Turn(0, -1); Wait(700);
-    Check(fabsf(Note() - (landed - 1.f)) < .05f && GreenOnly(k1), "one slow click down: the next note down, green");
+    Check(fabsf(Note() - (landed - 1.f)) < .05f && BlueOnly(k1) && k1[2] > .95f, "one slow click down: the next note down, steady");
   }
   PowerOn(false);
   hz = 220.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300);
   for(int i = 0; i < 80 && eng->GetSpeedMagnitude() >= .45f; i++) Turn(0, -1);
   { const float sp = eng->GetSpeedMagnitude(); Wait(700);
-    Check(sp < .5f && fabsf(eng->GetSpeedMagnitude() - sp) < 1e-5f && !GreenOnly(led_pth[KidPage::kPthKnob1]),
-          "below half speed nothing moves and no green (no notes there)"); }
+    Check(sp < .5f && fabsf(eng->GetSpeedMagnitude() - sp) < 1e-5f && Pulsing(6000),
+          "below half speed nothing moves; it pulses, slowly (no notes there)"); }
   PowerOn(false);
   hz = 230.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300);
   for(int i = 0; i < 300 && !eng->GetReverse(); i++) Turn(0, -1);
   for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .8f; i++) Turn(0, -1);
   Turn(0, -1); Turn(0, -1); Wait(700);
   { const float n = MiddleCPitch();
-    Check(eng->GetReverse() && fabsf(n - roundf(n)) < .03f && GreenOnly(led_pth[KidPage::kPthKnob1]), "backwards too: it lands on a note, green"); }
+    Check(eng->GetReverse() && fabsf(n - roundf(n)) < .03f && BlueOnly(led_pth[KidPage::kPthKnob1]) && led_pth[KidPage::kPthKnob1][2] > .95f, "backwards too: it lands on a note, steady"); }
   PowerOn(false);
   RecordWith(Noise, 1300); Wait(300);
   { float b; const bool pitched = eng->GetGuideBaseMidi(&b);
@@ -4562,6 +4577,59 @@ static void Controls80Yellow(){
 // controls-80 (Steve Dec 17: "i have nothing on chompi and i'm trying to
 // edit the top loop. i feel like the trim knobs should work", "green when
 // it would operate on a loop; blue when it would operate on a sample").
+// controls-80 (Steve Dec 17: "it's inconsisten with our plan to make blue
+// always sample and green always loop"; "rate of blinking maybe??"; "soft
+// pulse"; "Add it to 80"): knob 1's light is blue on CHOMPI's sound, green
+// on a layer under held blue; steady at home, a soft pulse away from it,
+// faster higher, slower lower. Never red or purple.
+static void Controls80Knob1(){
+  printf("--- controls-80: knob 1 blue or green, a soft pulse for pitch ---\n");
+  const float* k1 = led_pth[KidPage::kPthKnob1];
+  PowerOn(true); Wait(300);
+  { const K1Seen k = WatchK1(300);
+    Check(k.lo > .1f && k.hi < .2f && fabsf(k1[0] - k1[2]) < .01f, "per-key, nothing picked: knob 1 a dim white floor (nothing to turn)"); }
+  PowerOn(false); Wait(300);
+  Check(BlueOnly(k1) && SteadyFull(500), "the tape synth on CHOMPI: steady blue (knob 1 bends it)");
+  hz = 220.f; RecordWith(ToneAt, 1300); Wait(1500);
+  Check(BlueOnly(k1) && SteadyFull(1500), "a sound on CHOMPI, in tune: steady blue");
+  Turn(0, 1); Wait(300); Turn(0, 1); Wait(1500);
+  const K1Seen up = WatchK1(3000);
+  Tap(KNOB1_SW); Wait(1500);
+  Turn(0, -1); Wait(300); Turn(0, -1); Wait(1500);
+  const K1Seen dn = WatchK1(6000);
+  printf("  a note up: %d peaks in 3 s; a note down: %d peaks in 6 s (lows %.2f, %.2f)\n", up.peaks, dn.peaks, up.lo, dn.lo);
+  Check(!up.red && !dn.red && BlueOnly(k1), "no red, either way: blue");
+  Check(up.lo > .45f && up.lo < .6f && dn.lo > .45f && dn.lo < .6f, "a soft pulse: half to full, never dark");
+  Check(up.peaks >= 4 && dn.peaks >= 3 && (float)up.peaks / 3.f > 1.6f * (float)dn.peaks / 6.f,
+        "up it pulses faster than down");
+  Tap(KNOB1_SW); Wait(1500);
+  Check(SteadyFull(800), "a tap: home again, steady");
+  // Backwards: no purple, a pulse.
+  for(int i = 0; i < 300 && !eng->GetReverse(); i++) Turn(0, -1);
+  for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .8f; i++) Turn(0, -1);
+  Wait(1500);
+  Check(eng->GetReverse() && BlueOnly(k1), "backwards: still blue, no purple");
+  Tap(KNOB1_SW); Wait(1500);
+  // Recording: steady blue, not green.
+  Press(CHOMPI); Wait(1500);
+  Check(eng->IsRecording() && BlueOnly(k1) && SteadyFull(300), "CHOMPI recording: knob 1 steady blue");
+  Release(CHOMPI); Wait(1500);
+  // A loop and a layer: green under held blue.
+  Turn(2, -100);
+  eng->SetLoopBars(2);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying(), "(a loop)");
+  Wait(450); Press(PLAY); Wait(300);
+  auto greenish = [&](){ return k1[1] > .5f && k1[0] == 0.f && k1[2] == 0.f; };
+  Check(greenish() && SteadyFull(800), "held blue, the layer at its pitch: steady green");
+  Turn(0, 3); Wait(100);
+  { const K1Seen k = WatchK1(2000);
+    Check(eng->GetLayerShift(0) == 3 && greenish() && k.lo < .7f && k.peaks >= 3 && !k.red, "the layer 3 semitones up: green, pulsing"); }
+  Tap(KNOB1_SW); Wait(300);
+  Check(eng->GetLayerShift(0) == 0 && greenish() && SteadyFull(500), "a tap: back, steady green");
+  Release(PLAY); Wait(600);
+  Check(!greenish(), "blue let go: knob 1 off the layer");
+}
 static void Controls80TrimLoop(){
   printf("--- controls-80: knobs 2/3 on the loop's layer when CHOMPI has nothing ---\n");
   PowerOn(false);
@@ -4897,6 +4965,7 @@ static void Controls63(){
 
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80T")){ Controls80TrimLoop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80Y")){ Controls80Yellow(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80P")){ Controls80Purple(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4944,7 +5013,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1();
   Layers45();
   Controls46();
   TrimLights();
