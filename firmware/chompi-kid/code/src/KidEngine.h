@@ -111,6 +111,8 @@ static constexpr float  kKidSampleRate    = 48000.f;
 static constexpr size_t kKidNumSlots      = 25;
 static constexpr size_t kKidSlotSec       = 7;  // seconds per RAM slot / temp
 static constexpr size_t kKidSlotFrames    = 48000 * kKidSlotSec;
+static constexpr size_t kKidTuneFrames    = 1024; // controls-79: a tuning step
+static constexpr size_t kKidTuneSteps     = kKidSlotFrames / kKidTuneFrames + 1;
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
 static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
 // Loop layers (Dec 4, Steve: hold blue + turn the big knob peels them).
@@ -291,6 +293,12 @@ struct KidBuffer
     // store into the slot), the voice stops reading instead of playing the
     // new data from its old position (garbled audio).
     volatile uint32_t gen = 0;
+    // controls-79: note-by-note tuning, a step for each kKidTuneFrames of
+    // the take (cents, -50..50), good while tune_gen == gen and tune_ok.
+    int8_t* tune = nullptr;
+    volatile uint32_t tune_gen = 0;
+    volatile uint8_t tune_ok = 0;
+    float tune_f0 = 0.f; // the take pitch it was worked out for
 
     void Init(int16_t* m, size_t cap)
     {
@@ -359,6 +367,7 @@ struct KidSlotMeta
     float start_trim = 0.f;
     float end_trim = 0.f;
     bool  has_pitch = false;
+    uint8_t chord = 0;    // controls-79: the pitch is a strummed chord's root (in padding)
     float pitch_freq = 0.f;
     float pitch_cents = 0.f;
     float volume = 1.f;
@@ -390,7 +399,7 @@ struct KidLayerFileHeader
     float    tempo_bpm;
     float    loop_vol;
     uint8_t  fx_pre;
-    uint8_t  reserved8[3];
+    int8_t   shift_c[3];    // controls-79: levels 7-9's pitch (was reserved, 0)
     float    old_fade;      // controls-29..47: the loop fade; not read since
                             // controls-48 (the fade is the levels' age)
     uint8_t  flags;         // bit 0 = auto beat's beat (controls-31)
@@ -398,7 +407,7 @@ struct KidLayerFileHeader
                             // (0 in older files = 1.0)
     uint8_t  beat_str;      // controls-40: auto beat strength x100 + 1
                             // (0 in older files = 75%)
-    uint8_t  reserved10;
+    int8_t   shift_d;       // controls-79: level 10's pitch (was reserved, 0)
     // version 2 (controls-36): each level's own effects, played live
     uint8_t  fx_page[9];    // the page knob 4 last showed for it
     uint8_t  fx_amt[9][5];  // each page's amount x254 + 1 (0 = none),
@@ -417,18 +426,27 @@ struct KidLayerFileHeader
     // repeating, so older firmware reads it as before.)
     uint8_t  len_code[10];
     uint8_t  head_code[10];
-    uint8_t  reserved3[4];
+    int8_t   shift_a[4];    // controls-79: levels 1-4's pitch, semitones (was reserved, 0)
     // version 4 (controls-78): each level's trim, in beats of the loop:
     // its whole take and the part that plays (trim_hi 0 = not trimmed).
     uint8_t  take_beats[10];
     uint8_t  trim_lo[10];
     uint8_t  trim_hi[10];
-    uint8_t  reserved4[2];
+    int8_t   shift_b[2];    // controls-79: levels 5-6's pitch
 };
 static_assert(sizeof(KidLayerFileHeader) == 192, "layer file header is 192 bytes");
 static constexpr size_t kKidLayerHdrV1 = 64;  // version 1 files: the first 64
 static constexpr size_t kKidLayerHdrV2 = 128; // version 2 files: the first 128
 static constexpr size_t kKidLayerHdrV3 = 160; // version 3 files: the first 160
+// controls-79: level i's pitch shift, in the bytes that were reserved (so
+// older files read as no shift).
+inline int8_t& KidHdrShift(KidLayerFileHeader& h, int i)
+{
+    if(i < 4) return h.shift_a[i];
+    if(i < 6) return h.shift_b[i - 4];
+    if(i < 9) return h.shift_c[i - 6];
+    return h.shift_d;
+}
 // Level i's per-level bytes in the header (the tenth is in the v3 tail).
 struct KidLayerHdrLevel { uint8_t* vol; uint8_t* page; uint8_t* amt; uint8_t* bend; };
 inline KidLayerHdrLevel KidHdrLevel(KidLayerFileHeader& h, int i)
@@ -480,6 +498,7 @@ struct KidVoice
     float sus_ls = 0.f, sus_le = 0.f, sus_xf = 0.f, sus_lnk = 0.f, sus_lev = 0.f;
     float sus_step = 0.f, sus_off = 0.f; // controls-70: the slide so far
     float sus_gain = 1.f; // the held tail's slow fade
+    float tmul = 1.f;     // controls-79: the note's tuning, eased
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
     float sus_ph = 0.f; // controls-78: the right side's swing
     float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
@@ -2125,6 +2144,7 @@ public:
         if(loop_state_ == KidLoopState::OVERDUBBING && od_done_)
             StopOverdub(); // controls-53: the layer closed: fold it, it plays
         PollLayerEdit();   // controls-53: a layer being shortened
+        PollShift();       // controls-79: a layer's pitch
         if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
         {
             loop_trim_pending_ = false;
@@ -2159,7 +2179,196 @@ public:
     // (loops are polyphonic — YIN is not run on them). No confident pitch
     // -> has_pitch false, guide neutral, no autotune. The pitch feeds
     // the guide and the autotune (knob 1's starting speed).
-    void RunPitchDetect() { DetectPitch(temp_, &temp_meta_); }
+    void RunPitchDetect()
+    {
+        DetectPitch(temp_, &temp_meta_);
+        if(!temp_meta_.has_pitch && !TempLong()) ReadChordRoot(temp_, &temp_meta_);
+    }
+    // controls-79 (Steve Dec 17: "let's try chord-root reader and autotune
+    // (no ui)"): a take with no note may be a strummed chord. Its root
+    // becomes its pitch, so it is tuned like a note: the keys play the
+    // chord in tune with its root on the key named after it. Only at
+    // record time (a kept key's pitch never changes under it).
+    void ReadChordRoot(const KidBuffer& buf, KidSlotMeta* meta)
+    {
+        const KidChordResult c = KidChordDetect(buf.mem, buf.Length(), sr_, meta->sound_start,
+                                                meta->sound_end, yin_win_);
+        meta->chord = 0;
+        if(!c.found) return;
+        meta->has_pitch = true;
+        meta->chord = 1;
+        meta->pitch_freq = c.freq_hz;
+        meta->pitch_cents = c.cents;
+        chord_count_++;
+    }
+    inline uint32_t ChordCount() const { return chord_count_; }
+
+    // ---- controls-79: note by note (Steve Dec 17, "autotune (no ui)") ----
+    // The whole take is already moved onto its nearest note (a pitch
+    // setting, the audio untouched). Now each note in it is too: its notes
+    // are read every 43 ms, grouped into notes (a new note where the pitch
+    // moves more than 3/4 of a semitone), and each note gets the step that
+    // puts its middle on the grid, kept as a small table beside the take
+    // (a step a 1024 frames). The voice reads the take a touch faster or
+    // slower there, easing between notes; inside a note nothing changes, so
+    // a scoop or vibrato stays his. Nothing rendered: the dry take is what
+    // plays, and the table is worked out again for any pitched take that
+    // turns up in a buffer (a new take, a key brought back, the keys at
+    // power on), a window a main-loop pass. Not for chords, drums, the
+    // unpitched, long takes, loops or layers.
+    void SetTuneMem(int8_t* m)
+    {
+        for(size_t s = 0; s < kKidNumSlots; s++) slots_[s].tune = m + s * kKidTuneSteps;
+        temp_.tune = m + kKidNumSlots * kKidTuneSteps;
+    }
+    static constexpr size_t kTuneMaxWin = kKidSlotFrames / kTuneWinFrames + 1;
+    bool TuneWants(const KidBuffer& b, const KidSlotMeta& m, bool temp) const
+    {
+        if(b.tune == nullptr || b.Empty() || !m.has_pitch || m.chord || m.pitch_freq <= 0.f
+           || b.Length() > kKidSlotFrames || b.Length() < 4 * kTuneWinFrames)
+            return false;
+        if(temp)
+            return temp_waiting_ && !recording_ && !TempLong() && !prerolling_;
+        return m.source == KidSlotSource::MIC && m.file_frames == 0;
+    }
+    inline bool TuneFresh(const KidBuffer& b, const KidSlotMeta& m) const
+    {
+        return b.tune_gen == b.gen && b.tune_f0 == m.pitch_freq;
+    }
+    void PollTune()
+    {
+        if(tune_buf_ == nullptr)
+        {
+            // Next: CHOMPI's take first, then the keys in turn.
+            KidBuffer* pick = nullptr;
+            if(TuneWants(temp_, temp_meta_, true) && !TuneFresh(temp_, temp_meta_))
+            {
+                pick = &temp_;
+                tune_meta_ = &temp_meta_;
+            }
+            else if(!IsLoadingSlots() && !store_active_)
+                for(size_t k = 0; k < kKidNumSlots && pick == nullptr; k++)
+                {
+                    const size_t s = (tune_scan_ + k) % kKidNumSlots;
+                    if(TuneWants(slots_[s], slot_meta_[s], false) && !TuneFresh(slots_[s], slot_meta_[s]))
+                    {
+                        pick = &slots_[s];
+                        tune_meta_ = &slot_meta_[s];
+                        tune_scan_ = (s + 1) % kKidNumSlots;
+                    }
+                }
+            if(pick == nullptr) return;
+            tune_buf_ = pick;
+            tune_job_gen_ = pick->gen;
+            tune_job_f0_ = tune_meta_->pitch_freq;
+            pick->tune_ok = 0;
+            tune_w_ = 0;
+            const size_t len = pick->Length();
+            tune_nw_ = (len - kTuneWinFrames) / kTuneWinFrames + 1;
+            if(tune_nw_ > kTuneMaxWin) tune_nw_ = kTuneMaxWin;
+            return;
+        }
+        KidBuffer& b = *tune_buf_;
+        const bool temp = tune_buf_ == &temp_;
+        if(b.gen != tune_job_gen_ || tune_meta_->pitch_freq != tune_job_f0_
+           || !TuneWants(b, *tune_meta_, temp))
+        {
+            tune_buf_ = nullptr; // it changed under the job: start again
+            return;
+        }
+        if(tune_w_ < tune_nw_)
+        {
+            const size_t ws = tune_w_ * kTuneWinFrames;
+            tune_m_[tune_w_] = ws + kTuneWinFrames <= b.Length()
+                                   ? KidTuneWindow(b.mem, ws, sr_, yin_win_, yin_cmnd_) : 0.f;
+            tune_w_++;
+            return;
+        }
+        TuneFinish(b, tune_meta_->pitch_freq);
+        b.tune_f0 = tune_job_f0_;
+        b.tune_gen = tune_job_gen_;
+        b.tune_ok = 1;
+        tune_done_++;
+        tune_buf_ = nullptr;
+    }
+    // Notes from the windows, then each table step's cents.
+    void TuneFinish(KidBuffer& b, float f0)
+    {
+        const int nw = (int)tune_nw_;
+        float* m = tune_m_;
+        // A lone window far from both neighbours (an octave slip): dropped.
+        for(int w = 1; w + 1 < nw; w++)
+            if(m[w] > 0.f && m[w - 1] > 0.f && m[w + 1] > 0.f && fabsf(m[w] - m[w - 1]) > 1.f
+               && fabsf(m[w] - m[w + 1]) > 1.f && fabsf(m[w - 1] - m[w + 1]) < .5f)
+                m[w] = 0.f;
+        const float base = 69.f + 12.f * log2f(f0 / 440.f);
+        // Runs: a note goes on while the pitch stays within 3/4 of a
+        // semitone of its mean so far, across gaps of up to 2 windows.
+        int8_t* step = tune_step_; // per window: the note's cents, or 127 = none
+        for(int w = 0; w < nw; w++) step[w] = 127;
+        int rs = -1, gap = 0, cnt = 0;
+        float sum = 0.f;
+        auto close = [&](int end) {
+            if(rs >= 0 && cnt >= 2)
+            {
+                float v[kTuneMaxWin];
+                int k = 0;
+                for(int w = rs; w < end; w++) if(m[w] > 0.f) v[k++] = m[w];
+                for(int i = 1; i < k; i++) { const float t = v[i]; int j = i; while(j > 0 && v[j - 1] > t) { v[j] = v[j - 1]; j--; } v[j] = t; }
+                const float med = (k & 1) ? v[k / 2] : .5f * (v[k / 2 - 1] + v[k / 2]);
+                const float x = med - base; // the whole take's step is already in
+                float c = 100.f * (roundf(x) - x);
+                c = c > 50.f ? 50.f : (c < -50.f ? -50.f : c);
+                for(int w = rs; w < end; w++) step[w] = (int8_t)lroundf(c);
+            }
+            rs = -1; cnt = 0; sum = 0.f; gap = 0;
+        };
+        for(int w = 0; w < nw; w++)
+        {
+            if(m[w] <= 0.f)
+            {
+                if(rs >= 0 && ++gap > 2) close(w - gap + 1);
+                continue;
+            }
+            if(rs >= 0 && fabsf(m[w] - sum / (float)cnt) > .75f) close(w - gap);
+            if(rs < 0) rs = w;
+            gap = 0;
+            cnt++;
+            sum += m[w];
+        }
+        close(nw);
+        // Between notes and after the last, the note before holds (its
+        // ring); before the first, the first.
+        int8_t first = 0;
+        for(int w = 0; w < nw; w++) if(step[w] != 127) { first = step[w]; break; }
+        int8_t hold = first;
+        size_t e = 0;
+        for(int w = 0; w < nw; w++)
+        {
+            if(step[w] != 127) hold = step[w];
+            for(size_t k = 0; k < kTuneWinFrames / kKidTuneFrames && e < kKidTuneSteps; k++)
+                b.tune[e++] = hold;
+        }
+        while(e < kKidTuneSteps) b.tune[e++] = hold;
+    }
+    inline uint32_t TuneDoneCount() const { return tune_done_; }
+    inline bool TuneReady(const KidBuffer& b) const { return b.tune_ok && b.tune_gen == b.gen; }
+    // ISR: what a voice's speed is multiplied by at its read position.
+    inline float TuneStep(KidVoice& v) const
+    {
+        const KidBuffer* b = v.src;
+        float want = 1.f;
+        if(b != nullptr && v.stream_ch < 0 && b->tune_ok && b->tune_gen == b->gen)
+        {
+            size_t i = v.pos <= 0.0 ? 0 : (size_t)v.pos / kKidTuneFrames;
+            if(i >= kKidTuneSteps) i = kKidTuneSteps - 1;
+            const float c = (float)b->tune[i];
+            want = 1.f + c * (5.7762265e-4f + c * 1.6682e-7f); // 2^(c/1200)
+        }
+        v.tmul += (want - v.tmul) * kTuneEase;
+        return v.tmul;
+    }
+    static constexpr float kTuneEase = 1.f / 480.f; // ~10 ms between notes
 
     // ---- the live note (controls-43, Dec 9, Steve: "i want live capture
     // to indicate the note captured on the key", chromatic only) ----
@@ -2247,6 +2456,7 @@ public:
     // kid_meta.dat. Main loop only.
     void PollPitchBackfill()
     {
+        PollTune(); // controls-79
         if(IsLoadingSlots() || store_active_)
             return;
         if(!pitch_backfill_started_)
@@ -2346,7 +2556,7 @@ public:
         }
         k->s = (int32_t)st;
         k->e = (int32_t)en;
-        k->f0 = m.has_pitch ? m.pitch_freq : 0.f;
+        k->f0 = (m.has_pitch && !m.chord) ? m.pitch_freq : 0.f; // controls-79: a chord's root is no period
     }
 
     void ComputeSustain(const KidBuffer& b, const KidSustain& key,
@@ -3626,6 +3836,11 @@ public:
         ttake_[BufIdx(dst)] = ttake_[BufIdx(cur)]; // controls-78
         tlo_[BufIdx(dst)] = tlo_[BufIdx(cur)];
         thi_[BufIdx(dst)] = thi_[BufIdx(cur)];
+        {
+            const int8_t sh = pwant_[BufIdx(cur)]; // controls-79: worked out again
+            ClearBufShift(BufIdx(dst));
+            pwant_[BufIdx(dst)] = sh;
+        }
         fx_gen_++;
         lvl_mem_[j] = cur;
         lvl_mem_[0] = dst;
@@ -3984,6 +4199,13 @@ public:
                     tg = TrimMap(tb, ((src >> 1) - (size_t)s0) % blen_[tb], &f);
                     src = (s0 + f) * 2 + (src & 1);
                 }
+                if(ShiftOn(tb) && (long)(src >> 1) >= s0) // controls-79
+                {
+                    float sl = 0.f, sr = 0.f;
+                    ShiftRead(lvl_mem_[i] + s0 * 2, tb, (float)(((src >> 1) - (size_t)s0) % ptake_[tb]), &sl, &sr);
+                    v += g[i] * tg * ((src & 1) ? sr : sl);
+                    continue;
+                }
                 v += g[i] * tg * (float)lvl_mem_[i][src];
             }
             dst[j] = (int16_t)daisysp::fclamp(v, -32768.f, 32767.f);
@@ -4068,8 +4290,18 @@ public:
                 tg *= TrimMap(tb, (sp - loop_start_frame_) % blen_[tb], &tf);
                 sp = loop_start_frame_ + tf;
             }
-            float l = (float)src[sp * 2] * tg;
-            float r = (float)src[sp * 2 + 1] * tg;
+            float l, r;
+            if(ShiftOn(tb) && sp >= loop_start_frame_) // controls-79
+            {
+                ShiftRead(src + loop_start_frame_ * 2, tb, (float)((sp - loop_start_frame_) % ptake_[tb]), &l, &r);
+                l *= tg;
+                r *= tg;
+            }
+            else
+            {
+                l = (float)src[sp * 2] * tg;
+                r = (float)src[sp * 2 + 1] * tg;
+            }
             LayerFxSample(f, l, r);
             l *= g;
             r *= g;
@@ -4509,79 +4741,356 @@ public:
             bexpl_[b] = (uint32_t)L;
         }
     }
-    // ---- controls-78: a layer's trim ---------------------------------------
-    // Steve Dec 16 ("can we maybe bring back the trim knobs for adjusting
-    // layers?", "yeah that works i think"): hold blue, knobs 2/3 move the
-    // start and end of the layer's own take a beat at a time. The part
-    // between plays in its place in the beat, repeating at the shortest of
-    // 1, 2, 4 or 8 bars that holds it; the rest of that is silent. The take
-    // itself is kept whole (blen_ is the played length, ttake_ the take's),
-    // so a trim can always be undone. The loop follows its longest layer.
-    static constexpr size_t kTrimFadeFrames = 240; // 5 ms at a moved edge
-    // Window position o (0..blen_) of a trimmed layer: the take frame that
-    // plays there (*f) and its gain, 0 where it's silent.
+    // ---- controls-79: a layer's start and length ----------------------------
+    // Steve Dec 16 ("i think we mostly just want to change what bar it starts
+    // on?", "knob3 could be length. if we run out of recording we could fill
+    // with looping", "Queue it for 79"): hold blue, knob 2 moves where the
+    // layer's take starts a bar at a time (wrapping round it), knob 3 sets
+    // how long it plays, 1, 2 or 4 bars; past the end of the take it carries
+    // on from its start. The take itself is kept whole (ttake_), so either
+    // can always go back (a tap). The loop follows its longest layer.
+    // (controls-78's beat brackets, with a silent cut part, are gone.)
+    static constexpr size_t kTrimFadeFrames = 240; // 5 ms where the take is cut
+    // The take a layer plays from: its own (once moved), else its length.
+    inline size_t TakeLen(int b) const { return ttake_[b] ? ttake_[b] : BufLen(b); }
+    // Window position o (0..blen_) of a moved layer: the take frame that
+    // plays there (*f) and its gain (a short fade where the take is cut).
     inline float TrimMap(int b, size_t o, size_t* f) const
     {
-        const size_t lt = blen_[b], lo = tlo_[b], hi = thi_[b];
-        const size_t ff = lo + (o + lt - lo % lt) % lt;
-        *f = ff;
-        if(ff >= hi) return 0.f;
-        float g = 1.f;
-        if(lo > 0 && ff - lo < kTrimFadeFrames) g = (float)(ff - lo) * (1.f / kTrimFadeFrames);
-        if(hi < ttake_[b] && hi - ff < kTrimFadeFrames)
-            g = std::min(g, (float)(hi - ff) * (1.f / kTrimFadeFrames));
-        return g;
+        const size_t tk = ttake_[b], ln = blen_[b];
+        *f = (tlo_[b] + o) % tk;
+        if(ln == 0 || ln % tk == 0) return 1.f; // whole takes: no cut
+        if(o < kTrimFadeFrames) return (float)o * (1.f / kTrimFadeFrames);
+        if(o + kTrimFadeFrames > ln) return (float)(ln - o) * (1.f / kTrimFadeFrames);
+        return 1.f;
     }
-    // The layer's take in beats, and its trim (lo..hi beats). False if it
-    // can't be trimmed (no such layer, the loop not in whole bars, or busy).
-    KID_SMALL bool GetLayerTrim(int i, int* beats, int* lo, int* hi) const
+    // The layer's bar, take, start and length in frames. False if it can't
+    // be moved (no such layer, the loop not in whole bars, or busy).
+    KID_SMALL bool GetLayerWindow(int i, size_t* bar, size_t* take, size_t* lo, size_t* ln) const
     {
         const int b = LayerBuf(i);
-        size_t bar = 0;
+        size_t br = 0;
         int mb = 1;
-        LayerGrid(&bar, &mb);
-        if(b < 0 || loop_bf_ == 0 || bar != loop_bf_ * 4 || bfold_[b] > 1) return false;
+        LayerGrid(&br, &mb);
+        if(b < 0 || loop_bf_ == 0 || br != loop_bf_ * 4 || bfold_[b] > 1) return false;
         if(lvl_mem_[i] == lay_overdub_ && loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
             return false;
-        const size_t take = ttake_[b] ? ttake_[b] : BufLen(b);
-        *beats = (int)(take / loop_bf_);
-        *lo = ttake_[b] ? (int)(tlo_[b] / loop_bf_) : 0;
-        *hi = ttake_[b] ? (int)(thi_[b] / loop_bf_) : *beats;
-        return *beats > 0;
+        *bar = br;
+        *take = TakeLen(b);
+        *lo = ttake_[b] ? tlo_[b] : 0;
+        *ln = BufLen(b);
+        return *take > 0;
     }
-    // Which beat of its take the layer plays now, -1 in its silent part.
-    KID_SMALL int GetLayerTakeBeat(int i) const
+    KID_SMALL bool SetLayerWindow(int i, size_t lo, size_t ln)
     {
+        size_t bar = 0, take = 0, olo = 0, oln = 0;
+        if(LoopLocked() || len_edit_b_ >= 0 || !GetLayerWindow(i, &bar, &take, &olo, &oln)) return false;
         const int b = LayerBuf(i);
-        if(b < 0 || loop_bf_ == 0 || loop_end_frame_ <= loop_start_frame_) return -1;
-        const size_t w = LoopWidth(), L = BufLen(b);
-        if(L == 0) return -1;
-        size_t o = (size_t)(GetLayerPosition(i) * (float)w) % L;
-        size_t f = o;
-        if(ttake_[b] && TrimMap(b, o, &f) <= 0.f) return -1;
-        return (int)(f / loop_bf_);
-    }
-    // Move the trim to lo..hi beats of the take. False at the ends.
-    KID_SMALL bool SetLayerTrim(int i, int lo, int hi)
-    {
-        int nb = 0, olo = 0, ohi = 0;
-        if(LoopLocked() || len_edit_b_ >= 0 || !GetLayerTrim(i, &nb, &olo, &ohi)) return false;
-        if(lo < 0 || hi > nb || hi - lo < 1) return false;
-        const int b = LayerBuf(i);
-        const size_t bf = loop_bf_, take = (size_t)nb * bf;
-        size_t lt = take;
-        if(lo > 0 || hi < nb)
-        {
-            lt = 4 * bf; // a bar
-            while(lt < (size_t)(hi - lo) * bf) lt *= 2;
-        }
+        if(prend_b_ == b && prend_done_) return false; // its pitch is swapping in
+        if(lo == olo && ln == oln) return true;
         len_edit_b_ = b;
-        len_edit_to_ = (uint32_t)lt;
-        tr_take_ = (lt == take) && lo == 0 && hi == nb ? 0u : (uint32_t)take;
-        tr_lo_ = (uint32_t)((size_t)lo * bf);
-        tr_hi_ = (uint32_t)((size_t)hi * bf);
+        len_edit_to_ = (uint32_t)ln;
+        tr_take_ = (lo == 0 && ln == take) ? 0u : (uint32_t)take;
+        tr_lo_ = (uint32_t)lo;
+        tr_hi_ = (uint32_t)take;
         bmute_[b] = 1; // PollLayerEdit does it once it's silent (10 ms)
         return true;
+    }
+    // Knob 2: the start a bar on (dir > 0) or back, round the take.
+    KID_SMALL bool MoveLayerStart(int i, int dir)
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln) || take <= bar) return false;
+        lo = (lo + take + (dir > 0 ? bar : take - bar)) % take;
+        lo -= lo % bar;
+        return SetLayerWindow(i, lo, ln);
+    }
+    // Knob 3: the length up (dir > 0) or down through 1, 2 and 4 bars.
+    KID_SMALL bool StepLayerLength(int i, int dir)
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        size_t mbf = 0;
+        int mb = 1;
+        LayerGrid(&mbf, &mb);
+        const int nb = (int)(ln / bar);
+        int to = 0;
+        if(dir > 0) to = nb < 2 ? 2 : (nb < 4 ? 4 : 0);
+        else to = nb > 2 ? 2 : (nb > 1 ? 1 : 0);
+        if(to == 0 || to > mb || (size_t)to * bar > kKidLoopFrames - loop_start_frame_) return false;
+        return SetLayerWindow(i, lo, (size_t)to * bar);
+    }
+    KID_SMALL bool ResetLayerStart(int i)
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        return SetLayerWindow(i, 0, ln);
+    }
+    KID_SMALL bool ResetLayerLength(int i)
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        return SetLayerWindow(i, lo, take);
+    }
+    // For tests and the lights: start bar and length in bars (-1: can't).
+    KID_SMALL int GetLayerStartBar(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return -1;
+        return (int)(lo / bar);
+    }
+    KID_SMALL int GetLayerLenBars(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return -1;
+        return (int)(ln / bar);
+    }
+    KID_SMALL int GetLayerTakeBars(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return -1;
+        return (int)(take / bar);
+    }
+
+    // ---- controls-79: a layer's pitch, its length kept ---------------------
+    // Steve Dec 16 ("now i'm interested in real pitch shift", "let's try it
+    // on the layers under blue press and i'll see how i like it"): hold
+    // blue, knob 1 moves the layer a semitone a click, up to an octave each
+    // way, without changing its length or where its notes fall. The take
+    // stays as recorded (dry); the shift is a setting. It plays as grains of
+    // the take (~11 ms), each read at the new speed and crossfaded with the
+    // one before. Where each grain starts is worked out once, when the knob
+    // settles, so that it carries on from the last one (WSOLA): a small
+    // table per layer, nothing rendered, so it costs no audio memory. Until
+    // the table is ready the layer plays as before; then it dips out and back
+    // (10 ms each way) with the new pitch.
+    static constexpr int kShiftMaxGrains = 1200; // 12 s of take at ~10 ms
+    static constexpr int kShiftMax = 12;          // semitones each way
+    static constexpr uint32_t kShiftSettleMs = 250;
+    static constexpr int kShiftScratch = 1024 + 256;
+    void SetShiftMem(int16_t* m) { pdel_mem_ = m; }
+    inline int16_t* ShiftTable(int b) const { return pdel_mem_ + (size_t)b * kShiftMaxGrains; }
+    inline int16_t* ShiftScratch() const { return pdel_mem_ + (size_t)(kKidLoopLevels + 1) * kShiftMaxGrains; }
+    KID_SMALL int GetLayerShift(int i) const
+    {
+        const int b = LayerBuf(i);
+        return b < 0 ? 0 : pwant_[b];
+    }
+    // True once the layer plays at the pitch asked for.
+    KID_SMALL bool LayerShiftReady(int i) const
+    {
+        const int b = LayerBuf(i);
+        return b < 0 || (pshift_[b] == pwant_[b] && (pshift_[b] == 0 || ptake_[b] == TakeLen(b)));
+    }
+    KID_SMALL bool SetLayerShift(int i, int s)
+    {
+        const int b = LayerBuf(i);
+        if(b < 0 || pdel_mem_ == nullptr || s < -kShiftMax || s > kShiftMax) return false;
+        if(lvl_mem_[i] == lay_overdub_ && loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
+            return false;
+        pwant_[b] = (int8_t)s;
+        pwant_ms_ = daisy::System::GetNow();
+        return true;
+    }
+    // ISR: a shifted layer's frame at take position t (0..take).
+    inline void ShiftRead(const int16_t* x, int b, float t, float* ol, float* orr) const
+    {
+        const float T = (float)ptake_[b];
+        const float H = phop_[b], r = prate_[b];
+        const int K = pgrains_[b];
+        const int16_t* d = ShiftTable(b);
+        int k = (int)(t / H);
+        if(k >= K) k = K - 1;
+        if(k < 0) k = 0;
+        const float lt = t - (float)k * H;
+        const int kp = k > 0 ? k - 1 : K - 1;
+        float a = (float)k * H + (float)d[k] + lt * r;
+        float c = (float)kp * H + (float)d[kp] + (lt + H) * r;
+        while(a >= T) a -= T;
+        while(a < 0.f) a += T;
+        while(c >= T) c -= T;
+        while(c < 0.f) c += T;
+        const size_t tk = ptake_[b];
+        size_t ia = (size_t)a, ic = (size_t)c;
+        if(ia >= tk) ia = tk - 1;
+        if(ic >= tk) ic = tk - 1;
+        const size_t ja = ia + 1 < tk ? ia + 1 : 0, jc = ic + 1 < tk ? ic + 1 : 0;
+        const float fa = a - (float)ia, fc = c - (float)ic;
+        float u = lt / H;
+        if(u > 1.f) u = 1.f;
+        const float w = u * u * (3.f - 2.f * u); // the new grain fades in
+        const float wa0 = w * (1.f - fa), wa1 = w * fa;
+        const float wc0 = (1.f - w) * (1.f - fc), wc1 = (1.f - w) * fc;
+        *ol = (float)x[ia * 2] * wa0 + (float)x[ja * 2] * wa1 + (float)x[ic * 2] * wc0 + (float)x[jc * 2] * wc1;
+        *orr = (float)x[ia * 2 + 1] * wa0 + (float)x[ja * 2 + 1] * wa1 + (float)x[ic * 2 + 1] * wc0
+               + (float)x[jc * 2 + 1] * wc1;
+    }
+    inline bool ShiftOn(int b) const
+    {
+        return pshift_[b] != 0 && ptake_[b] != 0 && ptake_[b] == TakeLen(b);
+    }
+    KID_SMALL bool BufIsLevel(int b) const
+    {
+        for(int i = 0; i < lvl_count_; i++)
+            if(BufIdx(lvl_mem_[i]) == b) return true;
+        return false;
+    }
+    // Main loop: a mono copy of take frames [from, from + n), round it.
+    KID_SMALL void ShiftMono(const int16_t* x, size_t T, long from, int n, int16_t* out) const
+    {
+        long p = from % (long)T;
+        if(p < 0) p += (long)T;
+        for(int j = 0; j < n; j++)
+        {
+            out[j] = (int16_t)(((int)x[p * 2] + (int)x[p * 2 + 1]) >> 1);
+            if(++p >= (long)T) p = 0;
+        }
+    }
+    // Main loop: the next few grains' starts (WSOLA: each one where it best
+    // carries on from the last, within half a grain of its own place).
+    KID_SMALL void ShiftGrains(int n)
+    {
+        const int b = prend_b_;
+        const int16_t* x = lvl_mem_[0];
+        for(int i = 0; i < lvl_count_; i++)
+            if(BufIdx(lvl_mem_[i]) == b) x = lvl_mem_[i];
+        x += loop_start_frame_ * 2;
+        const size_t T = prend_take_;
+        const float H = prend_H_, r = prend_r_;
+        int16_t* sc = ShiftScratch();
+        const int N = 256;
+        int D = (int)(H * .5f);
+        if(D > 384) D = 384;
+        D &= ~3;
+        for(int c = 0; c < n && prend_k_ < prend_K_; c++, prend_k_++)
+        {
+            const int k = prend_k_;
+            if(k == 0 || D < 4)
+            {
+                sc[k] = 0;
+                continue;
+            }
+            const float sprev = (float)(k - 1) * H + (float)sc[k - 1];
+            const long t0 = (long)(sprev + H * r);
+            const long nom = (long)((float)k * H);
+            ShiftMono(x, T, t0, N, shift_a_);
+            ShiftMono(x, T, nom - D, 2 * D + N, shift_c_);
+            int bd = 0;
+            float best = -1e30f;
+            for(int dd = -D; dd <= D; dd += 4) // coarse, a quarter of the points
+            {
+                const int16_t* cc = shift_c_ + (dd + D);
+                float xy = 0.f, yy = 1.f;
+                for(int j = 0; j < N; j += 4)
+                {
+                    const float cv = (float)cc[j];
+                    xy += (float)shift_a_[j] * cv;
+                    yy += cv * cv;
+                }
+                const float s = xy / sqrtf(yy);
+                if(s > best) { best = s; bd = dd; }
+            }
+            const int lo = bd - 3 < -D ? -D : bd - 3, hi = bd + 3 > D ? D : bd + 3;
+            best = -1e30f;
+            int fd = bd;
+            for(int dd = lo; dd <= hi; dd++) // then every point near it
+            {
+                const int16_t* cc = shift_c_ + (dd + D);
+                float xy = 0.f, yy = 1.f;
+                for(int j = 0; j < N; j++)
+                {
+                    const float cv = (float)cc[j];
+                    xy += (float)shift_a_[j] * cv;
+                    yy += cv * cv;
+                }
+                const float s = xy / sqrtf(yy);
+                if(s > best) { best = s; fd = dd; }
+            }
+            sc[k] = (int16_t)fd;
+        }
+        if(prend_k_ >= prend_K_) prend_done_ = true;
+    }
+    // Main loop: work out and swap in the pitch a layer was asked for.
+    KID_SMALL void PollShift()
+    {
+        if(pdel_mem_ == nullptr) return;
+        if(prend_b_ >= 0)
+        {
+            const int b = prend_b_;
+            if(!BufIsLevel(b) || pwant_[b] != prend_s_ || TakeLen(b) != prend_take_ || bfold_[b] > 1)
+            {
+                if(bmute_[b] && len_edit_b_ != b) bmute_[b] = 0;
+                prend_b_ = -1; // asked again: start over
+                return;
+            }
+            if(!prend_done_)
+            {
+                ShiftGrains(24);
+                return;
+            }
+            if(len_edit_b_ >= 0 || mix_job_ || (store_active_ && lay_store_)) return;
+            if(!bmute_[b])
+            {
+                bmute_[b] = 1;
+                return;
+            }
+            if(bend_dip_[b] > 0.f && isr_count_ > 0 && IsLoopPlaying())
+            {
+                for(int k = 0; k < isr_count_; k++)
+                    if(isr_bi_[k] == b) return; // still dipping out
+            }
+            if(prend_s_ != 0)
+            {
+                memcpy(ShiftTable(b), ShiftScratch(), (size_t)prend_K_ * sizeof(int16_t));
+                pgrains_[b] = (uint16_t)prend_K_;
+                phop_[b] = prend_H_;
+                prate_[b] = prend_r_;
+                ptake_[b] = (uint32_t)prend_take_;
+            }
+            else
+                ptake_[b] = 0;
+            pshift_[b] = prend_s_;
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            bmute_[b] = 0;
+            prend_b_ = -1;
+            mix_done_ = false;
+            return;
+        }
+        if((uint32_t)(daisy::System::GetNow() - pwant_ms_) < kShiftSettleMs) return;
+        for(int i = 0; i < lvl_count_; i++)
+        {
+            const int b = BufIdx(lvl_mem_[i]);
+            if(bfold_[b] > 1 || len_edit_b_ == b) continue;
+            if(lvl_mem_[i] == lay_overdub_ && loop_state_ == KidLoopState::OVERDUBBING && !od_done_)
+                continue;
+            const size_t T = TakeLen(b);
+            if(pwant_[b] == pshift_[b] && (pshift_[b] == 0 || ptake_[b] == T)) continue;
+            prend_b_ = b;
+            prend_s_ = pwant_[b];
+            prend_take_ = T;
+            prend_k_ = 0;
+            prend_done_ = false;
+            if(T < 2048) pwant_[b] = prend_s_ = 0; // too short to have grains
+            if(prend_s_ == 0)
+            {
+                prend_K_ = 0;
+                prend_done_ = true;
+                return;
+            }
+            int K = (int)((T + 256) / 512);
+            if(K > kShiftMaxGrains) K = kShiftMaxGrains;
+            if(K < 2) K = 2;
+            prend_K_ = K;
+            prend_H_ = (float)T / (float)K;
+            prend_r_ = powf(2.f, (float)prend_s_ / 12.f);
+            return;
+        }
+    }
+    void ClearBufShift(int b)
+    {
+        pshift_[b] = pwant_[b] = 0;
+        ptake_[b] = 0;
+        if(prend_b_ == b) prend_b_ = -1;
     }
     KID_SMALL void PollLayerEdit()
     {
@@ -6252,7 +6761,7 @@ public:
         KidLayerFileHeader& h = lay_hdr_;
         memset(&h, 0, sizeof(h));
         memcpy(h.magic, "KLAY", 4);
-        h.version = 4; // controls-78: trims
+        h.version = 5; // controls-78: trims; controls-79: pitch, start and length
         h.count = (uint32_t)lvl_count_;
         h.mask = lay_mask_;
         h.length_frames = (uint32_t)loop_.Length();
@@ -6287,11 +6796,13 @@ public:
                 while(L > 0 && k < 4 && (L << k) < w) k++;
                 h.len_code[i] = (L > 0 && L < w) ? (uint8_t)(k + 1) : 0;
                 h.head_code[i] = (L >= 8 && L < w) ? (uint8_t)((bhead_[b] % L) / (L / 8)) : 0;
-                // controls-78: its trim (the take as far as the file holds it)
+                KidHdrShift(h, i) = pwant_[b]; // controls-79
+                // controls-78: its trim (the take as far as the file holds it);
+                // controls-79: trim_lo is where it starts, trim_hi the take's end
                 if(ttake_[b] && loop_bf_ > 0)
                 {
                     const size_t tk = std::min<size_t>(ttake_[b], h.length_frames) / loop_bf_;
-                    const size_t lo = tlo_[b] / loop_bf_, hi = std::min<size_t>(thi_[b] / loop_bf_, tk);
+                    const size_t lo = tlo_[b] / loop_bf_, hi = tk;
                     if(tk <= 255 && hi > lo)
                     {
                         h.take_beats[i] = (uint8_t)tk;
@@ -6597,7 +7108,7 @@ public:
         {
             UINT br = 0, br2 = 0;
             if(f_read(&reopen_file_, &h, kKidLayerHdrV1, &br) == FR_OK && br == kKidLayerHdrV1
-               && memcmp(h.magic, "KLAY", 4) == 0 && h.version >= 1 && h.version <= 4
+               && memcmp(h.magic, "KLAY", 4) == 0 && h.version >= 1 && h.version <= 5
                && (h.version == 1
                    || (f_read(&reopen_file_, (uint8_t*)&h + kKidLayerHdrV1, HdrSize(h.version) - kKidLayerHdrV1, &br2) == FR_OK
                        && br2 == HdrSize(h.version) - kKidLayerHdrV1))
@@ -6669,7 +7180,8 @@ public:
             bmute_[b] = 0;
             bexp_[b] = w; // the file had it written out
             bexpl_[b] = L;
-            // controls-78: its trim (older files: none).
+            // controls-78: its trim (older files: none). controls-79: the
+            // take and where it starts (a controls-78 file's cut part plays).
             ttake_[b] = tlo_[b] = thi_[b] = 0;
             const uint32_t bf = h.beat_frames;
             if(h.version >= 4 && h.trim_hi[i] > h.trim_lo[i] && bf > 0
@@ -6677,7 +7189,13 @@ public:
             {
                 ttake_[b] = h.take_beats[i] * bf;
                 tlo_[b] = h.trim_lo[i] * bf;
-                thi_[b] = h.trim_hi[i] * bf;
+                thi_[b] = ttake_[b];
+            }
+            ClearBufShift(b); // controls-79: its pitch, worked out again
+            if(h.version >= 5)
+            {
+                int sh = KidHdrShift(const_cast<KidLayerFileHeader&>(h), i);
+                if(sh >= -kShiftMax && sh <= kShiftMax) pwant_[b] = (int8_t)sh;
             }
         }
         len_edit_b_ = -1;
@@ -6853,7 +7371,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-78";
+    static constexpr const char* kKidFwTag = "controls-79";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -6970,7 +7488,7 @@ public:
             for(size_t i = 0; i < kKidWaveSlices; i++)
                 d.wave_peaks[i] = m.wave_peaks[i];
             d.has_pitch = m.has_pitch ? 1 : 0;
-            d.reserved_pitch = 0;
+            d.reserved_pitch = m.chord ? 1 : 0; // controls-79: a chord's root
             d.pitch_freq = m.pitch_freq;
             d.pitch_cents = m.pitch_cents;
             d.volume = m.volume;
@@ -7182,6 +7700,7 @@ public:
                     m.wave_peaks[i] = d.wave_peaks[i];
                 m.file_frames = 0; // set from the WAV header at load
                 m.has_pitch = d.has_pitch != 0;
+                m.chord = d.reserved_pitch == 1 ? 1 : 0;
                 m.pitch_freq = d.pitch_freq;
                 m.pitch_cents = d.pitch_cents;
                 m.volume = 1.f; // v2 had no per-slot volume
@@ -7208,6 +7727,7 @@ public:
                     m.wave_peaks[i] = d.wave_peaks[i];
                 m.file_frames = 0; // set from the WAV header at load
                 m.has_pitch = d.has_pitch != 0;
+                m.chord = d.reserved_pitch == 1 ? 1 : 0;
                 m.pitch_freq = d.pitch_freq;
                 m.pitch_cents = d.pitch_cents;
                 m.volume = daisysp::fclamp(d.volume, 0.f, 3.f);
@@ -7234,6 +7754,7 @@ public:
                     m.wave_peaks[i] = d.wave_peaks[i];
                 m.file_frames = 0; // set from the WAV header at load
                 m.has_pitch = d.has_pitch != 0;
+                m.chord = d.reserved_pitch == 1 ? 1 : 0;
                 m.pitch_freq = d.pitch_freq;
                 m.pitch_cents = d.pitch_cents;
                 m.volume = daisysp::fclamp(d.volume, 0.f, 3.f);
@@ -7262,6 +7783,7 @@ public:
                     m.wave_peaks[i] = d.wave_peaks[i];
                 m.file_frames = 0;
                 m.has_pitch = d.has_pitch != 0;
+                m.chord = d.reserved_pitch == 1 ? 1 : 0;
                 m.pitch_freq = d.pitch_freq;
                 m.pitch_cents = d.pitch_cents;
                 m.volume = daisysp::fclamp(d.volume, 0.f, 3.f);
@@ -8289,7 +8811,7 @@ private:
             voice.sus_yr += a * (ar - voice.sus_yr);
             *l = voice.sus_yl * voice.sus_gain;
             *r = voice.sus_yr * voice.sus_gain;
-            voice.pos += voice.speed;
+            voice.pos += voice.speed * TuneStep(voice);
             return;
         }
         // Advance within [start, end]: looping voices wrap; one-shot voices
@@ -8403,7 +8925,7 @@ private:
             *l *= voice.sus_gain;
             *r *= voice.sus_gain;
         }
-        voice.pos += voice.speed;
+        voice.pos += voice.speed * (streamed ? 1.f : TuneStep(voice));
         // One-shot: reached the end while advancing -> release (unless
         // held: it wraps on the next frame).
         if(voice.oneshot && !voice.held)
@@ -8541,6 +9063,7 @@ private:
         voice.oneshot = false;
         voice.looping = false;
         voice.fast_release = false;
+        voice.tmul = 1.f;
         voice.src_gen = 0;
         voice.tail_frames = 0.f;
         voice.xf_left = 0;
@@ -8871,8 +9394,18 @@ private:
                 i0 = s0 + t0;
                 i1 = s0 + t1;
             }
-            float sl = (float)m[i0 * 2] * f0 + (float)m[i1 * 2] * f1;
-            float sr = (float)m[i0 * 2 + 1] * f0 + (float)m[i1 * 2 + 1] * f1;
+            float sl, sr;
+            if(ShiftOn(b) && i0 >= s0) // controls-79: its pitch moved
+            {
+                ShiftRead(m + s0 * 2, b, (float)(i0 - s0) + fr, &sl, &sr);
+                sl *= f0 + f1;
+                sr *= f0 + f1;
+            }
+            else
+            {
+                sl = (float)m[i0 * 2] * f0 + (float)m[i1 * 2] * f1;
+                sr = (float)m[i0 * 2 + 1] * f0 + (float)m[i1 * 2 + 1] * f1;
+            }
             for(int fo = 1; fo < (int)bfold_[b]; fo++) // just closed, not folded yet
             {
                 const size_t d = (size_t)fo * ln;
@@ -9544,6 +10077,7 @@ private:
         c.start_trim = dry_meta_.start_trim;
         c.end_trim = dry_meta_.end_trim;
         c.has_pitch = dry_meta_.has_pitch ? 1 : 0;
+        c.reserved[0] = dry_meta_.chord ? 1 : 0; // controls-79
         c.pitch_freq = dry_meta_.pitch_freq;
         c.pitch_cents = dry_meta_.pitch_cents;
         c.attack = dry_meta_.attack;
@@ -9624,6 +10158,7 @@ private:
         temp_meta_.start_trim = c.start_trim;
         temp_meta_.end_trim = c.end_trim;
         temp_meta_.has_pitch = c.has_pitch != 0;
+        temp_meta_.chord = c.reserved[0] == 1 ? 1 : 0;
         temp_meta_.pitch_freq = c.pitch_freq;
         temp_meta_.pitch_cents = c.pitch_cents;
         temp_meta_.attack = c.attack;
@@ -10003,6 +10538,14 @@ private:
 
     KidBuffer slots_[kKidNumSlots];
     KidBuffer temp_;
+    // controls-79: the note-by-note job
+    KidBuffer* tune_buf_ = nullptr;
+    KidSlotMeta* tune_meta_ = nullptr;
+    uint32_t tune_job_gen_ = 0, tune_done_ = 0, chord_count_ = 0;
+    float tune_job_f0_ = 0.f;
+    size_t tune_w_ = 0, tune_nw_ = 0, tune_scan_ = 0;
+    float tune_m_[kKidSlotFrames / kTuneWinFrames + 1] = {};
+    int8_t tune_step_[kKidSlotFrames / kTuneWinFrames + 1] = {};
     KidBuffer preroll_; // CHOMPI pre-roll; swaps with temp_ (BeginPreroll)
     KidRecordSource preroll_source_ = KidRecordSource::MIC;
     volatile bool prerolling_ = false;
@@ -10101,6 +10644,23 @@ private:
     uint32_t ttake_[kKidLoopLevels + 1] = {};
     uint32_t tlo_[kKidLoopLevels + 1] = {};
     uint32_t thi_[kKidLoopLevels + 1] = {};
+    // controls-79: each buffer's pitch shift (semitones), as asked for and
+    // as playing, and the grain table it plays from.
+    int16_t* pdel_mem_ = nullptr;
+    int8_t   pwant_[kKidLoopLevels + 1] = {};
+    int8_t   pshift_[kKidLoopLevels + 1] = {};
+    uint32_t ptake_[kKidLoopLevels + 1] = {};
+    uint16_t pgrains_[kKidLoopLevels + 1] = {};
+    float    phop_[kKidLoopLevels + 1] = {};
+    float    prate_[kKidLoopLevels + 1] = {};
+    uint32_t pwant_ms_ = 0;
+    int      prend_b_ = -1, prend_k_ = 0, prend_K_ = 0;
+    int8_t   prend_s_ = 0;
+    bool     prend_done_ = false;
+    size_t   prend_take_ = 0;
+    float    prend_H_ = 0.f, prend_r_ = 1.f;
+    int16_t  shift_a_[256];
+    int16_t  shift_c_[kShiftScratch];
     volatile uint32_t want_w_ = 0; // main -> ISR: the loop's new length
     // controls-48: the oldest level, dropped, fading out (main loop only).
     int16_t* drop_mem_ = nullptr;
@@ -10121,6 +10681,7 @@ private:
         // controls-53: and has no length of its own yet.
         blen_[b] = 0;
         ttake_[b] = tlo_[b] = thi_[b] = 0; // controls-78
+        ClearBufShift(b); // controls-79
         bhead_[b] = 0;
         bfold_[b] = 0;
         bmute_[b] = 0;

@@ -244,15 +244,15 @@ inline float YinPeriod(const float* x, size_t n, float threshold,
 // peak 1 in place, then runs YIN with the RMS (on the un-normalised
 // window), dip, confidence and range gates. Returns the frequency, or 0.
 inline float WindowFreq(float* w, float sr, size_t tau_min, size_t tau_max,
-                        float* scratch_cmnd, float* conf_out)
+                        float* scratch_cmnd, float* conf_out, size_t n = kYinWindow)
 {
     float mean = 0.f;
-    for(size_t i = 0; i < kYinWindow; i++)
+    for(size_t i = 0; i < n; i++)
         mean += w[i];
-    mean /= (float)kYinWindow;
+    mean /= (float)n;
     float peak = 0.f;
     float rms = 0.f;
-    for(size_t i = 0; i < kYinWindow; i++)
+    for(size_t i = 0; i < n; i++)
     {
         w[i] -= mean;
         const float a = fabsf(w[i]);
@@ -260,14 +260,14 @@ inline float WindowFreq(float* w, float sr, size_t tau_min, size_t tau_max,
             peak = a;
         rms += w[i] * w[i];
     }
-    rms = sqrtf(rms / (float)kYinWindow);
+    rms = sqrtf(rms / (float)n);
     if(rms < kYinRmsMin || peak <= 0.f)
         return 0.f; // too quiet: not a confident window
     const float inv_peak = 1.f / peak;
-    for(size_t i = 0; i < kYinWindow; i++)
+    for(size_t i = 0; i < n; i++)
         w[i] *= inv_peak;
     float cmnd = 1.f;
-    const float period = YinPeriod(w, kYinWindow, kYinThreshold,
+    const float period = YinPeriod(w, n, kYinThreshold,
                                    tau_min, tau_max, scratch_cmnd, &cmnd);
     if(period <= 0.f)
         return 0.f; // no dip below threshold
@@ -496,6 +496,185 @@ inline float KidYinLive(float* win, float sr, float* scratch_cmnd)
     if(yin_detail::LowHarmonicEnergyRatio(win, kYinWindow, freq, sr) < kYinFundMin)
         return 0.f; // no partial at the detected pitch: not a note
     return freq;
+}
+
+
+// ---- controls-79: a strummed chord's root (Steve Dec 17: "let's try
+// chord-root reader and autotune (no ui)") ------------------------------------
+// YIN gives a chord no note on purpose. This reads which notes sound
+// instead: the take, a quarter of its rate (12 kHz), Hann-windowed 2048
+// samples (170 ms) at a time, a few times through its loud start; the
+// level at every note from C3 to E6 at five tunings 20 cents apart. The
+// tuning with the most is the chord's own (it may be out of tune as a
+// whole); the levels there, folded into the 12 note names, are matched
+// against a major and a minor triad on each root. The root goes back as
+// the take's pitch (in the octave of its lowest strong note), so the keys
+// play the chord in tune with its root on the key named after it.
+// Never guesses: noise (a drum) has no tuning that stands out, and two
+// roots that fit about as well (C major against A minor) give nothing.
+static constexpr int   kChordLo = 48, kChordHi = 88; // C3..E6
+static constexpr int   kChordNotes = kChordHi - kChordLo + 1;
+static constexpr int   kChordTunings = 5;            // -40..+40 cents
+static constexpr float kChordTuneStep = 20.f;
+static constexpr float kChordShareMin = .5f;   // the triad's share of the notes
+static constexpr float kChordMargin = .06f;    // over the next best root
+static constexpr float kChordPeakMin = 1.25f;  // best tuning over the worst
+static constexpr size_t kChordWindows = 3;
+static constexpr size_t kChordN = 2048;        // at 12 kHz
+
+struct KidChordResult
+{
+    bool  found = false;
+    int   root_pc = -1;   // 0 = C
+    bool  minor = false;
+    float freq_hz = 0.f;  // the root, in its lowest strong octave, as tuned
+    float cents = 0.f;    // the chord's tuning, off the grid
+};
+
+inline KidChordResult KidChordDetect(const int16_t* stereo, size_t frames,
+                                     float sr, float sound_start_frac,
+                                     float sound_end_frac, float* scratch /* kChordN */)
+{
+    KidChordResult res;
+    if(stereo == nullptr || scratch == nullptr || sr <= 0.f) return res;
+    const size_t dec = 4;
+    const float fs = sr / (float)dec;
+    const size_t span = kChordN * dec;
+    const size_t s0 = (size_t)(sound_start_frac * (float)frames) + (size_t)(sr * .05f);
+    const size_t s1 = (size_t)(sound_end_frac * (float)frames);
+    if(s1 > frames || s0 + span > s1) return res;
+    float mag[kChordTunings][kChordNotes];
+    for(int o = 0; o < kChordTunings; o++)
+        for(int n = 0; n < kChordNotes; n++) mag[o][n] = 0.f;
+    size_t nw = 0;
+    for(size_t w = 0; w < kChordWindows; w++)
+    {
+        const size_t ws = s0 + w * span;
+        if(ws + span > s1) break;
+        float mean = 0.f;
+        for(size_t i = 0; i < kChordN; i++)
+        {
+            float a = 0.f;
+            for(size_t k = 0; k < dec; k++)
+            {
+                const size_t f = ws + i * dec + k;
+                a += (float)stereo[f * 2] + (float)stereo[f * 2 + 1];
+            }
+            scratch[i] = a * (1.f / (2.f * (float)dec * 32768.f));
+            mean += scratch[i];
+        }
+        mean /= (float)kChordN;
+        float rms = 0.f;
+        for(size_t i = 0; i < kChordN; i++)
+        {
+            const float hw = .5f - .5f * cosf(6.2831853f * (float)i / (float)(kChordN - 1));
+            scratch[i] = (scratch[i] - mean) * hw;
+            rms += scratch[i] * scratch[i];
+        }
+        if(sqrtf(rms / (float)kChordN) < kYinRmsMin * .5f) continue; // quiet
+        for(int o = 0; o < kChordTunings; o++)
+        {
+            const float off = ((float)o - 2.f) * kChordTuneStep;
+            for(int n = 0; n < kChordNotes; n++)
+            {
+                const float f0 = 440.f * powf(2.f, ((float)(kChordLo + n) - 69.f + off * .01f) / 12.f);
+                const float c = 2.f * cosf(6.2831853f * f0 / fs);
+                float q1 = 0.f, q2 = 0.f;
+                for(size_t i = 0; i < kChordN; i++)
+                {
+                    const float q = scratch[i] + c * q1 - q2;
+                    q2 = q1;
+                    q1 = q;
+                }
+                const float pw = q1 * q1 + q2 * q2 - c * q1 * q2;
+                mag[o][n] += sqrtf(pw > 0.f ? pw : 0.f);
+            }
+        }
+        nw++;
+    }
+    if(nw == 0) return res;
+    // The chord's own tuning.
+    float S[kChordTunings];
+    int best = 0;
+    float worst = 1e30f;
+    for(int o = 0; o < kChordTunings; o++)
+    {
+        S[o] = 0.f;
+        for(int n = 0; n < kChordNotes; n++) S[o] += mag[o][n];
+        if(S[o] > S[best]) best = o;
+        if(S[o] < worst) worst = S[o];
+    }
+    if(worst <= 0.f || S[best] < kChordPeakMin * worst) return res; // nothing tonal
+    float off = ((float)best - 2.f) * kChordTuneStep;
+    if(best > 0 && best < kChordTunings - 1)
+    {
+        const float a = S[best - 1], b = S[best], c = S[best + 1];
+        const float d = a - 2.f * b + c;
+        if(fabsf(d) > 1e-9f) off += yin_detail::ClampF(.5f * (a - c) / d, -.5f, .5f) * kChordTuneStep;
+    }
+    // Folded into the 12 note names.
+    float chroma[12] = {0.f};
+    float tot = 0.f;
+    for(int n = 0; n < kChordNotes; n++)
+    {
+        chroma[(kChordLo + n) % 12] += mag[best][n];
+        tot += mag[best][n];
+    }
+    if(tot <= 0.f) return res;
+    for(int i = 0; i < 12; i++) chroma[i] /= tot;
+    float rs[12];
+    bool rmin[12];
+    for(int r = 0; r < 12; r++)
+    {
+        const float mj = chroma[r] + chroma[(r + 4) % 12] + chroma[(r + 7) % 12];
+        const float mn = chroma[r] + chroma[(r + 3) % 12] + chroma[(r + 7) % 12];
+        rs[r] = mj >= mn ? mj : mn;
+        rmin[r] = mn > mj;
+    }
+    int r1 = 0;
+    for(int r = 1; r < 12; r++) if(rs[r] > rs[r1]) r1 = r;
+    float second = 0.f;
+    for(int r = 0; r < 12; r++) if(r != r1 && rs[r] > second) second = rs[r];
+    if(rs[r1] < kChordShareMin || rs[r1] - second < kChordMargin) return res;
+    // The root's lowest strong octave.
+    float pk = 0.f;
+    for(int n = 0; n < kChordNotes; n++)
+        if((kChordLo + n) % 12 == r1 && mag[best][n] > pk) pk = mag[best][n];
+    int note = -1;
+    for(int n = 0; n < kChordNotes && note < 0; n++)
+        if((kChordLo + n) % 12 == r1 && mag[best][n] >= .3f * pk) note = kChordLo + n;
+    if(note < 0) return res;
+    res.found = true;
+    res.root_pc = r1;
+    res.minor = rmin[r1];
+    res.cents = off;
+    res.freq_hz = 440.f * powf(2.f, ((float)note - 69.f + off * .01f) / 12.f);
+    return res;
+}
+
+// ---- controls-79: note-by-note pitch (Steve Dec 17, "autotune (no ui)") ---
+// One window of a take's note track: 2048 frames from ws, at half rate
+// (1024 samples at 24 kHz), the same gates as the take's own pitch. Returns
+// the note as a MIDI number (fractional), or 0 for no clear note.
+static constexpr size_t kTuneWinFrames = 2048;
+inline float KidTuneWindow(const int16_t* stereo, size_t ws, float sr,
+                           float* win /* 1024 */, float* cmnd /* kYinCmndSize */)
+{
+    const size_t n = kTuneWinFrames / 2;
+    for(size_t i = 0; i < n; i++)
+    {
+        const size_t f = ws + i * 2;
+        win[i] = ((float)stereo[f * 2] + (float)stereo[f * 2 + 1]
+                  + (float)stereo[f * 2 + 2] + (float)stereo[f * 2 + 3]) * (1.f / (4.f * 32768.f));
+    }
+    const float fs = sr * .5f;
+    const size_t tau_min = (size_t)(fs / kYinFreqMax) < 2 ? 2 : (size_t)(fs / kYinFreqMax);
+    const size_t tau_max = (size_t)(fs / kYinFreqMin);
+    if(tau_max + 1 > kYinCmndSize || tau_max >= n) return 0.f;
+    const float f = yin_detail::WindowFreq(win, fs, tau_min, tau_max, cmnd, nullptr, n);
+    if(f <= 0.f) return 0.f;
+    if(yin_detail::LowHarmonicEnergyRatio(win, n, f, fs) < kYinFundMin) return 0.f;
+    return 69.f + 12.f * log2f(f / 440.f);
 }
 
 } // namespace chompi

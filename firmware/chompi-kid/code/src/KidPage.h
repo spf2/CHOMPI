@@ -673,7 +673,6 @@ namespace chompi
                     loop_peeled_ = false;
                     peel_acc_ = 0;
                     bars_acc_ = 0;
-                    bars_show_until_ = 0;
                     bars_turned_ = false;
                 }
                 else if(released)
@@ -852,16 +851,14 @@ namespace chompi
                     const bool ktap = KnobRelease(k, now);
                     if(ktap && loop_held_)
                     {
-                        // controls-78: a tap under blue puts that bracket
-                        // of the layer's trim back at the take's edge.
+                        // controls-79: a tap under blue puts the layer's
+                        // start (knob 2) or length (knob 3) back as played.
                         const int L = TrimLayer();
-                        int nb = 0, lo = 0, hi = 0;
-                        if(L >= 0 && engine_->GetLayerTrim(L, &nb, &lo, &hi))
+                        if(L >= 0 && engine_->GetLayerStartBar(L) >= 0)
                         {
                             loop_peeled_ = true;
-                            trim_show_until_ = now + kTrimShowMs;
-                            if(engine_->SetLayerTrim(L, k == 1 ? 0 : lo, k == 1 ? hi : nb)
-                               || (k == 1 ? lo == 0 : hi == nb))
+                            const bool ok = k == 1 ? engine_->ResetLayerStart(L) : engine_->ResetLayerLength(L);
+                            if(ok)
                             {
                                 reset_flash_until_[k] = now + kTapFlashMs;
                                 reset_flash_len_[k] = kTapFlashMs;
@@ -907,6 +904,18 @@ namespace chompi
                     // purple knob is its 3 s hold, quicker: the loop's
                     // speed back to normal (or the picked layer's bend).
                     const bool tap = KnobRelease(k, now);
+                    if(tap && k == 0 && loop_held_)
+                    {
+                        // controls-79: a tap on knob 1 under blue puts the
+                        // layer's pitch back as recorded.
+                        const int L = TrimLayer();
+                        loop_peeled_ = true;
+                        if(L >= 0 && engine_->SetLayerShift(L, 0))
+                        {
+                            reset_flash_until_[0] = now + kTapFlashMs;
+                            reset_flash_len_[0] = kTapFlashMs;
+                        }
+                    }
                     if(tap && k == 0 && !loop_held_ && !KnobOneIsTempo()
                        && ((engine_->TempWaiting() && !loop_picked_) || SynthPicked()))
                         TapReset(0, now);
@@ -997,24 +1006,18 @@ namespace chompi
             }
             if(encoderID == 0 && loop_held_)
             {
-                // Hold blue + turn knob 1 (controls-44, Dec 10, Steve:
-                // "only available when loop is paused"): the next loop's
-                // bars, 1, 2 or 4, a few clicks a step. That many keys from
-                // the left light green.
-                // controls-78 (Steve Dec 16: "i don't like picking number of
-                // bars in layer"): a picked layer's bars are gone; knob 1
-                // under blue is always the next loop's bar count, playing
-                // or stopped, shown only while it turns.
+                // controls-79 (Steve Dec 16: "let's try it on the layers
+                // under blue press and i'll see how i like it"): hold blue
+                // + knob 1 moves the picked (or newest) layer's pitch a
+                // semitone a click, its length kept; a tap puts it back.
+                // (The next loop's bar count, here since controls-44, is
+                // gone: a first loop is 2 bars, or closes on his beat.)
                 bars_turned_ = true; // the turn was the gesture: no tap
-                bars_acc_ += turns;
-                bars_show_until_ = daisy::System::GetNow() + kBeatShowMs;
-                if(bars_acc_ >= kBarsClicks || bars_acc_ <= -kBarsClicks)
-                {
-                    const int n = engine_->GetLoopBars();
-                    if(bars_acc_ > 0) engine_->SetLoopBars(n == 1 ? 2 : 4);
-                    else engine_->SetLoopBars(n == 4 ? 2 : 1);
-                    bars_acc_ = 0;
-                }
+                const int L = TrimLayer();
+                if(L < 0) return true;
+                const int s = engine_->GetLayerShift(L) + (turns > 0 ? 1 : -1);
+                if(!engine_->SetLayerShift(L, s))
+                    Nope(1, true); // an octave each way
                 return true;
             }
             if(encoderID == 0)
@@ -1056,16 +1059,15 @@ namespace chompi
             }
             if((encoderID == 1 || encoderID == 2) && loop_held_)
             {
-                // controls-78 (Steve Dec 16: "can we maybe bring back the
-                // trim knobs for adjusting layers?"): under held blue,
-                // knob 2 moves the newest (or picked) layer's start and
-                // knob 3 its end, a beat a step. The keys show the take.
+                // controls-79 (Steve Dec 16: "i think we mostly just want to
+                // change what bar it starts on?", "knob3 could be length",
+                // "Queue it for 79"): under held blue, knob 2 moves where the
+                // newest (or picked) layer starts, a bar a step, round its
+                // take; knob 3 its length, 1, 2 or 4 bars. The keys keep
+                // showing the layers (controls-78's beat view is gone).
                 const int L = TrimLayer();
-                int nb = 0, lo = 0, hi = 0;
-                if(L < 0 || !engine_->GetLayerTrim(L, &nb, &lo, &hi))
+                if(L < 0 || engine_->GetLayerStartBar(L) < 0)
                     return true;
-                const uint32_t tnow = daisy::System::GetNow();
-                trim_show_until_ = tnow + kTrimShowMs;
                 loop_peeled_ = true; // the turn was the gesture: no tap
                 int& acc = trim_acc_[encoderID - 1];
                 acc += turns;
@@ -1073,10 +1075,10 @@ namespace chompi
                     return true;
                 const int step = acc > 0 ? 1 : -1;
                 acc = 0;
-                if(encoderID == 1) lo += step;
-                else hi += step;
-                if(!engine_->SetLayerTrim(L, lo, hi))
-                    Nope(encoderID == 1 ? 2 : 3, true); // at an end
+                const bool ok = encoderID == 1 ? engine_->MoveLayerStart(L, step)
+                                               : engine_->StepLayerLength(L, step);
+                if(!ok)
+                    Nope(encoderID == 1 ? 2 : 3, true); // at an end, or nothing to move
                 return true;
             }
             if(encoderID == 1 || encoderID == 2)
@@ -2351,12 +2353,14 @@ namespace chompi
             if(engine_->GetTempOrigin() == slot)
             {
                 loop_picked_ = false;
+                bring_flash_until_ = now_ + kBringFlashMs; // controls-79
                 return;
             }
             loop_picked_ = false;
             if(engine_->LoadSlotToTemp(slot))
             {
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
+                bring_flash_until_ = now_ + kBringFlashMs; // controls-79
             }
             else if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
             {
@@ -2382,6 +2386,7 @@ namespace chompi
             {
                 engine_->SelectSlot(slot);
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
+                bring_flash_until_ = now_ + kBringFlashMs; // controls-79
             }
             ResetCommonPageState();
             // controls-51 (Dec 14, Steve: the bring travel "should go"):
@@ -3562,15 +3567,6 @@ namespace chompi
         // first loop leftmost (Dec 4, Steve: "1, for 1 loop, 2 for 2 ...
         // green for loops"). Controls-23: tap one to turn it off or on;
         // on = bright green, off = dim green, so it can be found again.
-        // controls-44: the next loop's bar count, 1, 2 or 4 white keys
-        // from the left, green.
-        void DrawLoopBars()
-        {
-            const int n = engine_->GetLoopBars();
-            for(int i = 0; i < n; i++)
-                if(white_swid_[i] != 0)
-                    SetSmtLedFloat(led_map[white_swid_[i]], 1.f, 1.f, 1.f); // controls-51: white, not green
-        }
         // controls-78: the layer the trim knobs act on under held blue,
         // the picked one or else the newest; -1 if none.
         int TrimLayer() const
@@ -3578,31 +3574,6 @@ namespace chompi
             if(engine_->IsLoopEmpty()) return -1;
             if(LayerPicked()) return sel_layer_;
             return engine_->GetLoopLayerCount() - 1;
-        }
-        // controls-78: the layer's take on the white keys, a key a beat:
-        // the brackets yellow, the kept part
-        // green, the cut part dark, the playing beat white.
-        void DrawLayerTrim(int layer)
-        {
-            int nb = 0, lo = 0, hi = 0;
-            if(!engine_->GetLayerTrim(layer, &nb, &lo, &hi)) return;
-            // Steve Dec 16 ("Cap at 4 bars"): a key a beat always; a
-            // 4-bar take's last two beats share the last key.
-            const int keys = std::min(15, nb);
-            const int play = engine_->GetLayerTakeBeat(layer);
-            for(int i = 0; i < keys; i++)
-            {
-                const int sw = white_swid_[i];
-                if(sw == 0) continue;
-                const int b0 = i, b1 = i == keys - 1 ? nb : i + 1; // beats b0..b1-1
-                const int led = led_map[sw];
-                if(play >= b0 && play < b1)
-                    SetSmtLedFloat(led, 1.f, 1.f, 1.f);
-                else if((lo >= b0 && lo < b1) || (hi - 1 >= b0 && hi - 1 < b1))
-                    SetSmtLedFloat(led, 1.f, .7f, 0.f); // a bracket, yellow
-                else if(b0 >= lo && b1 <= hi)
-                    SetSmtLedFloat(led, kLoopR, kLoopG, kLoopB);
-            }
         }
         void DrawLoopLayers()
         {
@@ -4107,19 +4078,13 @@ namespace chompi
             // fine"): one display. The layers whenever there are any; the
             // bar count only while knob 1 turns, or with no loop yet.
             const bool blue_open = loop_peeled_ || now_ - loop_press_time_ >= kLayerShowMs;
-            const bool show_bars = loop_held_
-                && (now_ < bars_show_until_ || (engine_->IsLoopEmpty() && blue_open));
-            if(show_bars)
-                DrawLoopBars();
-            // controls-78: a layer's trim, while knob 2 or 3 turns.
-            const bool show_lbars = !show_bars && loop_held_ && now_ < trim_show_until_ && TrimLayer() >= 0;
-            if(show_lbars)
-                DrawLayerTrim(TrimLayer());
-            const bool show_layers = !show_bars && !show_lbars && loop_held_ && engine_->GetLoopLayerCount() > 0
-                && blue_open;
+            // controls-79 (Steve Dec 16: "we could try by ear and bring
+            // it back if we want it"): one display under held blue, the
+            // layers; no trim or bar count display.
+            const bool show_layers = loop_held_ && engine_->GetLoopLayerCount() > 0 && blue_open;
             if(show_layers)
                 DrawLoopLayers();
-            if(per_key && !armed && !show_layers && !show_bars && !show_lbars)
+            if(per_key && !armed && !show_layers)
             {
                 for(int slot = 0; slot < 25; slot++)
                 {
@@ -4158,7 +4123,7 @@ namespace chompi
                     SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
                 DrawTakePad(UnsavedBreath()); // in step with CHOMPI
             }
-            if(!armed && !show_layers && !show_bars && !show_lbars)
+            if(!armed && !show_layers)
                 DrawTimingDisplay();
             if(armed)
             {
@@ -4381,9 +4346,20 @@ namespace chompi
             }
             else if(sending && send_loop_)
             {
-                // controls-52 (Steve Dec 14): CHOMPI, then yellow: the loop
-                // is what goes out, so CHOMPI goes dark and only yellow
-                // blinks green.
+                // controls-79 (Steve Dec 16: "chompi should blink green not
+                // yellow key then"): CHOMPI puts things on keys, sounds and
+                // loops, so it blinks for every save window: blue for a
+                // sound, green for a loop.
+                if(SendBlinkOn())
+                    SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
+            }
+            else if(now_ < bring_flash_until_)
+            {
+                // controls-79 (Steve Dec 16: "when restoring, chompi should
+                // flash blue for a sample"): a sound brought from a key
+                // blinks CHOMPI blue for a second.
+                if(((bring_flash_until_ - now_) / 250) % 2 == 1)
+                    SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
             }
             else if(engine_->TempWaiting()
                     || (engine_->GetPerKeyMode() && engine_->GetEditSlot() >= 0))
@@ -4478,12 +4454,6 @@ namespace chompi
             else if(reopening)
             {
                 if(reopen_blink_on)
-                    SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
-            }
-            else if(sending && send_loop_)
-            {
-                // CHOMPI, then yellow: yellow blinks green, crisp and quick.
-                if(SendBlinkOn())
                     SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
             }
             else if(LoopKept())
@@ -5074,8 +5044,6 @@ namespace chompi
         bool yellow_knob_ = false;        // controls-44: knob 1 turned in this yellow hold (beat)
         bool bars_turned_ = false;        // controls-44: knob 1 turned in this blue hold
         int bars_acc_ = 0;                // controls-44: knob 1 clicks toward the next bar count
-        uint32_t bars_show_until_ = 0;    // controls-44: the bar count shows on the keys
-        uint32_t trim_show_until_ = 0;    // controls-78: the layer trim shows on the keys
         int trim_acc_[2] = {0, 0};        // controls-78: knob 2/3 clicks toward a beat
         static const uint32_t kTrimShowMs = 1500;
         static const int kBarsClicks = 3;
@@ -5111,6 +5079,8 @@ namespace chompi
         static const uint32_t kClearBlinkMs = 300; // as a knob tap's flash
         int reopen_key_ = -1;      // SwId blinking green while a loop key reopens (controls-26)
         uint32_t reopen_blink_start_ = 0, reopen_blink_until_ = 0;
+        uint32_t bring_flash_until_ = 0;  // controls-79: CHOMPI blinks blue on a sound brought back
+        static constexpr uint32_t kBringFlashMs = 1000;
         static constexpr uint32_t kReopenBlinkMinMs = 500;
         uint32_t seen_reopen_count_ = 0;
         // controls-33 (Dec 5, Steve: "yea with 1,2,4,5"): the verb is on

@@ -17,6 +17,8 @@ static std::vector<InterpolatedDelayLine::AudioSample> ldel(kKidDelayFrames), md
 static std::vector<int16_t> alm(2 * KidEngine::kAlignScratchFrames * 2);
 static std::vector<int16_t> drym(kKidSlotFrames * 2); // controls-63
 static int16_t* test_synth_mem(){ static std::vector<int16_t> m(KidEngine::kSynthFrames * 2); return m.data(); } // controls-78
+static int16_t* test_shift_mem(){ static std::vector<int16_t> m((kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains); return m.data(); } // controls-79
+static int8_t* test_tune_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) * kKidTuneSteps); return m.data(); } // controls-79
 static void* test_warb_mem(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * (kKidLoopLevels + 1) + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); } // controls-78
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
 static std::vector<int16_t> lring(kKidLongRingFrames*2), lscratch(4096*2); // controls-38
@@ -118,7 +120,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -132,7 +134,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -900,9 +902,14 @@ static void PickBlink(){
   const float* right = led_smt[KidPage::led_map[page->white_swid_[14]]];
   Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(20); // controls-41: brought on the release
   bool passed = false;
-  for(int i = 20; i < 900; i++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true; }
+  int blue_off = 0;
+  for(int i = 20; i < 900; i++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true; if(Dark(c)) blue_off++; }
+  Check(blue_off > 100, "controls-79: CHOMPI blinks blue as the sound comes back");
+  Wait(300);
   Check(eng->GetTempOrigin() == 3 && !passed, pk ? "per-key: its sound comes to CHOMPI, nothing runs along the keys"
                                                  : "its sound comes to CHOMPI, nothing runs along the keys");
+  // controls-79 (Steve Dec 16: "when restoring, chompi should flash blue
+  // for a sample"): it blinks blue for a second, then holds steady.
   Check(Blue(c), "CHOMPI blue, holding the sound");
   }
 }
@@ -1452,7 +1459,7 @@ static void BootFace(){
     delete page; delete eng; eng = new KidEngine(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem());
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -2922,11 +2929,14 @@ static void LoopSend(){
   Press(LOOP); Wait(60); Release(LOOP); Wait(10);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1 && page->send_loop_
         && page->select_armed_until_ - page->now_ > 2900, "then yellow: the window is the loop's, 3 s from the tap, and no layer starts");
-  { bool crisp = true; int flips = 0; bool was = y[1] > .5f; float cb = 0.f, cg = 0.f;
-    for(int i = 0; i < 1200; i++){ Wait(1); if(y[1] > .01f && y[1] < .99f) crisp = false; const bool on = y[1] > .5f; if(on != was) flips++; was = on;
-      cb = fmaxf(cb, c[2]); cg = fmaxf(cg, c[1]); }
-    Check(crisp && flips >= 4, "yellow blinks green, crisp and quick");
-    Check(cb < .01f && cg < .01f, "CHOMPI goes dark: the loop is what goes (controls-52)"); }
+  // controls-79 (Steve Dec 16: "chompi should blink green not yellow key
+  // then"): CHOMPI blinks for every save window, green for a loop; yellow
+  // keeps its usual light.
+  { bool crisp = true; int flips = 0; bool was = c[1] > .5f; float yr = 1.f, yrmax = 0.f;
+    for(int i = 0; i < 1200; i++){ Wait(1); if(c[1] > .01f && c[1] < .99f) crisp = false; const bool on = c[1] > .5f; if(on != was) flips++; was = on;
+      yr = fminf(yr, y[1]); yrmax = fmaxf(yrmax, y[1]); }
+    Check(crisp && flips >= 2 && c[2] < .01f, "CHOMPI blinks green, crisp and quick");
+    Check(yr > .05f, "yellow keeps its loop light, no blink"); }
   Wait(1200);
   Check(page->now_ < page->select_armed_until_ && page->send_loop_, "2.5 s after yellow, still open");
   Press(Key(10)); Wait(1020); // controls-62: a 1 s hold keeps
@@ -3297,7 +3307,7 @@ static void Signals42(){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->SetCardOk(false);
   eng->BeginSlotLoad();
@@ -3572,35 +3582,21 @@ static void Bars44(){
   Check(eng->IsLoopPlaying() && eng->GetAutoCloseCount() == 1 && eng->loop_.Length() == 8 * beat,
         "a first take nobody closes closes itself at 2 bars (8 beats)");
   Check(eng->loop_beat_found_ && eng->loop_bf_ == beat, "played on the knob's beat: the loop's beat is the knob's, for auto beat");
-  // controls-78: playing, blue + knob 1 sets the next loop's bars too
-  // (shown while it turns), and blue's release doesn't stop the loop.
-  auto white = [](int sw){ const float* c = led_smt[KidPage::led_map[sw]]; return c[0] > .9f && c[1] > .9f && c[2] > .9f; };
-  Press(PLAY); Wait(100); Turn(0, 3); Wait(100);
-  const bool shown_playing = white(LayerKey(0)) && white(LayerKey(3)) && !white(LayerKey(4));
-  Release(PLAY); Wait(100);
-  Check(eng->GetLoopBars() == 4 && eng->IsLoopPlaying() && shown_playing, "controls-78: playing, blue + knob 1 sets the bars (4 keys show), and the loop plays on");
-  eng->SetLoopBars(2);
-  // Stopped: blue + knob 1 sets 1, 2 or 4; that many keys from the left are green.
+  // controls-79: knob 1 under blue is the layer's pitch now; the first
+  // loop's bar count stays at 2 (set here directly for the test).
+  Press(PLAY); Wait(100); Turn(0, 3); Wait(100); Release(PLAY); Wait(100);
+  Check(eng->GetLoopBars() == 2 && eng->GetLayerShift(0) == 3 && eng->IsLoopPlaying(),
+        "controls-79: playing, blue + knob 1 moves the layer's pitch, not the bars, and the loop plays on");
+  Press(PLAY); Wait(100); Tap(KNOB1_SW); Wait(100); Release(PLAY); Wait(100);
   Tap(PLAY); Wait(1500);
   Check(eng->IsLoopPaused(), "blue stops it");
   auto lit = [](int sw){ return !Dark(led_smt[KidPage::led_map[sw]]); };
-  // controls-78 (Steve Dec 16: "The simplest single display sounds
-  // fine."): held on a paused loop, blue shows the layers (one here).
   Press(PLAY); Wait(700);
   Check(lit(LayerKey(0)) && !lit(LayerKey(1)),
         "paused: holding blue shows the layers (1 key), not the bars");
   Release(PLAY); Wait(200);
   Check(eng->IsLoopPaused(), "(still paused)");
-  Press(PLAY); Wait(100); Turn(0, -3); Wait(50);
-  const bool one = eng->GetLoopBars() == 1 && lit(LayerKey(0)) && !lit(LayerKey(1));
-  Turn(0, 3); Turn(0, 3); Wait(50);
-  const bool four = eng->GetLoopBars() == 4 && lit(LayerKey(3)) && !lit(LayerKey(4));
-  Turn(0, 30); Wait(50);
-  const bool top = eng->GetLoopBars() == 4;
-  Turn(0, -6); Wait(50);
-  Release(PLAY); Wait(200);
-  Check(one && four && top, "stopped: blue + knob 1 down to 1 bar (1 key lit), up to 4 (4 keys), no further");
-  Check(eng->GetLoopBars() == 1 && eng->IsLoopPaused(), "back to 1; letting go of blue doesn't start the loop");
+  eng->SetLoopBars(1);
   // The next loop is 1 bar.
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
   Check(eng->IsLoopEmpty(), "two yellow taps clear the stopped loop");
@@ -3926,44 +3922,42 @@ static void Layers53(){
   Wait(450); Tap(LOOP); Wait(700); Tap(LOOP); Wait(200);
   Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopState() == KidLoopState::PLAYING && !eng->IsLayerArmed(),
         "yellow before any key: the armed layer is let go, the others stay");
-  // controls-78 (Steve Dec 16: "can we maybe bring back the trim knobs
-  // for adjusting layers?"): under held blue, knobs 2/3 move the picked
-  // layer's start and end a beat a step; the keys show the take.
-  auto Col = [&](int i, float r, float g, float b){ const float* c = led_smt[KidPage::led_map[LayerKey(i)]];
-    return fabsf(c[0]-r) < .05f && fabsf(c[1]-g) < .05f && fabsf(c[2]-b) < .05f; };
-  int nb = 0, lo = 0, hi = 0;
+  // controls-79 (Steve Dec 16: "i think we mostly just want to change what
+  // bar it starts on?", "knob3 could be length"): under held blue, knob 2
+  // moves the picked layer's start a bar, knob 3 its length 1/2/4 bars.
   Wait(450); Press(PLAY); Wait(100); PickKey(1); Wait(50);
-  Check(page->sel_layer_ == 1 && eng->GetLayerTrim(1, &nb, &lo, &hi) && nb == 8 && lo == 0 && hi == 8,
-        "(blue held, the 2-bar layer picked: 8 beats, untrimmed)");
-  Turn(2, -12); Wait(100);
-  Check(eng->GetLayerTrim(1, &nb, &lo, &hi) && lo == 0 && hi == 4 && eng->GetLayerBars(1) == 1
-        && eng->GetLoopLengthBars() == 2 && eng->IsLoopPlaying(),
-        "knob 3 left 4 steps: the end comes in to beat 4, the layer plays 1 bar (the loop stays 2)");
-  { int yel = 0, grn = 0, dark = 0;
-    for(int t = 0; t < 400; t++){ Wait(1); }
-    for(int k = 0; k < 8; k++){ if(Col(k, 1.f, .7f, 0.f)) yel++; else if(Col(k, 0.f, 1.f, 0.f)) grn++; else if(Col(k, 0.f, 0.f, 0.f)) dark++; }
-    Check(page->now_ < page->trim_show_until_ && yel + grn + dark >= 6 && dark >= 3,
-          "while it turns the keys show the take: brackets yellow, the cut beats dark"); }
+  Check(page->sel_layer_ == 1 && eng->GetLayerStartBar(1) == 0 && eng->GetLayerLenBars(1) == 2
+        && eng->GetLayerTakeBars(1) == 2, "(blue held, the 2-bar layer picked: starts at bar 0, 2 bars)");
+  Turn(2, -3); Wait(100);
+  Check(eng->GetLayerLenBars(1) == 1 && eng->GetLayerBars(1) == 1 && eng->GetLoopLengthBars() == 2 && eng->IsLoopPlaying(),
+        "knob 3 left a step: the layer plays 1 bar (the loop stays 2)");
   Turn(1, 3); Wait(100);
-  Check(eng->GetLayerTrim(1, &nb, &lo, &hi) && lo == 1 && hi == 4 && eng->GetLayerBars(1) == 1,
-        "knob 2 right a step: the start moves to beat 1");
-  Check(LoopHeard(), "(still heard)");
-  { const float* k = led_pth[2]; Check(k[1] > .9f && k[0] < .1f && k[2] < .1f, "knobs 2/3 light green under blue"); }
-  Tap(KNOB3_SW); Wait(100);
-  Check(eng->GetLayerTrim(1, &nb, &lo, &hi) && lo == 1 && hi == 8, "a tap on knob 3 puts the end back");
-  Turn(2, -12); Wait(100);
-  { const float* k = led_pth[2]; Turn(1, -6); int amber = 0;
+  Check(eng->GetLayerStartBar(1) == 1 && eng->GetLayerLenBars(1) == 1, "knob 2 right a step: it starts on the take's second bar");
+  Check(LoopHeard() && page->now_ - page->loop_press_time_ >= KidPage::kLayerShowMs, "(still heard)");
+  Turn(1, 3); Wait(100);
+  Check(eng->GetLayerStartBar(1) == 0, "knob 2 again: round the take back to bar 0");
+  Turn(1, 3); Wait(100);
+  Tap(KNOB2_SW); Wait(100);
+  Check(eng->GetLayerStartBar(1) == 0 && eng->GetLayerLenBars(1) == 1, "a tap on knob 2 puts the start back, the length kept");
+  Turn(2, 3); Wait(100); Turn(2, 3); Wait(100);
+  Check(eng->GetLayerLenBars(1) == 4 && eng->GetLoopLengthBars() == 4,
+        "knob 3 right to 4 bars: the take repeats and the loop grows to 4");
+  { const float* k = led_pth[3]; Turn(2, 3); int amber = 0;
     for(int t = 0; t < 300; t++){ Wait(1); if(Amber(k)) amber++; }
-    Check(eng->GetLayerTrim(1, &nb, &lo, &hi) && lo == 0 && amber > 20, "past the take's start: knob 2 blinks amber"); }
-  Wait(1600);
-  Check(page->now_ >= page->trim_show_until_, "(a moment after the turn, the keys show the layers again)");
+    Check(eng->GetLayerLenBars(1) == 4 && amber > 20, "past 4 bars: knob 3 blinks amber"); }
+  Tap(KNOB3_SW); Wait(100);
+  Check(eng->GetLayerLenBars(1) == 2 && eng->GetLoopLengthBars() == 2, "a tap on knob 3: the take's own 2 bars, the loop back to 2");
+  { // Knob 1 under blue: the layer's pitch, not the bar count.
+    const int lb = eng->GetLoopBars(); Turn(0, 3); Wait(100);
+    Check(eng->GetLayerShift(1) == 3 && eng->GetLoopBars() == lb && eng->GetLayerLenBars(1) == 2,
+          "knob 1 under blue: up 3 semitones, the length kept");
+    Wait(1500);
+    Check(eng->LayerShiftReady(1) && LoopHeard(), "a moment after it settles, it plays at the new pitch");
+    Tap(KNOB1_SW); Wait(100);
+    Check(eng->GetLayerShift(1) == 0, "a tap on knob 1 puts it back in tune"); Wait(600); }
+  Turn(2, -3); Wait(100);
   Release(PLAY); Wait(200);
-  Check(eng->IsLoopPlaying() && eng->GetLayerTrim(1, &nb, &lo, &hi) && lo == 0 && hi == 4 && eng->GetLayerBars(1) == 1,
-        "letting go of blue keeps the trim");
-  { // Under held blue, knob 1 is the next loop's bars, not the layer's.
-    Press(PLAY); Wait(100); PickKey(2); Wait(50); const int lb = eng->GetLoopBars(); Turn(0, 3); Wait(100); Release(PLAY); Wait(100);
-    Check(eng->GetLayerBars(2) == 2 && eng->GetLoopBars() != lb, "knob 1 under blue sets the bar count, not the layer's");
-    eng->SetLoopBars(lb); }
+  Check(eng->IsLoopPlaying() && eng->GetLayerBars(1) == 1, "letting go of blue keeps the length");
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2 && eng->GetLoopLengthBars() == 1, "yellow double tap drops the newest: the loop shrinks to the trimmed layer's 1 bar");
 }
@@ -4430,32 +4424,111 @@ static void Controls77Breath(){
 // controls-78: a layer's trim is kept with the loop and comes back; the
 // cut part is silent; at 100 BPM nothing is longer than 4 bars.
 static void Controls78Trim(){
-  printf("--- controls-78: layer trim, kept and reopened ---\n");
+  printf("--- controls-79: layer start and length, kept and reopened ---\n");
   PowerOn(false);
   Turn(2, -100);
-  const size_t beat = eng->BeatFrames(100.f), bar = 4 * beat;
+  const size_t beat = eng->BeatFrames(100.f), bar = 4 * beat; (void)beat;
   eng->SetLoopBars(2);
   Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
   Check(eng->IsLoopPlaying() && eng->loop_.Length() == 2 * bar, "(a 2-bar first take)");
   Check(eng->GetLoopMaxBars() == 4, "Steve Dec 16 (\"Cap at 4 bars\"): a layer is at most 4 bars");
-  // A note on every beat of the take, so the cut is plain to hear.
-  int nb = 0, lo = 0, hi = 0;
-  Check(eng->GetLayerTrim(0, &nb, &lo, &hi) && nb == 8, "(8 beats)");
   Press(PLAY); Wait(100);
-  Turn(1, 6); Wait(100); Turn(2, -6); Wait(100);
+  Turn(1, 3); Wait(100); Turn(2, -3); Wait(100);
   Release(PLAY); Wait(200);
-  Check(eng->GetLayerTrim(0, &nb, &lo, &hi) && lo == 2 && hi == 6 && eng->GetLayerBars(0) == 1 && eng->loop_.Length() == bar,
-        "beats 2 to 6: the layer plays 1 bar and the loop shrinks to it");
-  // Kept and reopened.
+  Check(eng->GetLayerStartBar(0) == 1 && eng->GetLayerLenBars(0) == 1 && eng->GetLayerBars(0) == 1 && eng->loop_.Length() == bar,
+        "bar 2 only: the layer plays 1 bar and the loop shrinks to it");
   KeepLoopOn(6); Wait(3000);
   Check(eng->GetSlotSource(6) == KidSlotSource::LOOP, "(kept on a key)");
   { const uint32_t c0 = eng->LoopReopenCount();
     Wait(450); Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(1500);
     Check(eng->LoopReopenCount() == c0 + 1 && eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1, "(reopened)"); }
-  Check(eng->GetLayerTrim(0, &nb, &lo, &hi) && lo == 2 && hi == 6 && eng->GetLayerBars(0) == 1,
-        "the trim comes back with the loop");
-  Press(PLAY); Wait(100); Tap(KNOB2_SW); Wait(100); Release(PLAY); Wait(100);
-  Check(eng->GetLayerTrim(0, &nb, &lo, &hi) && lo == 0 && hi == 6, "a tap on knob 2 under blue brings the start back: nothing was lost");
+  Check(eng->GetLayerStartBar(0) == 1 && eng->GetLayerLenBars(0) == 1 && eng->GetLayerTakeBars(0) == 2,
+        "the start and length come back with the loop, the whole take kept");
+  Press(PLAY); Wait(100); Tap(KNOB3_SW); Wait(100); Release(PLAY); Wait(100);
+  Check(eng->GetLayerLenBars(0) == 2 && eng->loop_.Length() == 2 * bar, "a tap on knob 3 under blue: the whole take is back");
+  // A pitch shift is kept with the loop too.
+  Press(PLAY); Wait(100); Turn(0, -2); Wait(100); Release(PLAY); Wait(1500);
+  Check(eng->GetLayerShift(0) == -2 && eng->LayerShiftReady(0), "(down 2 semitones, ready)");
+  KeepLoopOn(8); Wait(3000);
+  { const uint32_t c0 = eng->LoopReopenCount();
+    Wait(450); Tap(CHOMPI); Press(Key(8)); Wait(60); Release(Key(8)); Wait(2500);
+    Check(eng->LoopReopenCount() == c0 + 1 && eng->GetLayerShift(0) == -2 && eng->LayerShiftReady(0),
+          "the pitch shift comes back with the loop"); }
+}
+
+// controls-79: a strummed chord (three plucked strings with harmonics,
+// strummed 15 ms apart, the whole chord ct cents sharp), a melody of three
+// sung notes off the grid by different amounts, and a drum hit.
+static float g_chord[3] = {60, 64, 67}; static float g_chord_ct = 15.f;
+static float Strum(uint64_t n){ const float t=(float)n/48000.f; static double ph[3][4]; if(n==0) for(auto& a: ph) for(auto& b: a) b=0;
+  const float t0=.6f; if(t<t0) return .002f*rnd(); float v=0;
+  for(int s=0;s<3;s++){ const float u=t-t0-.015f*s; if(u<0) continue;
+    const double f=440.0*pow(2.0,(g_chord[s]-69.0+g_chord_ct*.01)/12.0);
+    for(int h=0;h<4;h++){ ph[s][h]+=2*M_PI*f*(h+1)/48000.0; if(ph[s][h]>2*M_PI) ph[s][h]-=2*M_PI; v+=expf(-u/(1.2f/(h+1)))*sinf((float)ph[s][h])/(h+1); } }
+  return .12f*v + .002f*rnd(); }
+static const float g_mel[3] = {69.f, 72.3f, 75.75f}; // A4, C5 30 cents sharp, E5 25 cents flat
+static float Melody(uint64_t n){ const float t=(float)n/48000.f; static double ph=0; if(n==0) ph=0;
+  const float t0=.5f; if(t<t0 || t>t0+2.1f) return .002f*rnd(); const float u=t-t0; const int k=std::min(2,(int)(u/.7f));
+  const float f=440.f*powf(2.f,(g_mel[k]-69.f)/12.f)*(1.f+.003f*sinf(2*(float)M_PI*5.f*t));
+  ph+=2*M_PI*f/48000.0; if(ph>2*M_PI) ph-=2*M_PI; const float p=(float)ph;
+  const float a = fminf(u/.02f,1.f)*fminf((t0+2.1f-t)/.02f,1.f);
+  return .1f*a*(sinf(p)+.5f*sinf(2*p+.3f)+.25f*sinf(3*p+.9f)) + .002f*rnd(); }
+static float Drum(uint64_t n){ const float t=(float)n/48000.f; const float t0=.6f; if(t<t0) return .002f*rnd(); const float u=t-t0;
+  return .5f*expf(-u/.08f)*rnd() + .3f*expf(-u/.15f)*sinf(2*(float)M_PI*(60.f+80.f*expf(-u/.02f))*u); }
+static void Controls79Tune(){
+  printf("--- controls-79: chord roots and note-by-note tuning ---\n");
+  PowerOn(false);
+  auto midi = [](float f){ return 69.f + 12.f * log2f(f / 440.f); };
+  // A C major strum, 15 cents sharp: its root C, the chord's own tuning.
+  g_chord[0]=60; g_chord[1]=64; g_chord[2]=67; g_chord_ct=15.f;
+  { const uint32_t c0 = eng->ChordCount(); RecordWith(Strum, 2500); Wait(300);
+    const KidSlotMeta& m = eng->temp_meta_;
+    const float mm = midi(m.pitch_freq);
+    printf("  C major: chord %d pitch %.1f Hz (midi %.2f) cents %.1f\n", m.chord, m.pitch_freq, mm, m.pitch_cents);
+    Check(eng->ChordCount() == c0 + 1 && m.chord && m.has_pitch && ((int)lroundf(mm) % 12) == 0 && fabsf(m.pitch_cents - 15.f) < 8.f,
+          "a C major strum gets its root C, 15 cents sharp"); }
+  Wait(1500);
+  Check(!eng->TuneReady(eng->temp_), "a chord gets no note-by-note tuning");
+  // A minor (A C E): the root is A, not C.
+  g_chord[0]=57; g_chord[1]=60; g_chord[2]=64; g_chord_ct=-20.f;
+  { RecordWith(Strum, 2500); Wait(300); const KidSlotMeta& m = eng->temp_meta_; const float mm = midi(m.pitch_freq);
+    printf("  A minor: chord %d midi %.2f cents %.1f\n", m.chord, mm, m.pitch_cents);
+    Check(m.chord && ((int)lroundf(mm) % 12) == 9 && fabsf(m.pitch_cents + 20.f) < 8.f, "an A minor strum gets its root A, 20 cents flat"); }
+  // A drum: no note, no chord.
+  { RecordWith(Drum, 1500); Wait(300); Check(!eng->temp_meta_.has_pitch && !eng->temp_meta_.chord, "a drum gets no pitch and no chord"); }
+  // A melody: each note pulled onto the grid, the take's dry audio untouched.
+  { RecordWith(Melody, 3200); Wait(300);
+    const KidSlotMeta& m = eng->temp_meta_;
+    Check(m.has_pitch && !m.chord, "(the melody has a pitch)");
+    std::vector<int16_t> before(eng->temp_.mem, eng->temp_.mem + eng->temp_.Length() * 2);
+    for(int i = 0; i < 3000 && !eng->TuneReady(eng->temp_); i++) Wait(1);
+    Check(eng->TuneReady(eng->temp_), "the note-by-note table is ready soon after the take");
+    const float base = midi(m.pitch_freq);
+    bool ok = true;
+    for(int k = 0; k < 3; k++){
+      const size_t f = (size_t)((.5f + .7f * k + .35f) * 48000.f) / kKidTuneFrames;
+      const float x = g_mel[k] - base, want = 100.f * (roundf(x) - x), got = eng->temp_.tune[f];
+      printf("  note %d: want %.1f cents, table %.0f\n", k, want, got);
+      if(fabsf(got - want) > 6.f) ok = false; }
+    Check(ok, "each note gets its own step onto the grid (A4 in tune, C5 down 30, E5 up 25, from the take's own)");
+    Check(memcmp(before.data(), eng->temp_.mem, before.size() * 2) == 0, "the take's audio is not changed");
+    // Played: the voice reads a touch slower in the sharp note.
+    Press(Key(9)); KidVoice* v = nullptr;
+    for(int i = 0; i < 2000; i++){ Wait(1); for(size_t j = 0; j < kKidMaxPoly; j++) if(eng->voices_[j].active && eng->voices_[j].key == Key(9)) v = &eng->voices_[j];
+      if(v && v->pos > (.5f + .7f + .45f) * 48000.f) break; }
+    { const size_t f = v ? (size_t)v->pos / kKidTuneFrames : 0; const float c = v ? eng->temp_.tune[f] : 0.f;
+      const float want = powf(2.f, c / 1200.f);
+      Check(v && fabsf(v->tmul - want) < .002f && fabsf(c) > 10.f, "played, the voice follows the note's step"); }
+    Release(Key(9)); Wait(300);
+    // Kept on a key, and after a power cycle, the key is tuned the same.
+    KeepOn(5); Wait(3000);
+    for(int i = 0; i < 4000 && !eng->TuneReady(eng->slots_[5]); i++) Wait(1);
+    Check(eng->TuneReady(eng->slots_[5]), "kept on a key, the key gets the same tuning");
+    int8_t kept[kKidTuneSteps]; memcpy(kept, eng->slots_[5].tune, kKidTuneSteps);
+    Reboot(false);
+    for(int i = 0; i < 6000 && !eng->TuneReady(eng->slots_[5]); i++) Wait(1);
+    Check(eng->TuneReady(eng->slots_[5]) && memcmp(kept, eng->slots_[5].tune, kKidTuneSteps) == 0,
+          "after a power cycle the key's tuning is worked out again, the same"); }
 }
 static void Controls77Held(){
   printf("--- controls-77: a held note comes alive once it loops ---\n");
@@ -4594,6 +4667,8 @@ int main(){
   if(getenv("ONLY31")){ Controls68(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY30")){ Controls67(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY78B")){ WaitingSound(); LoopPlayhead(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY79L")){ LoopSend(); PickBlink(); Bars44(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY79T")){ Controls79Tune(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY78")){ Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY77")){ Controls77Unsaved(); Controls77Breath(); Controls77Held(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY28")){ Controls65(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4628,7 +4703,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune();
   Layers45();
   Controls46();
   TrimLights();

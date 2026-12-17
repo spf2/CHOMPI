@@ -51,6 +51,8 @@ int16_t DSY_SDRAM_BSS loop_mem[kKidLoopBuffers * kKidLoopFrames * 2]; // first l
 int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2];
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
 int16_t DSY_SDRAM_BSS synth_mem[KidEngine::kSynthFrames * 2]; // controls-78: the tape synth
+int16_t DSY_SDRAM_BSS shift_mem[(kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains]; // controls-79: layer pitch grain tables
+int8_t DSY_SDRAM_BSS tune_mem[(kKidNumSlots + 1) * kKidTuneSteps]; // controls-79: note-by-note tuning
 int16_t DSY_SDRAM_BSS dry_mem[kKidSlotFrames * 2]; // controls-63: a sound's dry take, kept or read back
 // controls-38: long takes and the song pass through a 4 s ring on their
 // way to the card; a long sound kept from the card goes through a chunk.
@@ -211,6 +213,8 @@ __attribute__((optimize("Os"))) int main(void)
     engine.SetDryMem(&dry_mem[0]);
     engine.SetWarbMem(&warb_mem[0]);
     engine.SetSynthMem(&synth_mem[0]);
+    engine.SetShiftMem(&shift_mem[0]); // controls-79
+    engine.SetTuneMem(&tune_mem[0]);   // controls-79
     engine.SetLiveMem(&live_ring_mem[0]);
     engine.SetCardOk(card_ok);
 
