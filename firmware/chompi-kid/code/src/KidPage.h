@@ -947,6 +947,10 @@ namespace chompi
             // controls-32: the effect is being baked in (a moment): hands off.
             if(encoderID == 3 && engine_->IsBaking())
                 return true;
+            // controls-80: knob 4 under blue changes a layer: the turn is
+            // the gesture, so blue's release doesn't play or pause.
+            if(encoderID == 3 && loop_held_ && TrimLayer() >= 0)
+                loop_peeled_ = true;
             // A turn while the knob is held means "adjusting", not
             // "resetting": it suppresses the ~2 s reset for this hold
             // (and, for knob 4, the page cycle and the bypass — the
@@ -2212,8 +2216,13 @@ namespace chompi
             // the knobs; it plays on live, and knob 4 shows it again when
             // the knobs come back.
             fx_loop_was_picked_ = fx_loop;
-            engine_->SetFxOnLoop(fx_loop);
-            engine_->SetFxLayer(loop_picked_ ? sel_layer_ : -1);
+            // controls-80 (Steve Dec 17: "Add it to 80"): under held blue,
+            // knob 4 is on the same layer as knobs 1 to 3 (the picked one,
+            // else the newest), even when CHOMPI has the knobs; let go of
+            // blue and it's back where it was.
+            const int blue_fx = loop_held_ ? TrimLayer() : -1;
+            engine_->SetFxOnLoop(fx_loop || blue_fx >= 0);
+            engine_->SetFxLayer(blue_fx >= 0 ? blue_fx : (loop_picked_ ? sel_layer_ : -1));
             if(engine_->BakeCount() != seen_bake_count_)
             {
                 // Baked into the sound: the knob starts clean.

@@ -4428,6 +4428,36 @@ static void Controls77Breath(){
 // controls-77 (Steve Dec 16: "it makes a sample from a uke sound like an
 // organ", "adding some variance to the harmonics? or slight misalignment?").
 // controls-78: a layer's trim is kept with the loop and comes back; the
+// controls-80 (Steve Dec 17: "should fx knob work on top loop?", "Add it to
+// 80"): under held blue, knob 4 is on the same layer as knobs 1 to 3, even
+// when CHOMPI has the knobs.
+static void Controls80Fx(){
+  printf("--- controls-80: knob 4 under blue follows the layer ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == 2 && page->loop_picked_, "(a loop and one layer)");
+  Wait(450); Tap(CHOMPI); Wait(3500);
+  Check(!page->loop_picked_ && eng->FxBuf() < 0, "(a CHOMPI tap: the knobs on CHOMPI)");
+  DialTo(0, .6f); Wait(100);
+  const float cd = eng->chompi_fx_dial_, ce = page->fx_amount_pos_[0];
+  Check(ce > .1f, "(CHOMPI's echo up)");
+  Press(PLAY); Wait(100);
+  Check(eng->FxBuf() >= 0 && fabsf(page->fx_amount_pos_[0]) < 1e-4f,
+        "blue held: knob 4 shows the newest layer's effects (none), not CHOMPI's");
+  Turn(3, 40); Wait(200); // past the dry middle
+  bool moved = false;
+  for(int p = 0; p < kFxPages; p++)
+    if(fabsf(eng->GetLayerFx(1, p) - KidEngine::FxNeutral(p)) > .01f) moved = true;
+  Check(moved && fabsf(eng->GetLayerFx(0, 0)) < 1e-4f && eng->chompi_fx_dial_ == cd,
+        "knob 4 under blue changes the newest layer, CHOMPI's effect untouched");
+  Release(PLAY); Wait(200);
+  Check(eng->IsLoopPlaying(), "letting go of blue after the turn: the loop keeps playing");
+  Check(eng->FxBuf() < 0 && fabsf(page->fx_amount_pos_[0] - ce) < .005f && !page->loop_picked_,
+        "and knob 4 is back on CHOMPI's echo");
+  Check(moved, "(the layer keeps its effect)");
+}
 // cut part is silent; at 100 BPM nothing is longer than 4 bars.
 static void Controls78Trim(){
   printf("--- controls-79: layer start and length, kept and reopened ---\n");
@@ -4688,6 +4718,7 @@ int main(){
   if(getenv("ONLY78B")){ WaitingSound(); LoopPlayhead(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY79L")){ LoopSend(); PickBlink(); Bars44(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY79T")){ Controls79Tune(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY80F")){ Controls80Fx(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY78")){ Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY77")){ Controls77Unsaved(); Controls77Breath(); Controls77Held(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY28")){ Controls65(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4722,7 +4753,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx();
   Layers45();
   Controls46();
   TrimLights();
