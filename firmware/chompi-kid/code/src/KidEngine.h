@@ -658,6 +658,10 @@ enum class KidRecordSource : uint8_t { MIC, LINE_IN, RESAMPLE };
 
 // Knob 4's effect pages (controls-37, Dec 5, Steve: most fun first;
 // reverb its own effect; every effect set plays at once, stacked).
+// controls-80 (Steve Dec 17: "the echo is too weak"): the echo's repeats,
+// CHOMPI's (times the amount) and the layers' shared echo (out of it).
+static constexpr float kKidEchoWet = .8f;      // was .5
+static constexpr float kKidLayerEchoOut = .8f; // was .5
 enum : int { kFxEcho = 0, kFxWarble = 1, kFxReverb = 2, kFxLofi = 3, kFxFilter = 4, kFxPages = 5 };
 static constexpr float kKidReverbTime = .8f; // a big, dreamy space
 static constexpr float kKidReverbMix = .7f;  // the wet share at full
@@ -4322,8 +4326,8 @@ public:
                     (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                     (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
                 mix_del_.Write(w);
-                ol += dl * .5f;
-                or_ += dr * .5f;
+                ol += dl * kKidLayerEchoOut; // controls-80: as heard live
+                or_ += dr * kKidLayerEchoOut;
             }
             if(f.on & 16)
             {
@@ -9692,7 +9696,7 @@ private:
         lbus_on_ = true;
         daisysp::fonepole(lbus_lvl_, lbus_target_, .002f);
         const float fb = lbus_lvl_ * .6f;
-        const float out = loop_vol_ * .5f;
+        const float out = loop_vol_ * kKidLayerEchoOut; // controls-80: was .5
         for(size_t i = 0; i < size; i++)
         {
             const float sl = i < lsend_n_ ? lsend_l_[i] : 0.f;
@@ -9941,8 +9945,10 @@ private:
             reverb_->SetAmount(rv * kKidReverbMix);
             reverb_->SetTime(kKidReverbTime);
         }
+        // controls-80 (Steve Dec 17: "the echo is too weak"): louder
+        // repeats (wet was e * .5), and the dial reaches further (.85).
         const float fb = e * .6f;
-        const float wet = e * .5f;
+        const float wet = e * kKidEchoWet;
         for(size_t i = 0; i < size; i++)
         {
             if(f.on) LayerFxSample(f, l[i], r[i]);

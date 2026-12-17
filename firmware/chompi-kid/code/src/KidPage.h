@@ -778,10 +778,10 @@ namespace chompi
                             // save and paused on i/o, it should indicate
                             // this is happening"): the loop is busy (a layer
                             // just closing and being folded, a level fading
-                            // out, the loop going to a key): yellow blinks
-                            // green while it waits, and the tap runs the
-                            // moment the loop is free, up to 2 s; past
-                            // that, the amber "can't".
+                            // out, the loop going to a key): yellow keeps
+                            // its press colour while it waits, and the tap
+                            // runs the moment the loop is free, up to 2 s;
+                            // past that, the amber "can't".
                             if(!yellow_pending_)
                             {
                                 yellow_pending_ = true;
@@ -1966,12 +1966,11 @@ namespace chompi
         // controls-80: the light a yellow tap leads to, shown while it is
         // pressed: 1 red (it arms a loop or a layer), 2 the loop's green
         // (it ends a layer or a layer's arm), 3 dark (it cancels an armed
-        // first loop), 4 the busy green blink (the loop is busy), 0 none
+        // first loop), 0 none
         // (a first take recording, or the song: nothing to show ahead).
         int YellowTapPreview() const
         {
             if(engine_->IsSongRecording()) return 0;
-            if(engine_->LoopLocked() && !engine_->IsLoopReopening()) return 4;
             switch(engine_->GetLoopState())
             {
                 case KidLoopState::EMPTY: return 1;
@@ -3587,7 +3586,7 @@ namespace chompi
         {
             static const FxDialSeg t[kFxDialSegs] = {
                 {kFxWarble, .12f, .55f, .56f, .78f},
-                {kFxEcho, .15f, .55f, .78f, 1.f},
+                {kFxEcho, .25f, .85f, .78f, 1.f}, // controls-80 (Steve Dec 17: "the echo is too weak"): was .15 .. .55
                 {kFxFilter, .40f, .12f, .44f, .22f}, // the filter's open is .5; lower is darker
                 {kFxReverb, .2f, .8f, .22f, 0.f},
             };
@@ -4517,20 +4516,13 @@ namespace chompi
                 auto_beat_seen_ = engine_->GetAutoBeatCount();
                 beat_flash_until_ = now_ + 150;
             }
-            const bool yel_busy = yellow_pending_
-                || (yellow_holding_ && yellow_preview_ == 4 && now_ - yellow_press_time_ < kLayerShowMs);
-            if(yel_busy)
+            if(yellow_preview_ != 0
+               && (yellow_pending_
+                   || (yellow_holding_ && !yellow_song_hold_ && now_ - yellow_press_time_ < kLayerShowMs)))
             {
-                // controls-80: the tap waits for the busy loop: green blinks
-                // (as a loop coming back from a key), from the press.
-                const uint32_t t0 = yellow_pending_ && !yellow_holding_ ? yellow_pending_t0_ : yellow_press_time_;
-                const float on = ((now_ - t0) / 250) % 2 == 0 ? 1.f : 0.f;
-                SetPthLedFloat(kPthLoop, on * kLoopR, on * kLoopG, on * kLoopB);
-            }
-            else if(yellow_holding_ && yellow_preview_ != 0 && !yellow_song_hold_
-                    && now_ - yellow_press_time_ < kLayerShowMs)
-            {
-                // controls-80: pressed, what the tap will do.
+                // controls-80: pressed, what the tap will do; held steady
+                // while the tap waits for a busy loop (Steve Dec 17: "ok do
+                // that", no blink: "got it, coming").
                 if(yellow_preview_ == 1) SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
                 else if(yellow_preview_ == 2) SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
                 else SetPthLedFloat(kPthLoop, 0.f, 0.f, 0.f);

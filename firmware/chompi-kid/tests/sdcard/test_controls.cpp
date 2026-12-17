@@ -2276,7 +2276,7 @@ static void FxStack(){
   // echo, left the filter then reverb; where two meet they blend.
   auto On = [&](int p){ return fabsf(eng->GetFxAmount(p) - KidEngine::FxNeutral(p)) > 1e-3f; };
   page->enc_values_[3] = .78f; page->ApplyKnob(3); Wait(20);
-  Check(fabsf(eng->GetFxAmount(kFxWarble) - .55f) < 1e-3f && fabsf(eng->GetFxAmount(kFxEcho) - .15f) < 1e-3f, "where warble meets echo: warble at its strongest, the echo coming in");
+  Check(fabsf(eng->GetFxAmount(kFxWarble) - .55f) < 1e-3f && fabsf(eng->GetFxAmount(kFxEcho) - .25f) < 1e-3f, "where warble meets echo: warble at its strongest, the echo coming in");
   { bool smooth = true; float pw = 1, pe = 0;
     for(float v = .75f; v <= .81f; v += .005f){ page->enc_values_[3] = v; page->ApplyKnob(3);
       const float w = eng->GetFxAmount(kFxWarble), e = eng->GetFxAmount(kFxEcho);
@@ -2285,7 +2285,7 @@ static void FxStack(){
   page->enc_values_[3] = .82f; page->ApplyKnob(3); Wait(20);
   Check(!On(kFxWarble) && On(kFxEcho), "a little further: just the echo");
   page->enc_values_[3] = 1.f; page->ApplyKnob(3); Wait(20);
-  Check(fabsf(eng->GetFxAmount(kFxEcho) - .55f) < 1e-3f && !On(kFxWarble), "all the way right: the echo at its strongest");
+  Check(fabsf(eng->GetFxAmount(kFxEcho) - .85f) < 1e-3f && !On(kFxWarble), "all the way right: the echo at its strongest (controls-80: .85, was .55)");
   page->enc_values_[3] = .22f; page->ApplyKnob(3); Wait(20);
   Check(fabsf(eng->GetFxAmount(kFxFilter) - .12f) < 1e-3f && fabsf(eng->GetFxAmount(kFxReverb) - .2f) < 1e-3f, "where the filter meets the reverb: both on");
   page->enc_values_[3] = 0.f; page->ApplyKnob(3); Wait(20);
@@ -4529,9 +4529,10 @@ static void Controls80Yellow(){
   Release(Key(6)); Wait(20);
   Check(eng->LoopLocked(), "(keeping the loop: the looper is busy)");
   Press(LOOP); Wait(20);
-  { const bool green = GreenOnly(y); Release(LOOP); Wait(1);
+  { const bool red = RedOnly(y); Release(LOOP); Wait(1);
     const bool pend = page->yellow_pending_ && eng->LoopLocked();
-    Check(green && pend, "a yellow tap while it's written: yellow blinks green (from the press), the tap waits"); }
+    bool steady = true; for(int i = 0; i < 30 && page->yellow_pending_; i++){ Wait(5); if(page->yellow_pending_ && !RedOnly(y)) steady = false; }
+    Check(red && pend && steady, "a yellow tap while it's written: yellow holds its press red (steady), the tap waits"); }
   { int t = 0; while(eng->LoopLocked() && t++ < 2000) Wait(1); Wait(30);
     Check(!page->yellow_pending_ && eng->IsLayerArmed(), "the moment the loop is free, the tap runs (a layer armed)"); }
   Tap(LOOP); Wait(600);
