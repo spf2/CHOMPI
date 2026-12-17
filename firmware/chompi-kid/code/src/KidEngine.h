@@ -113,6 +113,12 @@ static constexpr size_t kKidSlotSec       = 7;  // seconds per RAM slot / temp
 static constexpr size_t kKidSlotFrames    = 48000 * kKidSlotSec;
 static constexpr size_t kKidTuneFrames    = 1024; // controls-79: a tuning step
 static constexpr size_t kKidTuneSteps     = kKidSlotFrames / kKidTuneFrames + 1;
+// controls-80: a sung take's pitch marks (one a period of its voice, one
+// every kKidMarkUnv frames where it has no note), for harmonizing.
+static constexpr size_t kKidMarkCap       = 4096;
+static constexpr uint32_t kKidMarkVoiced  = 0x80000000u;
+static constexpr int kKidMarkUnv          = 240;
+static constexpr int kKidGrains           = 8; // grains a harmonized voice can have going
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
 static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
 // Loop layers (Dec 4, Steve: hold blue + turn the big knob peels them).
@@ -300,6 +306,13 @@ struct KidBuffer
     volatile uint32_t tune_gen = 0;
     volatile uint8_t tune_ok = 0;
     float tune_f0 = 0.f; // the take pitch it was worked out for
+    // controls-80: a sung take (two or more notes one after another, not a
+    // chord) and its pitch marks, good while marks_gen == gen and marks_ok.
+    uint32_t* marks = nullptr;
+    volatile uint32_t nmarks = 0;
+    volatile uint32_t marks_gen = 0;
+    volatile uint8_t marks_ok = 0;
+    volatile uint8_t sung = 0;
 
     void Init(int16_t* m, size_t cap)
     {
@@ -500,6 +513,15 @@ struct KidVoice
     float sus_step = 0.f, sus_off = 0.f; // controls-70: the slide so far
     float sus_gain = 1.f; // the held tail's slow fade
     float tmul = 1.f;     // controls-79: the note's tuning, eased
+    // controls-80: a sung take plays as grains a period long, one per mark
+    // in time (pos runs a frame a frame) and spaced for the pitch, so its
+    // timing stays his and only the note changes.
+    bool psola = false;
+    float gr_next = 0.f;  // frames until the next grain starts
+    uint32_t mk = 0;      // the mark at or before pos
+    struct Grain { int32_t src; int32_t lo, hi; float ph, inc_l, inc_r, g; uint8_t half; };
+    Grain gr[kKidGrains];
+    uint8_t ngr = 0;
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
     float sus_ph = 0.f; // controls-78: the right side's swing
     float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
@@ -689,6 +711,8 @@ public:
               int16_t* preroll_mem = nullptr) // kKidSlotFrames * 2 int16
     {
         sr_ = samplerate;
+        for(int i = 0; i <= 257; i++) // controls-80: grain windows
+            hann_[i] = i >= 256 ? 1.f : .5f - .5f * cosf(3.14159265f * (float)i / 256.f);
 
         for(size_t s = 0; s < kKidNumSlots; s++)
             slots_[s].Init(&slot_mem[s * kKidSlotFrames * 2], kKidSlotFrames);
@@ -1810,7 +1834,7 @@ public:
                 for(size_t i = 0; i < kKidMaxPoly; i++)
                 {
                     KidVoice& v = voices_[i];
-                    if(v.active && VoiceFollowsKnob(v))
+                    if(v.active && VoiceFollowsKnob(v) && !v.psola) // controls-80: grains glide
                     {
                         v.xf_pos = v.pos;
                         v.xf_speed = v.speed;
@@ -2227,6 +2251,12 @@ public:
         for(size_t s = 0; s < kKidNumSlots; s++) slots_[s].tune = m + s * kKidTuneSteps;
         temp_.tune = m + kKidNumSlots * kKidTuneSteps;
     }
+    // controls-80: room for each buffer's pitch marks (kKidMarkCap each).
+    void SetMarkMem(uint32_t* m)
+    {
+        for(size_t s = 0; s < kKidNumSlots; s++) slots_[s].marks = m + s * kKidMarkCap;
+        temp_.marks = m + kKidNumSlots * kKidMarkCap;
+    }
     static constexpr size_t kTuneMaxWin = kKidSlotFrames / kTuneWinFrames + 1;
     bool TuneWants(const KidBuffer& b, const KidSlotMeta& m, bool temp) const
     {
@@ -2268,7 +2298,10 @@ public:
             tune_job_gen_ = pick->gen;
             tune_job_f0_ = tune_meta_->pitch_freq;
             pick->tune_ok = 0;
+            pick->marks_ok = 0;
+            pick->sung = 0;
             tune_w_ = 0;
+            tune_mk_on_ = false;
             const size_t len = pick->Length();
             tune_nw_ = (len - kTuneWinFrames) / kTuneWinFrames + 1;
             if(tune_nw_ > kTuneMaxWin) tune_nw_ = kTuneMaxWin;
@@ -2290,7 +2323,35 @@ public:
             tune_w_++;
             return;
         }
-        TuneFinish(b, tune_meta_->pitch_freq);
+        if(!tune_mk_on_)
+        {
+            // controls-80: sung (two notes or more, one after another):
+            // its pitch marks next, a few a pass, while tune_m_ still
+            // holds its notes.
+            if(TuneFinish(b, tune_meta_->pitch_freq) >= 2 && b.marks != nullptr)
+            {
+                tune_mk_on_ = true;
+                tune_mk_cur_ = 0;
+                tune_mk_lm_ = -1;
+                tune_mk_lv_ = false;
+                tune_mk_n_ = 0;
+                return;
+            }
+        }
+        else
+        {
+            if(!MarkStep(b))
+                return;
+            tune_mk_on_ = false;
+            if(tune_mk_n_ > 0 && tune_mk_n_ < kKidMarkCap)
+            {
+                b.nmarks = tune_mk_n_;
+                b.marks_gen = tune_job_gen_;
+                b.sung = 1;
+                b.marks_ok = 1;
+                sung_done_++;
+            }
+        }
         b.tune_f0 = tune_job_f0_;
         b.tune_gen = tune_job_gen_;
         b.tune_ok = 1;
@@ -2298,8 +2359,10 @@ public:
         tune_buf_ = nullptr;
     }
     // Notes from the windows, then each table step's cents.
-    void TuneFinish(KidBuffer& b, float f0)
+    int TuneFinish(KidBuffer& b, float f0)
     {
+        int notes = 0;          // controls-80: notes one after another
+        float last_med = -100.f;
         const int nw = (int)tune_nw_;
         float* m = tune_m_;
         // A lone window far from both neighbours (an octave slip): dropped.
@@ -2322,6 +2385,8 @@ public:
                 for(int w = rs; w < end; w++) if(m[w] > 0.f) v[k++] = m[w];
                 for(int i = 1; i < k; i++) { const float t = v[i]; int j = i; while(j > 0 && v[j - 1] > t) { v[j] = v[j - 1]; j--; } v[j] = t; }
                 const float med = (k & 1) ? v[k / 2] : .5f * (v[k / 2 - 1] + v[k / 2]);
+                if(fabsf(med - last_med) >= .75f) notes++;
+                last_med = med;
                 const float x = med - base; // the whole take's step is already in
                 float c = 100.f * (roundf(x) - x);
                 c = c > 50.f ? 50.f : (c < -50.f ? -50.f : c);
@@ -2356,7 +2421,93 @@ public:
                 b.tune[e++] = hold;
         }
         while(e < kKidTuneSteps) b.tune[e++] = hold;
+        return notes;
     }
+    // controls-80: pitch marks, one a period of the voice where tune_m_
+    // has a note (each found by lining the next period up with the last),
+    // one every kKidMarkUnv frames where it has none. A few a pass;
+    // true when the take is done (or the cap is hit: tune_mk_n_ = cap).
+    inline float MarkMono(const KidBuffer& b, int64_t f) const
+    {
+        if(f < 0 || f >= (int64_t)b.Length()) return 0.f;
+        return (float)b.mem[f * 2] + (float)b.mem[f * 2 + 1];
+    }
+    bool MarkStep(KidBuffer& b)
+    {
+        const int64_t len = (int64_t)b.Length();
+        int work = 0; // multiply-adds this pass (about a millisecond's worth)
+        for(int it = 0; it < 64 && work < 200000; it++)
+        {
+            if(tune_mk_cur_ >= len || tune_mk_n_ >= kKidMarkCap)
+                return true;
+            size_t w = (size_t)tune_mk_cur_ / kTuneWinFrames;
+            if(w >= tune_nw_) w = tune_nw_ - 1;
+            const float note = tune_m_[w];
+            int64_t mark;
+            bool voiced = false;
+            if(note > 0.f)
+            {
+                const float P = sr_ / (440.f * powf(2.f, (note - 69.f) / 12.f));
+                const int Pi = (int)P;
+                voiced = true;
+                if(!tune_mk_lv_ || tune_mk_lm_ < 0)
+                {
+                    // A voiced stretch starts: its first mark on the
+                    // period's biggest swing.
+                    int64_t from = tune_mk_cur_;
+                    if(tune_mk_lm_ >= 0 && from < tune_mk_lm_ + Pi / 2) from = tune_mk_lm_ + Pi / 2;
+                    mark = from;
+                    float best = -1.f;
+                    for(int64_t f = from; f < from + Pi && f < len; f++)
+                    {
+                        const float a = fabsf(MarkMono(b, f));
+                        if(a > best) { best = a; mark = f; }
+                    }
+                }
+                else
+                {
+                    // The next period: where it best matches the last one.
+                    const int64_t pred = tune_mk_lm_ + Pi;
+                    const int sr = Pi / 5 > 2 ? Pi / 5 : 2;
+                    const int h = Pi / 2;
+                    mark = pred;
+                    work += (2 * sr + 1) * h;
+                    float best = -1e30f;
+                    for(int d = -sr; d <= sr; d++)
+                    {
+                        const int64_t c = pred + d;
+                        float xy = 0.f, yy = 1.f;
+                        for(int i = -h; i < h; i += 2)
+                        {
+                            const float x = MarkMono(b, tune_mk_lm_ + i), y = MarkMono(b, c + i);
+                            xy += x * y;
+                            yy += y * y;
+                        }
+                        const float sc = xy / sqrtf(yy);
+                        if(sc > best) { best = sc; mark = c; }
+                    }
+                }
+            }
+            else
+                mark = tune_mk_lm_ < 0 ? tune_mk_cur_
+                                      : std::max(tune_mk_cur_, tune_mk_lm_ + (int64_t)kKidMarkUnv);
+            if(mark >= len) { tune_mk_cur_ = len; return true; }
+            if(tune_mk_lm_ >= 0 && mark <= tune_mk_lm_) mark = tune_mk_lm_ + 1;
+            b.marks[tune_mk_n_++] = (uint32_t)mark | (voiced ? kKidMarkVoiced : 0u);
+            tune_mk_lm_ = mark;
+            tune_mk_lv_ = voiced;
+            tune_mk_cur_ = mark + 1;
+        }
+        return false;
+    }
+    inline uint32_t SungCount() const { return sung_done_; }
+    inline bool BufferSung(const KidBuffer& b) const
+    {
+        return b.sung && b.marks_ok && b.marks_gen == b.gen && b.nmarks > 0;
+    }
+    bool TempSung() const { return BufferSung(temp_); }
+    bool SlotSung(int s) const { return s >= 0 && s < (int)kKidNumSlots && BufferSung(slots_[s]); }
+    uint32_t TempMarkCount() const { return BufferSung(temp_) ? temp_.nmarks : 0; }
     inline uint32_t TuneDoneCount() const { return tune_done_; }
     inline bool TuneReady(const KidBuffer& b) const { return b.tune_ok && b.tune_gen == b.gen; }
     // ISR: what a voice's speed is multiplied by at its read position.
@@ -8103,7 +8254,7 @@ public:
             if(voice.oneshot)
             {
                 const float window = voice.end_frame - voice.start_frame;
-                float tail = dec_sec * sr_ * fabsf(voice.speed);
+                float tail = dec_sec * sr_ * (voice.psola ? 1.f : fabsf(voice.speed));
                 if(tail > window * .5f)
                     tail = window * .5f;
                 voice.tail_frames = tail > 0.f ? tail : 0.f;
@@ -8120,7 +8271,7 @@ public:
             {
                 voice.sus = false;
                 const int idx = voice.is_temp ? (int)kKidNumSlots : voice.slot;
-                if(idx >= 0 && idx <= (int)kKidNumSlots && voice.speed >= 0.f)
+                if(idx >= 0 && idx <= (int)kKidNumSlots && (voice.speed >= 0.f || voice.psola))
                 {
                     const KidSustain& c = sus_cache_[idx][sus_active_[idx]];
                     const bool same = c.gen == voice.src->gen
@@ -8140,7 +8291,7 @@ public:
                         // controls-70: sliding, the tail's own fade; at
                         // the end of the tail, the slow held fade.
                         voice.sus_step = voice.sus_le + c.step <= c.se ? c.step : 0.f;
-                        if(voice.sus_step > 0.f) voice.sus_lnk = 0.f;
+                        if(voice.sus_step > 0.f && !voice.psola) voice.sus_lnk = 0.f;
                     }
                 }
             }
@@ -8148,7 +8299,7 @@ public:
             // has faded away, the voice ends even with the key down.
             if(voice.sus && voice.wrapped && voice.held)
             {
-                voice.sus_gain *= expf(voice.sus_lnk * fabsf(voice.speed) * (float)size);
+                voice.sus_gain *= expf(voice.sus_lnk * (voice.psola ? 1.f : fabsf(voice.speed)) * (float)size);
                 if(voice.sus_gain < .03f)
                 {
                     voice.held = false;
@@ -8752,6 +8903,137 @@ private:
         v.xf_pos += v.xf_speed;
         v.xf_left--;
     }
+    // controls-80 (Steve Dec 17: "thinking now maybe speed dial should not
+    // affect pacing, but only if it's singing ... this way you can
+    // harmonoze with yourself from samples"; "ok then i think this all
+    // works. go for it."): a sung take plays as grains, each two periods of
+    // his voice around one of its pitch marks under a raised cosine. Time
+    // (pos) runs a frame a frame, so his timing stays; grains start a
+    // period apart divided by the pitch ratio, so the note moves. Where
+    // the take has no note, grains are kKidMarkUnv apart at their own
+    // pitch. The ratio is knob 1 times the key times the note's tuning,
+    // backwards or not (a sung take always plays forwards).
+    inline uint32_t MarkAt(const KidBuffer* b, uint32_t i) const { return b->marks[i] & ~kKidMarkVoiced; }
+    void StartGrain(KidVoice& v, float ratio)
+    {
+        const KidBuffer* b = v.src;
+        const uint32_t n = b->nmarks;
+        const double t = v.pos;
+        if(v.mk >= n || (double)MarkAt(b, v.mk) > t)
+        {
+            uint32_t lo = 0, hi = n; // the last mark at or before t
+            while(hi - lo > 1)
+            {
+                const uint32_t mid = (lo + hi) / 2;
+                if((double)MarkAt(b, mid) <= t) lo = mid; else hi = mid;
+            }
+            v.mk = lo;
+        }
+        while(v.mk + 1 < n && (double)MarkAt(b, v.mk + 1) <= t) v.mk++;
+        uint32_t i = v.mk;
+        if(i + 1 < n && (double)MarkAt(b, i + 1) - t < t - (double)MarkAt(b, i)) i++;
+        const int32_t c = (int32_t)MarkAt(b, i);
+        int32_t pl = i > 0 ? c - (int32_t)MarkAt(b, i - 1) : -1;
+        int32_t pr = i + 1 < n ? (int32_t)MarkAt(b, i + 1) - c : -1;
+        if(pl < 0) pl = pr > 0 ? pr : kKidMarkUnv;
+        if(pr < 0) pr = pl;
+        pl = pl < 24 ? 24 : (pl > 1200 ? 1200 : pl);
+        pr = pr < 24 ? 24 : (pr > 1200 ? 1200 : pr);
+        const bool voiced = (b->marks[i] & kKidMarkVoiced) != 0;
+        const float rt = voiced ? ratio : 1.f;
+        const float spacing = (float)pr / rt;
+        v.gr_next += spacing;
+        if(v.ngr >= kKidGrains) return; // all busy: this one is skipped
+        KidVoice::Grain& g = v.gr[v.ngr++];
+        g.src = c - pl;
+        g.lo = (int32_t)v.start_frame;
+        g.hi = (int32_t)v.end_frame;
+        g.ph = 0.f;
+        g.inc_l = 256.f / (float)pl;
+        g.inc_r = 256.f / (float)pr;
+        g.g = spacing / (float)pr; // the windows overlap ratio times
+        g.half = 0;
+    }
+    void RenderPsola(KidVoice& voice, float* l, float* r)
+    {
+        const KidBuffer* src = voice.src;
+        const double start = (double)voice.start_frame, end = (double)voice.end_frame;
+        if(voice.pos >= end)
+        {
+            if(voice.held && voice.oneshot)
+            {
+                voice.pos = start + (voice.pos - end);
+                voice.wrapped = true;
+            }
+            else
+            {
+                voice.env_target = 0.f;
+                voice.env = 0.f;
+                *l = *r = 0.f;
+                return;
+            }
+        }
+        if(voice.pos < start) voice.pos = start;
+        const float tm = TuneStep(voice);
+        float ratio = fabsf(voice.speed) * tm;
+        ratio = ratio < .25f ? .25f : (ratio > 3.f ? 3.f : ratio);
+        voice.gr_next -= 1.f;
+        if(voice.gr_next <= 0.f)
+            StartGrain(voice, ratio);
+        float al = 0.f, ar = 0.f;
+        const int16_t* m = src->mem;
+        const int32_t len = (int32_t)src->Length();
+        for(int k = 0; k < voice.ngr;)
+        {
+            KidVoice::Grain& g = voice.gr[k];
+            const float x = g.ph;
+            const int xi = (int)x;
+            const float fr = x - (float)xi;
+            float w = hann_[xi] + (hann_[xi + 1] - hann_[xi]) * fr;
+            if(g.half) w = 1.f - w; // the falling side
+            if(g.src >= g.lo && g.src < g.hi && g.src < len)
+            {
+                const float ww = w * g.g;
+                al += ww * (float)m[g.src * 2];
+                ar += ww * (float)m[g.src * 2 + 1];
+            }
+            g.src++;
+            g.ph += g.half ? g.inc_r : g.inc_l;
+            if(g.ph >= 256.f)
+            {
+                if(g.half == 0) { g.half = 1; g.ph -= 256.f; g.ph *= g.inc_r / g.inc_l; }
+                else { voice.gr[k] = voice.gr[--voice.ngr]; continue; }
+            }
+            k++;
+        }
+        *l = al * (1.f / 32768.f);
+        *r = ar * (1.f / 32768.f);
+        // The end: the decay's fade, or the held loop's seam; the slow held
+        // fade.
+        const float to_end = (float)(end - voice.pos);
+        if(voice.oneshot && !voice.held && voice.tail_frames > 0.f && to_end < voice.tail_frames)
+        {
+            const float gg = to_end / voice.tail_frames;
+            *l *= gg;
+            *r *= gg;
+        }
+        if(voice.sus_gain < 1.f)
+        {
+            *l *= voice.sus_gain;
+            *r *= voice.sus_gain;
+        }
+        voice.pos += 1.0;
+        // Held: round its sustain loop (whole periods of the tail), grains
+        // carrying on across the jump.
+        if(voice.sus && (voice.held || voice.sus_keep) && voice.pos >= (double)voice.sus_le
+           && voice.sus_le > voice.sus_ls)
+        {
+            voice.pos -= (double)(voice.sus_le - voice.sus_ls);
+            voice.wrapped = true;
+        }
+        if(voice.oneshot && !voice.held && voice.pos >= end)
+            voice.env_target = 0.f;
+    }
     void RenderVoiceSample(KidVoice& voice, float* l, float* r)
     {
         if(voice.sine)
@@ -8829,6 +9111,11 @@ private:
         if(end <= start)
         {
             *l = *r = 0.f;
+            return;
+        }
+        if(voice.psola)
+        {
+            RenderPsola(voice, l, r);
             return;
         }
 
@@ -9136,6 +9423,10 @@ private:
         voice.src_gen = 0;
         voice.tail_frames = 0.f;
         voice.xf_left = 0;
+        voice.psola = false; // controls-80
+        voice.ngr = 0;
+        voice.gr_next = 0.f;
+        voice.mk = 0;
 
         // Resolve the source: the waiting temp overrides everything (both
         // modes — it's the sound just recorded, and it must be audible);
@@ -9286,6 +9577,12 @@ private:
                 if(voice.end_frame <= voice.start_frame)
                     voice.end_frame = (float)len;
                 voice.pos = (voice.speed >= 0.f) ? voice.start_frame : voice.end_frame;
+                // controls-80: a sung take harmonizes, always forwards.
+                if(BufferSung(*src))
+                {
+                    voice.psola = true;
+                    voice.pos = voice.start_frame;
+                }
             }
         }
         voice.env = 0.f;
@@ -9321,12 +9618,12 @@ private:
                 v.held = false;
                 // Let go inside the first pass's end fade: the tail gain
                 // would jump in; fade from here with the decay instead.
-                const float remaining = (float)((v.speed >= 0.f)
+                const float remaining = (float)((v.speed >= 0.f || v.psola)
                     ? ((double)v.end_frame - v.pos)
                     : (v.pos - (double)v.start_frame));
                 // On the smart sustain loop (or inside its crossfade):
                 // keep looping while the decay fades it out.
-                if(v.sus && v.speed >= 0.f
+                if(v.sus && (v.speed >= 0.f || v.psola)
                    && (v.wrapped || v.pos > (double)(v.sus_le - v.sus_xf)))
                 {
                     v.sus_keep = true;
@@ -10615,6 +10912,11 @@ private:
     uint32_t tune_job_gen_ = 0, tune_done_ = 0, chord_count_ = 0;
     float tune_job_f0_ = 0.f;
     size_t tune_w_ = 0, tune_nw_ = 0, tune_scan_ = 0;
+    // controls-80: the pitch mark job, after a sung take's notes
+    bool tune_mk_on_ = false, tune_mk_lv_ = false;
+    int64_t tune_mk_cur_ = 0, tune_mk_lm_ = -1;
+    uint32_t tune_mk_n_ = 0, sung_done_ = 0;
+    float hann_[258] = {}; // controls-80: half a raised cosine, 0 to 1
     float tune_m_[kKidSlotFrames / kTuneWinFrames + 1] = {};
     int8_t tune_step_[kKidSlotFrames / kTuneWinFrames + 1] = {};
     KidBuffer preroll_; // CHOMPI pre-roll; swaps with temp_ (BeginPreroll)

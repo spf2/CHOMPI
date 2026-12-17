@@ -1,3 +1,4 @@
+#include <chrono>
 // The Dec 4 controls ("CHOMPI kid controls, from scratch"), driven through
 // the real KidPage and engine, with the real FatFS on a RAM card. Buttons
 // and knobs go to KidPage; Draw runs every 16 ms and the main-loop polls
@@ -18,6 +19,7 @@ static std::vector<int16_t> alm(2 * KidEngine::kAlignScratchFrames * 2);
 static std::vector<int16_t> drym(kKidSlotFrames * 2); // controls-63
 static int16_t* test_synth_mem(){ static std::vector<int16_t> m(KidEngine::kSynthFrames * 2); return m.data(); } // controls-78
 static int16_t* test_shift_mem(){ static std::vector<int16_t> m((kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains); return m.data(); } // controls-79
+static uint32_t* test_mark_mem(){ static std::vector<uint32_t> m((kKidNumSlots + 1) * kKidMarkCap); return m.data(); } // controls-80
 static int8_t* test_tune_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) * kKidTuneSteps); return m.data(); } // controls-79
 static void* test_warb_mem(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * (kKidLoopLevels + 1) + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); } // controls-78
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
@@ -120,7 +122,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -134,7 +136,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -1465,7 +1467,7 @@ static void BootFace(){
     delete page; delete eng; eng = new KidEngine(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -3327,7 +3329,7 @@ static void Signals42(){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->SetCardOk(false);
   eng->BeginSlotLoad();
@@ -4630,6 +4632,87 @@ static void Controls80Knob1(){
   Release(PLAY); Wait(600);
   Check(!greenish(), "blue let go: knob 1 off the layer");
 }
+// controls-80 (Steve Dec 17: "speed dial should not affect pacing, but only
+// if it's singing ... this way you can harmonoze with yourself from
+// samples"; "a single uke note also counts as "sung": fix this by
+// requiring >1 note over time (not chord)"; "go for it"): a sung take plays
+// each note on the key pressed with his timing kept.
+static float SungAt(uint64_t n){
+  const float t = (float)n / 48000.f;
+  const float f = t < .45f ? 220.f : (t < .9f ? 261.6256f : 329.6276f);
+  static double ph = 0.0; if(n == 0) ph = 0.0;
+  ph += 2.0 * M_PI * f / 48000.0; if(ph > 2.0 * M_PI) ph -= 2.0 * M_PI;
+  float x = 0.f; for(int k = 1; k <= 6; k++) x += sinf((float)(k * ph)) / (float)k;
+  return .18f * x; }
+// The pitch of a stretch of output, by autocorrelation (60 to 1000 Hz).
+static float PitchOf(const std::vector<float>& c, size_t from, size_t n){
+  if(from + n + 900 > c.size()) return 0.f;
+  float best = 0.f; int bl = 0;
+  for(int lag = 48; lag < 800; lag++){ double xy = 0, yy = 0, xx = 0;
+    for(size_t i = from; i < from + n; i++){ xy += c[i] * c[i + lag]; xx += c[i] * c[i]; yy += c[i + lag] * c[i + lag]; }
+    const float r = (float)(xy / sqrt(xx * yy + 1e-12)); if(r > best + .02f || (r > .9f && best < .9f)){ best = r; bl = lag; } if(best > .9f && r < best - .3f) break; }
+  return bl ? 48000.f / (float)bl : 0.f; }
+// How long the output sounds: first to last sample above a level.
+static float SoundsFor(const std::vector<float>& c){
+  size_t a = c.size(), b = 0; for(size_t i = 0; i < c.size(); i++) if(fabsf(c[i]) > .02f){ if(a == c.size()) a = i; b = i; }
+  return b > a ? (float)(b - a) / 48000.f : 0.f; }
+static void Controls80Sung(){
+  printf("--- controls-80: sung takes harmonize, timing kept ---\n");
+  PowerOn(false);
+  hz = 220.f; RecordWith(ToneAt, 1300); Wait(3000);
+  Check(eng->TempWaiting() && !eng->TempSung(), "one held note: not sung (tape as before)");
+  const uint32_t s0 = eng->SungCount();
+  RecordWith(SungAt, 1400); Wait(4000);
+  printf("  marks %u\n", eng->TempMarkCount());
+  Check(eng->TempWaiting() && eng->TempSung() && eng->SungCount() == s0 + 1 && eng->TempMarkCount() > 250 && eng->TempMarkCount() < 500,
+        "three notes one after another: sung, a pitch mark a period");
+  auto Play = [&](int key, std::vector<float>& c){ c.clear(); cap = &c; Press(Key(key)); Wait(100); Release(Key(key)); Wait(1900); cap = nullptr; };
+  std::vector<float> a, b;
+  Play(12, a); Play(19, b);
+  const float da = SoundsFor(a), db = SoundsFor(b);
+  // Where each sounds first: the first note's middle.
+  size_t oa = 0; while(oa < a.size() && fabsf(a[oa]) < .02f) oa++;
+  size_t ob = 0; while(ob < b.size() && fabsf(b[ob]) < .02f) ob++;
+  const float pa = PitchOf(a, oa + 4800, 2400), pb = PitchOf(b, ob + 4800, 2400);
+  const float pa3 = PitchOf(a, oa + 52000, 2400), pb3 = PitchOf(b, ob + 52000, 2400);
+  printf("  key 12: %.2f s, %.1f Hz then %.1f; key 19: %.2f s, %.1f Hz then %.1f\n", da, pa, pa3, db, pb, pb3);
+  Check(fabsf(db - da) < .06f && da > 1.1f, "a fifth up: it lasts as long (his timing kept)");
+  Check(pa > 0.f && fabsf(12.f * log2f(pb / pa) - 7.f) < .3f, "and sounds a fifth up");
+  Check(pa3 > 0.f && fabsf(12.f * log2f(pa3 / pa) - 7.f) < .4f && fabsf(12.f * log2f(pb3 / pb) - 7.f) < .4f, "his tune kept: the third note a fifth over the first on both keys");
+  // Knob 1 moves the note only.
+  Turn(0, 2); Wait(1500);
+  std::vector<float> k; Play(12, k);
+  size_t ok = 0; while(ok < k.size() && fabsf(k[ok]) < .02f) ok++;
+  const float pk = PitchOf(k, ok + 4800, 2400), dk = SoundsFor(k);
+  printf("  knob 1 two clicks up: %.2f s, %.1f Hz\n", dk, pk);
+  Check(fabsf(dk - da) < .06f && pk > pa * 1.05f, "knob 1 up: higher, same length");
+  Tap(KNOB1_SW); Wait(1500);
+  for(int i = 0; i < 300 && !eng->GetReverse(); i++) Turn(0, -1);
+  for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .99f; i++) Turn(0, -1);
+  Wait(1500);
+  { std::vector<float> r; Play(12, r);
+    size_t o = 0; while(o < r.size() && fabsf(r[o]) < .02f) o++;
+    const float p1 = PitchOf(r, o + 4800, 2400), p3 = PitchOf(r, o + 52000, 2400);
+    printf("  backwards on the knob: %.1f Hz then %.1f\n", p1, p3);
+    Check(eng->GetReverse() && p3 > p1 * 1.3f, "knob 1 backwards: a sung take still plays forwards (first note first)"); }
+  Tap(KNOB1_SW); Wait(1500);
+  // Held past its end: it sustains, not silent.
+  { std::vector<float> h; cap = &h; Press(Key(12)); Wait(2500); cap = nullptr; Release(Key(12)); Wait(1500);
+    float late = 0.f; for(size_t i = 48000 * 2; i < h.size(); i++) late = fmaxf(late, fabsf(h[i]));
+    printf("  held 2.5 s: peak %.3f after 2 s\n", late);
+    Check(late > .02f, "held past its end: it sustains"); }
+  // Cost: eight voices harmonizing against eight on tape, each tapped
+  // (not held), timed over its first second, less the engine alone.
+  { auto T = [&](int nv){ for(int i = 0; i < nv; i++) Tap(Key(4 + i));
+      double best = 1e30; for(int rep = 0; rep < 3; rep++){
+        const auto t0 = std::chrono::steady_clock::now(); for(int i = 0; i < 300; i++) Audio();
+        best = std::min(best, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count()); }
+      Wait(3000); return best; };
+    const double base = T(0), sung = T(8) - base;
+    hz = 220.f; RecordWith(ToneAt, 1300); Wait(3000);
+    const double tape = T(8) - base;
+    printf("  8 voices, 0.3 s of audio: harmonized %.0f us, tape %.0f us more than none (x%.2f)\n", sung, tape, sung / tape); }
+}
 static void Controls80TrimLoop(){
   printf("--- controls-80: knobs 2/3 on the loop's layer when CHOMPI has nothing ---\n");
   PowerOn(false);
@@ -4966,6 +5049,7 @@ static void Controls63(){
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY80S")){ Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80T")){ Controls80TrimLoop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80Y")){ Controls80Yellow(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80P")){ Controls80Purple(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5013,7 +5097,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung();
   Layers45();
   Controls46();
   TrimLights();
