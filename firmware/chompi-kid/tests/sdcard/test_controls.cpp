@@ -19,6 +19,7 @@ static std::vector<int16_t> alm(2 * KidEngine::kAlignScratchFrames * 2);
 static std::vector<int16_t> drym(kKidSlotFrames * 2); // controls-63
 static int16_t* test_synth_mem(){ static std::vector<int16_t> m(KidEngine::kSynthFrames * 2); return m.data(); } // controls-78
 static int16_t* test_shift_mem(){ static std::vector<int16_t> m((kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains); return m.data(); } // controls-79
+static int8_t* test_note_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) * kKidTuneSteps, -1); return m.data(); } // controls-80
 static uint32_t* test_mark_mem(){ static std::vector<uint32_t> m((kKidNumSlots + 1) * kKidMarkCap); return m.data(); } // controls-80
 static int8_t* test_tune_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) * kKidTuneSteps); return m.data(); } // controls-79
 static void* test_warb_mem(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * (kKidLoopLevels + 1) + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); } // controls-78
@@ -122,7 +123,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -136,7 +137,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -1467,7 +1468,7 @@ static void BootFace(){
     delete page; delete eng; eng = new KidEngine(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -3329,7 +3330,7 @@ static void Signals42(){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->SetCardOk(false);
   eng->BeginSlotLoad();
@@ -4679,6 +4680,20 @@ static void Controls80Sung(){
   Check(fabsf(db - da) < .06f && da > 1.1f, "a fifth up: it lasts as long (his timing kept)");
   Check(pa > 0.f && fabsf(12.f * log2f(pb / pa) - 7.f) < .3f, "and sounds a fifth up");
   Check(pa3 > 0.f && fabsf(12.f * log2f(pa3 / pa) - 7.f) < .4f && fabsf(12.f * log2f(pb3 / pb) - 7.f) < .4f, "his tune kept: the third note a fifth over the first on both keys");
+  // controls-80 (Steve: "Yes, add it to 80"): the note heard lights its key.
+  { auto Col = [](int midi){ for(int sw = 7; sw <= 31; sw++) if(KidPage::key_map[sw] == midi) return (const float*)led_smt[KidPage::led_map[sw]]; return (const float*)nullptr; };
+    std::vector<int> seen; int bad = 0, lit = 0;
+    Press(Key(19)); Wait(100); Release(Key(19));
+    for(int t = 0; t < 1500; t += 20){ Wait(20); int midi = 0; float lv = 0.f;
+      if(!eng->SungNoteNow(&midi, &lv)) continue;
+      int m = midi; while(m > 72) m -= 12; while(m < 48) m += 12;
+      const float* c = Col(m);
+      if(lv > .01f){ if(c && c[0] > .3f && fabsf(c[0] - c[1]) < .01f && fabsf(c[1] - c[2]) < .01f) lit++; else bad++; }
+      if(seen.empty() || seen.back() != midi) seen.push_back(midi); }
+    Wait(600);
+    printf("  key 19 sings:"); for(int m : seen) printf(" %d", m); printf(" (%d lit, %d not)\n", lit, bad);
+    Check(seen.size() == 3 && seen[1] - seen[0] == 3 && seen[2] - seen[0] == 7, "playing back, the keys of his three notes in turn");
+    Check(lit > 40 && bad <= 2, "each lit white while it sounds"); }
   // Knob 1 moves the note only.
   Turn(0, 2); Wait(1500);
   std::vector<float> k; Play(12, k);

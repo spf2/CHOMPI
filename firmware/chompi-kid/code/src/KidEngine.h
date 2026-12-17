@@ -309,6 +309,7 @@ struct KidBuffer
     // controls-80: a sung take (two or more notes one after another, not a
     // chord) and its pitch marks, good while marks_gen == gen and marks_ok.
     uint32_t* marks = nullptr;
+    int8_t* note = nullptr; // the note sung at each tuning step (MIDI, -1 none)
     volatile uint32_t nmarks = 0;
     volatile uint32_t marks_gen = 0;
     volatile uint8_t marks_ok = 0;
@@ -522,6 +523,7 @@ struct KidVoice
     struct Grain { int32_t src; int32_t lo, hi; float ph, inc_l, inc_r, g; uint8_t half; };
     Grain gr[kKidGrains];
     uint8_t ngr = 0;
+    float lvl = 0.f;      // controls-80: how loud it plays (its key's light)
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
     float sus_ph = 0.f; // controls-78: the right side's swing
     float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
@@ -2252,10 +2254,15 @@ public:
         temp_.tune = m + kKidNumSlots * kKidTuneSteps;
     }
     // controls-80: room for each buffer's pitch marks (kKidMarkCap each).
-    void SetMarkMem(uint32_t* m)
+    void SetMarkMem(uint32_t* m, int8_t* notes)
     {
-        for(size_t s = 0; s < kKidNumSlots; s++) slots_[s].marks = m + s * kKidMarkCap;
+        for(size_t s = 0; s < kKidNumSlots; s++)
+        {
+            slots_[s].marks = m + s * kKidMarkCap;
+            slots_[s].note = notes + s * kKidTuneSteps;
+        }
         temp_.marks = m + kKidNumSlots * kKidMarkCap;
+        temp_.note = notes + kKidNumSlots * kKidTuneSteps;
     }
     static constexpr size_t kTuneMaxWin = kKidSlotFrames / kTuneWinFrames + 1;
     bool TuneWants(const KidBuffer& b, const KidSlotMeta& m, bool temp) const
@@ -2375,6 +2382,7 @@ public:
         // semitone of its mean so far, across gaps of up to 2 windows.
         int8_t* step = tune_step_; // per window: the note's cents, or 127 = none
         for(int w = 0; w < nw; w++) step[w] = 127;
+        for(int w = 0; w < nw; w++) tune_note_[w] = -1; // controls-80
         int rs = -1, gap = 0, cnt = 0;
         float sum = 0.f;
         auto close = [&](int end) {
@@ -2391,6 +2399,7 @@ public:
                 float c = 100.f * (roundf(x) - x);
                 c = c > 50.f ? 50.f : (c < -50.f ? -50.f : c);
                 for(int w = rs; w < end; w++) step[w] = (int8_t)lroundf(c);
+                for(int w = rs; w < end && w < (int)kTuneMaxWin; w++) tune_note_[w] = (int8_t)lroundf(base + roundf(x));
             }
             rs = -1; cnt = 0; sum = 0.f; gap = 0;
         };
@@ -2418,9 +2427,16 @@ public:
         {
             if(step[w] != 127) hold = step[w];
             for(size_t k = 0; k < kTuneWinFrames / kKidTuneFrames && e < kKidTuneSteps; k++)
+            {
+                if(b.note != nullptr) b.note[e] = tune_note_[w];
                 b.tune[e++] = hold;
+            }
         }
-        while(e < kKidTuneSteps) b.tune[e++] = hold;
+        while(e < kKidTuneSteps)
+        {
+            if(b.note != nullptr) b.note[e] = -1;
+            b.tune[e++] = hold;
+        }
         return notes;
     }
     // controls-80: pitch marks, one a period of the voice where tune_m_
@@ -2501,6 +2517,32 @@ public:
         return false;
     }
     inline uint32_t SungCount() const { return sung_done_; }
+    // controls-80 (Steve Dec 17: "thinking about sung autotune lighting up
+    // keys as you sing", on playback; "Yes, add it to 80"): the note the
+    // newest harmonizing voice sings right now (MIDI, after the key and
+    // knob 1) and how loud, chromatic only. False in a gap or with none.
+    bool SungNoteNow(int* midi, float* level)
+    {
+        if(per_key_mode_) return false;
+        const KidVoice* best = nullptr;
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            const KidVoice& v = voices_[i];
+            if(v.active && v.psola && v.env_target > 0.f && v.src != nullptr
+               && (best == nullptr || v.seq > best->seq))
+                best = &v;
+        }
+        if(best == nullptr || best->src->note == nullptr || best->src->gen != best->src_gen) return false;
+        size_t i = best->pos <= 0.0 ? 0 : (size_t)best->pos / kKidTuneFrames;
+        if(i >= kKidTuneSteps) i = kKidTuneSteps - 1;
+        const int n = best->src->note[i];
+        if(n < 0) return false;
+        float r = fabsf(best->speed);
+        r = r < .25f ? .25f : (r > 3.f ? 3.f : r);
+        *midi = n + (int)lroundf(12.f * log2f(r));
+        *level = best->lvl;
+        return true;
+    }
     inline bool BufferSung(const KidBuffer& b) const
     {
         return b.sung && b.marks_ok && b.marks_gen == b.gen && b.nmarks > 0;
@@ -8353,6 +8395,7 @@ public:
             }
             if(voice.slot >= 0 && voice.slot < (int)kKidNumSlots && vpk > slot_peak_[voice.slot])
                 slot_peak_[voice.slot] = vpk;
+            voice.lvl = vpk > voice.lvl ? vpk : voice.lvl * .97f; // controls-80
             if(voice.env < .001f && voice.env_target == 0.f)
             {
                 if(voice.stream_ch >= 0)
@@ -9427,6 +9470,7 @@ private:
         voice.ngr = 0;
         voice.gr_next = 0.f;
         voice.mk = 0;
+        voice.lvl = 0.f;
 
         // Resolve the source: the waiting temp overrides everything (both
         // modes — it's the sound just recorded, and it must be audible);
@@ -10919,6 +10963,7 @@ private:
     float hann_[258] = {}; // controls-80: half a raised cosine, 0 to 1
     float tune_m_[kKidSlotFrames / kTuneWinFrames + 1] = {};
     int8_t tune_step_[kKidSlotFrames / kTuneWinFrames + 1] = {};
+    int8_t tune_note_[kKidSlotFrames / kTuneWinFrames + 1] = {}; // controls-80
     KidBuffer preroll_; // CHOMPI pre-roll; swaps with temp_ (BeginPreroll)
     KidRecordSource preroll_source_ = KidRecordSource::MIC;
     volatile bool prerolling_ = false;

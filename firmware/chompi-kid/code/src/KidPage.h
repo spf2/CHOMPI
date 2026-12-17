@@ -3492,6 +3492,23 @@ namespace chompi
                     SetSmtLedFloat(led_map[sw], r, g, b);
         }
 
+        // controls-80 (Steve Dec 17: "thinking about sung autotune lighting
+        // up keys as you sing", on playback; "Yes, add it to 80"): while a
+        // sung take plays from a key, the key of the note heard now lights
+        // white, its brightness following the voice; dark between notes.
+        // A note off the keys shows on its key an octave or two in, steady.
+        void DrawSungNote()
+        {
+            int midi = 0;
+            float lv = 0.f;
+            if(!engine_->SungNoteNow(&midi, &lv) || lv < .003f)
+                return;
+            while(midi > kGuideHighMidi) midi -= 12;
+            while(midi < kGuideLowMidi) midi += 12;
+            const float k = kLayerLvlFloor + (1.f - kLayerLvlFloor) * std::min(1.f, sqrtf(lv) * kLayerLvlGain);
+            LightKeyMidi(midi, k, k, k);
+        }
+
         // The live note (controls-43, Dec 9, Steve: "i want live capture
         // to indicate the note captured on the key", "only in chromatic
         // mode", "also flash after take ends"). While CHOMPI records, the
@@ -4450,6 +4467,10 @@ namespace chompi
                 }
             }
 
+            // controls-80: a sung take's note, on its key as it plays
+            // (chromatic; not over the pick window or the layers).
+            if(!per_key && !armed && !show_layers)
+                DrawSungNote();
             // Pitch guide (on top — it answers the knob). Both modes: the
             // note's key in white over the keys' own lights (controls-43).
             DrawPitchGuide(per_key);
