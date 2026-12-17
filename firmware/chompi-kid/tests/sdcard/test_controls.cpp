@@ -4524,6 +4524,28 @@ static float Melody(uint64_t n){ const float t=(float)n/48000.f; static double p
   return .1f*a*(sinf(p)+.5f*sinf(2*p+.3f)+.25f*sinf(3*p+.9f)) + .002f*rnd(); }
 static float Drum(uint64_t n){ const float t=(float)n/48000.f; const float t0=.6f; if(t<t0) return .002f*rnd(); const float u=t-t0;
   return .5f*expf(-u/.08f)*rnd() + .3f*expf(-u/.15f)*sinf(2*(float)M_PI*(60.f+80.f*expf(-u/.02f))*u); }
+// controls-80 (Steve Dec 17, chords: "they should sustain so you don't need
+// to know"): a held strummed chord loops on its root dropped to 65-130 Hz;
+// a drum still repeats the whole sound.
+static void Controls80ChordSus(){
+  printf("--- controls-80: a held chord sustains ---\n");
+  const float chords[2][4] = {{60,64,67,15.f},{57,60,64,-20.f}};
+  const char* names[2] = {"C major","A minor"};
+  for(int ci=0; ci<2; ci++){ PowerOn(false);
+    for(int i=0;i<3;i++) g_chord[i]=chords[ci][i]; g_chord_ct=chords[ci][3];
+    RecordWith(Strum, 2500); KeepOn(4); Wait(3000); eng->DiscardTemp();
+    const KidSlotMeta& m=eng->slot_meta_[4];
+    HeldResult r=ProbeHeld(4, .12f); // the strum is over 30 ms after the sound starts
+    const KidSustain& su=eng->GetSustain(4);
+    const float P=48000.f/su.f0, L=su.le-su.ls, n=L/P;
+    printf("  %s: chord %d f0 %.1f Hz loop %.0f ms (%.2f periods) wraps %d seam %.1f dB other %.1f dB alive %d into %d ls %.0f ms\n",
+           names[ci], m.chord, su.f0, r.loop_ms, n, r.wraps, r.seam_jump, r.att_ms, r.alive, r.into_attack, r.ls_ms);
+    Check(m.chord && su.f0 >= 65.f && su.f0 < 131.f, "a chord's sustain uses its root dropped to 65-130 Hz");
+    Check(r.ok && r.pitched && r.sus && r.wraps >= 1, "a held chord sustains (tail loop, not the whole sound again)");
+    Check(r.alive && r.into_attack == 0 && r.seam_jump <= r.att_ms + 1.f, "held 8 s it still sounds, never replays the strum, and the join is no bigger a step than the chord's own wobble"); }
+  PowerOn(false); RecordWith(Drum, 1500); KeepOn(4); Wait(3000); eng->DiscardTemp();
+  { HeldResult r=ProbeHeld(4, .1f); Check(!eng->slot_meta_[4].has_pitch && !r.pitched, "a drum still repeats the whole sound"); }
+}
 static void Controls79Tune(){
   printf("--- controls-79: chord roots and note-by-note tuning ---\n");
   PowerOn(false);
@@ -4718,6 +4740,7 @@ int main(){
   if(getenv("ONLY78B")){ WaitingSound(); LoopPlayhead(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY79L")){ LoopSend(); PickBlink(); Bars44(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY79T")){ Controls79Tune(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY80C")){ Controls80ChordSus(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80F")){ Controls80Fx(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY78")){ Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY77")){ Controls77Unsaved(); Controls77Breath(); Controls77Held(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -4753,7 +4776,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus();
   Layers45();
   Controls46();
   TrimLights();

@@ -155,6 +155,7 @@ static constexpr bool   kKidHeldKeysLoop  = true;
 // stutter. Sounds with no pitch keep looping the whole trimmed sound.
 static constexpr bool   kKidSmartSustain  = true;
 static constexpr bool   kKidSusUnpitched  = false; // no pitch: whole-sound loop
+static constexpr float  kKidSusChordTop   = 130.8f; // controls-80: chord root loops below this
 static constexpr size_t kKidSusBlock      = 256;   // level scan block, frames
 static constexpr float  kKidSusXfadeSec   = .08f;  // pitched loop crossfade (controls-21: was 30 ms)
 static constexpr float  kKidSusMinLoopSec = .3f;   // shorter: whole-sound loop instead
@@ -2556,7 +2557,13 @@ public:
         }
         k->s = (int32_t)st;
         k->e = (int32_t)en;
-        k->f0 = (m.has_pitch && !m.chord) ? m.pitch_freq : 0.f; // controls-79: a chord's root is no period
+        k->f0 = m.has_pitch ? m.pitch_freq : 0.f;
+        // controls-80 (Steve Dec 17, chords: "they should sustain so you
+        // don't need to know"): a chord loops on its root dropped to
+        // 65-130 Hz. Its notes line up again about once a low-root period,
+        // so whole low periods keep the chord's shape at the join.
+        if(m.has_pitch && m.chord && k->f0 > 0.f)
+            while(k->f0 >= kKidSusChordTop) k->f0 *= .5f;
     }
 
     void ComputeSustain(const KidBuffer& b, const KidSustain& key,
