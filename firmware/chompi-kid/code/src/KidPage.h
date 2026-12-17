@@ -1083,7 +1083,11 @@ namespace chompi
                 const int step = acc > 0 ? 1 : -1;
                 acc = 0;
                 float share = 1.f;
-                const bool ok = encoderID == 1 ? engine_->MoveLayerStart(L, step, &share)
+                // controls-80 (Steve Dec 17: "turning knob 2 to the right
+                // slides the hit to the left ... pls fix"): right moves the
+                // layer's sound later (its start in the take earlier), as if
+                // dragging the hit along the loop.
+                const bool ok = encoderID == 1 ? engine_->MoveLayerStart(L, -step, &share)
                                                : engine_->StepLayerLength(L, step);
                 // controls-80 (Steve Dec 17: "at least flash amber if
                 // sample has moved off the loop"): the move left most of
