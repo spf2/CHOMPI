@@ -1092,7 +1092,10 @@ namespace chompi
                 // take; knob 3 its length, 1, 2 or 4 bars. The keys keep
                 // showing the layers (controls-78's beat view is gone).
                 const int L = TrimLayer();
-                if(L < 0 || engine_->GetLayerStartBar(L) < 0)
+                // controls-81 (Steve Dec 17: "if not active, they should be
+                // dark"): a knob that can't move this layer does nothing
+                // (and its light is dark).
+                if(L < 0 || !(encoderID == 1 ? engine_->CanMoveLayerStart(L) : engine_->CanStepLayerLength(L)))
                     return true;
                 loop_peeled_ = true; // the turn was the gesture: no tap
                 int& acc = trim_acc_[encoderID - 1];
@@ -1117,6 +1120,14 @@ namespace chompi
                 // out), so the same amber as a knob end: gone too far.
                 if(!ok || share < kDropShare)
                     Nope(encoderID == 1 ? 2 : 3, true);
+                else
+                {
+                    // controls-81 (Steve Dec 17: "if active, then turning
+                    // knob should give some visual feedback"): each step a
+                    // quick white blink, heard or not (a paused loop).
+                    reset_flash_until_[encoderID] = daisy::System::GetNow() + kStepFlashMs;
+                    reset_flash_len_[encoderID] = kStepFlashMs;
+                }
                 return true;
             }
             if(encoderID == 1 || encoderID == 2)
@@ -4774,7 +4785,7 @@ namespace chompi
                     }
                 }
                 if(!lit)
-                    SetPthLedFloat(1, kRingFloor, kRingFloor, kRingFloor);
+                    SetPthLedFloat(1, 0.f, 0.f, 0.f); // controls-81: nothing to turn: dark
                 else
                 {
                     const float l = Knob1Pulse(semis);
@@ -4793,9 +4804,13 @@ namespace chompi
                 // controls-78 (Steve Dec 16: "the lights over them should be
                 // blue when editing a sample and green when editing a
                 // loop"): under blue they trim a layer, so green.
-                const float gk = TrimLayer() >= 0 ? 1.f : 0.f;
-                SetPthLedFloat(2, kLoopR * gk, kLoopG * gk, kLoopB * gk);
-                SetPthLedFloat(3, kLoopR * gk, kLoopG * gk, kLoopB * gk);
+                // controls-81 (Steve Dec 17: "if not active, they should be
+                // dark"): each lit only when it can move the layer.
+                const int L = TrimLayer();
+                const float g2 = L >= 0 && engine_->CanMoveLayerStart(L) ? 1.f : 0.f;
+                const float g3 = L >= 0 && engine_->CanStepLayerLength(L) ? 1.f : 0.f;
+                SetPthLedFloat(2, kLoopR * g2, kLoopG * g2, kLoopB * g2);
+                SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
             }
             else if(SynthPicked())
             {
@@ -4809,8 +4824,9 @@ namespace chompi
                 const EnvTarget target = GetEnvTarget(&slot);
                 if(target == EnvTarget::NONE)
                 {
-                    SetPthLedFloat(2, kRingFloor, kRingFloor, kRingFloor);
-                    SetPthLedFloat(3, kRingFloor, kRingFloor, kRingFloor);
+                    // controls-81: nothing to act on: dark.
+                    SetPthLedFloat(2, 0.f, 0.f, 0.f);
+                    SetPthLedFloat(3, 0.f, 0.f, 0.f);
                 }
                 else
                 {
@@ -4857,8 +4873,9 @@ namespace chompi
                                       && (enc_values_[2] < sound_end - 0.001f);
                 if(target == TrimTarget::NONE)
                 {
-                    SetPthLedFloat(2, kRingFloor, kRingFloor, kRingFloor);
-                    SetPthLedFloat(3, kRingFloor, kRingFloor, kRingFloor);
+                    // controls-81: nothing to act on: dark.
+                    SetPthLedFloat(2, 0.f, 0.f, 0.f);
+                    SetPthLedFloat(3, 0.f, 0.f, 0.f);
                 }
                 else
                 {
@@ -5140,6 +5157,7 @@ namespace chompi
         static const uint32_t kResetBlinkMs = 80;     // reset: the knob's light blinks white...
         static const uint32_t kResetFillDelayMs = 500; // reset fill starts after 0.5 s (controls-39)
         static const uint32_t kResetFlashMs = 1000;   // ...for 1 s, every knob alike
+        static const uint32_t kStepFlashMs = 80;      // controls-81: a step's white blink
         static const uint32_t kTapFlashMs = 300;      // controls-51: a tap reset's flash
         uint32_t reset_flash_until_[6] = {0, 0, 0, 0, 0, 0};
         uint32_t reset_flash_len_[6] = {1000, 1000, 1000, 1000, 1000, 1000};

@@ -4599,7 +4599,7 @@ static void Controls80Knob1(){
   const float* k1 = led_pth[KidPage::kPthKnob1];
   PowerOn(true); Wait(300);
   { const K1Seen k = WatchK1(300);
-    Check(k.lo > .1f && k.hi < .2f && fabsf(k1[0] - k1[2]) < .01f, "per-key, nothing picked: knob 1 a dim white floor (nothing to turn)"); }
+    Check(k.hi == 0.f && k1[0] == 0.f && k1[2] == 0.f, "per-key, nothing picked: knob 1 dark (nothing to turn; controls-81)"); }
   PowerOn(false); Wait(300);
   Check(BlueOnly(k1) && SteadyFull(500), "the tape synth on CHOMPI: steady blue (knob 1 bends it)");
   hz = 220.f; RecordWith(ToneAt, 1300); Wait(1500);
@@ -4797,6 +4797,38 @@ static void Controls80TrimLoop(){
   const float s0 = page->enc_values_[1];
   Turn(1, 5); Wait(100);
   Check(page->enc_values_[1] > s0 && eng->GetLayerLenBars(0) == lb && eng->GetLayerStartBeat(0) == 0, "knob 2 trims the take, the layer untouched");
+}
+// controls-81 (Steve Dec 17: "trim knobs are green when there's a paused
+// loop and nothing on chompi. they don't seem active. rule: if not active,
+// they should be dark. if active, then turning knob should give some visual
+// feedback."): on a paused loop knobs 2/3 do move the layer, so they stay
+// green and blink white each step; a knob with nothing to turn is dark.
+static void Controls81Dark(){
+  printf("--- controls-81: knobs dark when they do nothing, a blink each step ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetLoopBars(2);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Wait(450); Tap(PLAY); Wait(1500);
+  Check(eng->IsLoopPaused() && !eng->TempWaiting(), "(a paused loop, nothing on CHOMPI)");
+  auto green = [&](int i){ const float* c = led_pth[i]; return c[1] > .5f && c[0] == 0.f; };
+  auto white = [&](int i){ const float* c = led_pth[i]; return c[0] > .9f && c[1] > .9f && c[2] > .9f; };
+  auto dark = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[1] == 0.f && c[2] == 0.f; };
+  Check(green(2) && green(3), "knobs 2 and 3 green: they move the paused loop's layer");
+  Check(dark(1), "knob 1 dark: nothing for it to turn");
+  const int b0 = eng->GetLayerStartBeat(0);
+  Turn(1, 1); Wait(30);
+  Check(green(2) && eng->GetLayerStartBeat(0) == b0, "knob 2 one click: not a step yet, no blink");
+  Turn(1, 1); Wait(30);
+  Check(white(2) && eng->GetLayerStartBeat(0) != b0, "the second click: a beat later, a white blink");
+  Wait(200);
+  Check(green(2), "then green again");
+  Turn(2, -3); Wait(30);
+  Check(white(3) && eng->GetLayerLenBars(0) == 1, "knob 3 a step: 1 bar, a white blink");
+  Wait(200);
+  Turn(2, -3); Wait(30);
+  Check(!white(3), "no shorter than 1 bar: no white blink");
+  Tap(KNOB2_SW); Wait(100); Tap(KNOB3_SW); Wait(100);
 }
 static void Controls80Fx(){
   printf("--- controls-80: knob 4 under blue follows the layer ---\n");
@@ -5101,6 +5133,7 @@ static void Controls63(){
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80S")){ Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80T")){ Controls80TrimLoop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5150,7 +5183,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark();
   Layers45();
   Controls46();
   TrimLights();

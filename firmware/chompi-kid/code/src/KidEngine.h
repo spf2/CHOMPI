@@ -5158,6 +5158,29 @@ public:
         if(to == 0 || to > mb || (size_t)to * bar > kKidLoopFrames - loop_start_frame_) return false;
         return SetLayerWindow(i, lo, (size_t)to * bar);
     }
+    // controls-81 (Steve Dec 17: "rule: if not active, they should be
+    // dark"): whether knob 2 / knob 3 can move this layer at all (its
+    // lights go dark when not).
+    KID_SMALL bool CanMoveLayerStart(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        const size_t beat = bar / 4;
+        return beat > 0 && bar % 4 == 0 && take > beat;
+    }
+    KID_SMALL bool CanStepLayerLength(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        size_t mbf = 0;
+        int mb = 1;
+        LayerGrid(&mbf, &mb);
+        const int nb = (int)(ln / bar);
+        const int up = nb < 2 ? 2 : (nb < 4 ? 4 : 0);
+        const int dn = nb > 2 ? 2 : (nb > 1 ? 1 : 0);
+        auto fits = [&](int to) { return to != 0 && to <= mb && (size_t)to * bar <= kKidLoopFrames - loop_start_frame_; };
+        return fits(up) || fits(dn);
+    }
     KID_SMALL bool ResetLayerStart(int i)
     {
         size_t bar = 0, take = 0, lo = 0, ln = 0;
