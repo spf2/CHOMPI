@@ -4260,6 +4260,8 @@ public:
         ttake_[BufIdx(dst)] = ttake_[BufIdx(cur)]; // controls-78
         tlo_[BufIdx(dst)] = tlo_[BufIdx(cur)];
         thi_[BufIdx(dst)] = thi_[BufIdx(cur)];
+        brep_[BufIdx(dst)] = brep_[BufIdx(cur)]; // controls-81
+        boff_[BufIdx(dst)] = boff_[BufIdx(cur)];
         {
             const int8_t sh = pwant_[BufIdx(cur)]; // controls-79: worked out again
             ClearBufShift(BufIdx(dst));
@@ -5183,6 +5185,19 @@ public:
     inline float TrimMap(int b, size_t o, size_t* f) const
     {
         const size_t tk = ttake_[b], ln = blen_[b];
+        const size_t R = brep_[b];
+        if(R > 0)
+        {
+            // controls-81: knob 3's repeat. The chunk from boff_ (just
+            // before the hit) plays at its own place and again every R.
+            long d = ((long)o - (long)boff_[b]) % (long)R;
+            if(d < 0) d += (long)R;
+            *f = (tlo_[b] + boff_[b] + (size_t)d) % tk;
+            float g = 1.f;
+            if((size_t)d < kTrimFadeFrames) g = (float)d * (1.f / kTrimFadeFrames);
+            else if((size_t)d + kTrimFadeFrames > R) g = (float)(R - (size_t)d) * (1.f / kTrimFadeFrames);
+            return g;
+        }
         *f = (tlo_[b] + o) % tk;
         if(ln == 0 || ln % tk == 0) return 1.f; // whole takes: no cut
         if(o < kTrimFadeFrames) return (float)o * (1.f / kTrimFadeFrames);
@@ -5213,7 +5228,46 @@ public:
         }
         return *take > 0;
     }
-    KID_SMALL bool SetLayerWindow(int i, size_t lo, size_t ln)
+    // controls-81: the layer's repeat (0 = dry), as it will be.
+    KID_SMALL size_t LayerRep(int b) const
+    {
+        if(b < 0) return 0;
+        return len_edit_b_ == b ? tr_rep_ : brep_[b];
+    }
+    // controls-81: where the layer's hit falls in its window from lo (the
+    // first frame at half the take's peak), in frames; false if silent.
+    KID_SMALL bool LayerHitOffset(int i, size_t lo, size_t take, size_t* h) const
+    {
+        const int16_t* x = lvl_mem_[i] + loop_start_frame_ * 2;
+        int pk = 0;
+        for(size_t o = 0; o < take; o += 4)
+        {
+            const size_t f = (lo + o) % take;
+            const int v = abs((int)x[f * 2]) + abs((int)x[f * 2 + 1]);
+            if(v > pk) pk = v;
+        }
+        if(pk < 66) return false; // silent (under -60 dBFS)
+        for(size_t o = 0; o < take; o += 4)
+        {
+            const size_t f = (lo + o) % take;
+            if((abs((int)x[f * 2]) + abs((int)x[f * 2 + 1])) * 2 >= pk) { *h = o; return true; }
+        }
+        return false;
+    }
+    // controls-81: where a repeat of R frames starts in the window from lo:
+    // a moment (25 ms, at most an eighth of R) before the hit, so the hit
+    // keeps its place and its attack is whole; each copy runs on to just
+    // before the next hit.
+    KID_SMALL size_t RepAnchor(int i, size_t lo, size_t take, size_t R) const
+    {
+        size_t h = 0;
+        if(R == 0 || take == 0 || !LayerHitOffset(i, lo, take, &h)) return 0;
+        size_t lead = (size_t)(sr_ * .025f);
+        if(lead > R / 8) lead = R / 8;
+        return (h + take - lead) % take;
+    }
+    KID_SMALL bool SetLayerWindow(int i, size_t lo, size_t ln) { return SetLayerWindow(i, lo, ln, LayerRep(LayerBuf(i))); }
+    KID_SMALL bool SetLayerWindow(int i, size_t lo, size_t ln, size_t rep)
     {
         size_t bar = 0, take = 0, olo = 0, oln = 0;
         const int b = LayerBuf(i);
@@ -5224,12 +5278,15 @@ public:
             : LoopLocked();
         if(locked || !GetLayerWindow(i, &bar, &take, &olo, &oln)) return false;
         if(prend_b_ == b && prend_done_) return false; // its pitch is swapping in
-        if(lo == olo && ln == oln) return true;
+        if(lo == olo && ln == oln && rep == LayerRep(b)) return true;
+        const size_t off = rep ? RepAnchor(i, lo, take, rep) : 0;
         len_edit_b_ = b;
         len_edit_to_ = (uint32_t)ln;
-        tr_take_ = (lo == 0 && ln == take) ? 0u : (uint32_t)take;
+        tr_take_ = (lo == 0 && ln == take && rep == 0) ? 0u : (uint32_t)take;
         tr_lo_ = (uint32_t)lo;
         tr_hi_ = (uint32_t)take;
+        tr_rep_ = (uint32_t)rep;
+        tr_off_ = (uint32_t)off;
         bmute_[b] = 1; // PollLayerEdit does it once it's silent (10 ms)
         return true;
     }
@@ -5242,10 +5299,12 @@ public:
         size_t bar = 0, take = 0, lo = 0, ln = 0;
         if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
         const size_t beat = bar / 4;
-        if(beat == 0 || bar % 4 != 0 || take <= beat) return false;
+        const size_t rp = LayerRep(LayerBuf(i));
+        if(beat == 0 || bar % 4 != 0 || take <= beat || (rp > 0 && rp <= beat)) return false;
         lo = (lo + take + (dir > 0 ? beat : take - beat)) % take;
         lo -= lo % beat;
-        if(share != nullptr) *share = LayerWindowShare(i, lo, ln);
+        // A repeating layer keeps its hit inside every copy: nothing drops out.
+        if(share != nullptr) *share = rp ? 1.f : LayerWindowShare(i, lo, ln);
         return SetLayerWindow(i, lo, ln);
     }
     // controls-80 (Steve Dec 17: "at least flash amber if sample has moved
@@ -5295,6 +5354,57 @@ public:
         if(to == 0 || to > mb || (size_t)to * bar > kKidLoopFrames - loop_start_frame_) return false;
         return SetLayerWindow(i, lo, (size_t)to * bar);
     }
+    // controls-81 (Steve Dec 17: "for a single hit, knob 2 should say what
+    // beat it comes in on, and knob3 should how it repeats. initially it's
+    // dry so it doesn't repeat, but as you turn it, repeat on each bar,
+    // beat, etc"): knob 3 steps the layer from dry (as recorded) through
+    // repeating every 4 bars, 2 bars, bar, half bar and beat, keeping only
+    // the ones shorter than the layer. Right = more often.
+
+    KID_SMALL int LayerRepSteps(size_t bar, size_t take, size_t ln, size_t* r) const
+    {
+        const size_t beat = bar / 4, top = ln < take ? ln : take;
+        int n = 0;
+        if(beat == 0 || bar % 4 != 0) return 0;
+        static const uint8_t kRepBeats[5] = {16, 8, 4, 2, 1};
+        for(int k = 0; k < 5; k++)
+            if(beat * (size_t)kRepBeats[k] < top) r[n++] = beat * (size_t)kRepBeats[k];
+        return n;
+    }
+    KID_SMALL bool StepLayerRepeat(int i, int dir)
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        size_t r[5] = {};
+        const int n = LayerRepSteps(bar, take, ln, r);
+        const size_t cur = LayerRep(LayerBuf(i));
+        int at = 0; // 0 = dry, k = r[k - 1]
+        for(int k = 0; k < n; k++)
+            if(r[k] == cur) at = k + 1;
+        at += dir > 0 ? 1 : -1;
+        if(at < 0 || at > n) return false;
+        return SetLayerWindow(i, lo, ln, at == 0 ? 0 : r[at - 1]);
+    }
+    KID_SMALL bool CanStepLayerRepeat(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        size_t r[5] = {};
+        return LayerRepSteps(bar, take, ln, r) > 0;
+    }
+    KID_SMALL bool ResetLayerRepeat(int i)
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
+        return SetLayerWindow(i, lo, ln, 0);
+    }
+    // For tests: the repeat in beats (0 = dry, -1 = can't).
+    KID_SMALL int GetLayerRepBeats(int i) const
+    {
+        size_t bar = 0, take = 0, lo = 0, ln = 0;
+        if(!GetLayerWindow(i, &bar, &take, &lo, &ln) || bar < 4) return -1;
+        return (int)(LayerRep(LayerBuf(i)) / (bar / 4));
+    }
     // controls-81 (Steve Dec 17: "rule: if not active, they should be
     // dark"): whether knob 2 / knob 3 can move this layer at all (its
     // lights go dark when not).
@@ -5343,7 +5453,9 @@ public:
         size_t bar = 0, take = 0, lo = 0, ln = 0;
         if(!GetLayerWindow(i, &bar, &take, &lo, &ln)) return false;
         const size_t beat = bar / 4;
-        return beat > 0 && bar % 4 == 0 && take > beat;
+        const size_t rp = LayerRep(LayerBuf(i));
+        // Repeating every beat: no beat to move it to (knob 2 dark).
+        return beat > 0 && bar % 4 == 0 && take > beat && !(rp > 0 && rp <= beat);
     }
     KID_SMALL bool CanStepLayerLength(int i) const
     {
@@ -5651,6 +5763,8 @@ public:
         ttake_[b] = tr_take_;
         tlo_[b] = tr_lo_;
         thi_[b] = tr_hi_;
+        brep_[b] = tr_rep_;
+        boff_[b] = tr_off_;
         bexp_[b] = bexpl_[b] = 0;
         len_edit_b_ = -1;
         bmute_[b] = 0;
@@ -7305,7 +7419,7 @@ public:
         KidLayerFileHeader& h = lay_hdr_;
         memset(&h, 0, sizeof(h));
         memcpy(h.magic, "KLAY", 4);
-        h.version = 5; // controls-78: trims; controls-79: pitch, start and length
+        h.version = 6; // controls-78: trims; controls-79: pitch, start and length; controls-81: repeat
         h.count = (uint32_t)lvl_count_;
         h.mask = lay_mask_;
         h.length_frames = (uint32_t)loop_.Length();
@@ -7351,7 +7465,11 @@ public:
                     {
                         h.take_beats[i] = (uint8_t)tk;
                         h.trim_lo[i] = (uint8_t)lo;
-                        h.trim_hi[i] = (uint8_t)hi;
+                        // controls-81 (version 6): trim_hi holds knob 3's
+                        // repeat in beats (0 = dry); the take's end is
+                        // take_beats. Where its chunk starts is worked out
+                        // again from the hit on reopening.
+                        h.trim_hi[i] = (uint8_t)(brep_[b] / loop_bf_);
                     }
                 }
             }
@@ -7653,7 +7771,7 @@ public:
         {
             UINT br = 0, br2 = 0;
             if(f_read(&reopen_file_, &h, kKidLayerHdrV1, &br) == FR_OK && br == kKidLayerHdrV1
-               && memcmp(h.magic, "KLAY", 4) == 0 && h.version >= 1 && h.version <= 5
+               && memcmp(h.magic, "KLAY", 4) == 0 && h.version >= 1 && h.version <= 6
                && (h.version == 1
                    || (f_read(&reopen_file_, (uint8_t*)&h + kKidLayerHdrV1, HdrSize(h.version) - kKidLayerHdrV1, &br2) == FR_OK
                        && br2 == HdrSize(h.version) - kKidLayerHdrV1))
@@ -7729,12 +7847,25 @@ public:
             // take and where it starts (a controls-78 file's cut part plays).
             ttake_[b] = tlo_[b] = thi_[b] = 0;
             const uint32_t bf = h.beat_frames;
-            if(h.version >= 4 && h.trim_hi[i] > h.trim_lo[i] && bf > 0
-               && h.trim_hi[i] <= h.take_beats[i] && h.take_beats[i] * bf <= h.length_frames)
+            brep_[b] = boff_[b] = 0;
+            const bool v6 = h.version >= 6 && h.take_beats[i] > h.trim_lo[i];
+            if(h.version >= 4 && bf > 0 && h.take_beats[i] * bf <= h.length_frames
+               && (v6 || (h.trim_hi[i] > h.trim_lo[i] && h.trim_hi[i] <= h.take_beats[i])))
             {
                 ttake_[b] = h.take_beats[i] * bf;
                 tlo_[b] = h.trim_lo[i] * bf;
                 thi_[b] = ttake_[b];
+                // controls-81: its repeat, its chunk found again from the hit.
+                const uint8_t rb = v6 ? h.trim_hi[i] : 0;
+                if(rb == 1 || rb == 2 || rb == 4 || rb == 8 || rb == 16)
+                {
+                    const size_t R = (size_t)rb * bf;
+                    if(R < ttake_[b] && R < L)
+                    {
+                        brep_[b] = (uint32_t)R;
+                        boff_[b] = (uint32_t)RepAnchor(i, tlo_[b], ttake_[b], R);
+                    }
+                }
             }
             ClearBufShift(b); // controls-79: its pitch, worked out again
             if(h.version >= 5)
@@ -11367,6 +11498,11 @@ private:
     uint32_t ttake_[kKidLoopLevels + 1] = {};
     uint32_t tlo_[kKidLoopLevels + 1] = {};
     uint32_t thi_[kKidLoopLevels + 1] = {};
+    // controls-81: knob 3's repeat (frames, 0 = dry) and where its chunk
+    // starts in the window; tr_rep_/tr_off_ wait with the trim to apply.
+    uint32_t brep_[kKidLoopLevels + 1] = {};
+    uint32_t boff_[kKidLoopLevels + 1] = {};
+    uint32_t tr_rep_ = 0, tr_off_ = 0;
     // controls-79: each buffer's pitch shift (semitones), as asked for and
     // as playing, and the grain table it plays from.
     int16_t* pdel_mem_ = nullptr;
@@ -11404,6 +11540,7 @@ private:
         // controls-53: and has no length of its own yet.
         blen_[b] = 0;
         ttake_[b] = tlo_[b] = thi_[b] = 0; // controls-78
+        brep_[b] = boff_[b] = 0; // controls-81
         ClearBufShift(b); // controls-79
         bhead_[b] = 0;
         bfold_[b] = 0;

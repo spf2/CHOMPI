@@ -108,9 +108,14 @@ static void KeepOver(int slot){ Send(); Hold(Key(slot), 2200); } // over a lit k
 // controls-41 (Dec 8): CHOMPI, then yellow, sends the loop out (a dark key
 // takes it at once, a lit one after a 2 s hold). The wait first keeps an
 // earlier tap from counting as a double tap.
-static void SendLoop(){ Wait(450); Tap(CHOMPI); Tap(LOOP); }
+static void SendLoop(){ Wait(450); Tap(CHOMPI); } // controls-81: CHOMPI's own tap offers an unkept loop (blinks green); yellow is out of saving
 static void KeepLoopOn(int slot){ SendLoop(); Hold(Key(slot), 1100); Wait(700); } // controls-62: 1 s hold
 static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
+// controls-81 (Steve Dec 17): a CHOMPI tap never brings a changed loop's
+// own key back over the edit, so going back to what's kept is: stop, clear
+// (yellow twice), then CHOMPI and the key.
+static void ReopenKept(int slot){ Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800);
+  Tap(CHOMPI); Press(Key(slot)); Wait(60); Release(Key(slot)); Wait(1500); if(!eng->IsLoopPlaying()){ Tap(PLAY); Wait(300); } }
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
 // controls-41: two CHOMPI taps empty it (after the third tap's window).
 static void ClearWaiting(){ Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(450); }
@@ -255,11 +260,11 @@ static void Discard(){
   Wait(20); const bool lit_after_tap = kk3[0] + kk3[1] + kk3[2] > .2f;
   int flips = 0; bool was = true, chompi_lit = false;
   // (controls-44: key 3, saved last, may wink off 100 ms in each 2 s.)
-  for(int i = 0; i < 1000; i++){ Wait(1); const bool wink = daisy::System::GetNow() % 2000 < 110; const bool on = wink || kk3[0]+kk3[1]+kk3[2] > 0.f; if(on != was) flips++; was = on; if(c[0]+c[1]+c[2] > 0.f) chompi_lit = true; }
+  for(int i = 0; i < 1000; i++){ Wait(1); const bool wink = daisy::System::GetNow() % 2000 < 110; const bool on = wink || kk3[0]+kk3[1]+kk3[2] > 0.f; if(on != was) flips++; was = on; if(c[0]+c[1]+c[2] > 0.f && !(c[0] > .5f && c[1] > .5f && c[2] > .5f)) chompi_lit = true; }
   Check(dark_before && lit_on_press && lit_after_tap, "keys with sounds light the moment CHOMPI goes down, and stay lit after the tap");
   // controls-41 (Dec 7, Steve: "we don't want keys blinking for no
   // reason like that"): the keys stay steady.
-  Check(early && flips == 0 && !chompi_lit, "one tap (bring here): the keys with sounds stay steady; empty CHOMPI stays dark");
+  Check(early && flips == 0 && !chompi_lit, "one tap (bring here): the keys with sounds stay steady; nothing to save: CHOMPI only blinks white (controls-81)");
   Wait(1700);
   Check(page->select_armed_until_ > daisy::System::GetNow(), "the pick still waits after 2.3 s");
   Wait(800);
@@ -898,10 +903,10 @@ static void LoopTrimReset(){
     // be dead"): with nothing on CHOMPI they move the layer by beats and
     // bars, never trim the loop's window.
     const int lb = eng->GetLayerLenBars(0);
-    Turn(2, -20); Wait(100);
-    Check(eng->GetLoopStartFrame() == 0 && (lb <= 1 || eng->GetLayerLenBars(0) < lb), "knob 3 shortens the layer by whole bars, no trim");
+    Turn(2, 20); Wait(100);
+    Check(eng->GetLoopStartFrame() == 0 && eng->GetLayerLenBars(0) == lb && eng->GetLayerRepBeats(0) > 0, "knob 3 repeats the layer (controls-81), no trim");
     Tap(KNOB3_SW); Wait(100);
-    Check(eng->GetLayerLenBars(0) == lb, "(a tap puts it back)");
+    Check(eng->GetLayerRepBeats(0) == 0 && eng->GetLayerLenBars(0) == lb, "(a tap: dry again)");
   }
 }
 
@@ -2109,16 +2114,16 @@ static void LoopPads(){
   Tap(Key(6)); Wait(800);
   Check(!eng->IsLoopPlaying(), "its own pad still stops it");
   // After a CHOMPI tap: dim blue and dim green, not white.
-  Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(DimWhite(p6)) g++; if(DimWhite(p0)) b++; } }
-    Check(g > 0 && b > 0, "after a CHOMPI tap, loop keys and sound keys show dim white (controls-51)"); }
+  Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(p6[1] > .9f && p6[0] < .05f) g++; if(DimWhite(p0)) b++; } }
+    Check(g > 0 && b > 0, "after a CHOMPI tap, sound keys show dim white (controls-51), the loop's own key green (controls-81, Steve: \"Save window only\")"); }
   Wait(3000);
   // Chromatic: a green key plays the loop's mix, as before.
   hw.toggle = false; Wait(200);
   Check(!eng->GetPerKeyMode(), "(chromatic)");
   Tap(Key(5)); Wait(2500);
   Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 6 && !eng->IsLoopReopening(), "chromatic: a loop key doesn't swap the loop");
-  Tap(CHOMPI); { int g = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20) && DimWhite(p6)) g++; }
-    Check(g > 0, "chromatic, after a CHOMPI tap: the loop key dim white too"); }
+  Tap(CHOMPI); { int g = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20) && p6[1] > .9f && p6[0] < .05f) g++; }
+    Check(g > 0, "chromatic, after a CHOMPI tap: the loop's own key green too"); }
 }
 
 // controls-35, controls-76 (Steve Dec 16): under held blue a tap on a
@@ -2176,7 +2181,7 @@ static void LayerVol(){
   Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "(kept on a key)");
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
   Check(page->sel_layer_ < 0, "a new layer ends the pick: knob 6 is the whole loop's again");
-  Tap(CHOMPI); Press(Key(4)); Wait(60); Release(Key(4)); Wait(800);
+  ReopenKept(4);
   Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerMix(0) - m0) < .02f && fabsf(eng->GetLayerVol(1) - 1.f) < .02f,
         "a kept loop comes back with each layer's level");
   // A layer turned all the way down: silent, steady amber, no play blink.
@@ -2264,7 +2269,7 @@ static void LayerFx(){
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
   Check(page->sel_layer_ < 0 && eng->GetLoopLayerCount() == 3 && page->fx_page_ == 0 && fabsf(page->fx_amount_pos_[0]) < 1e-4f,
         "a new layer starts dry, and knob 4 is on it");
-  Tap(CHOMPI); Press(Key(4)); Wait(60); Release(Key(4)); Wait(800);
+  ReopenKept(4);
   printf("  reopened: echo %.3f (was %.3f), filter %.3f (was %.3f)\n", eng->GetLayerFx(1, 0), e1, eng->GetLayerFx(0, kFxFilter), f0);
   Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerFx(1, 0) - e1) < .005f && fabsf(eng->GetLayerFx(0, kFxFilter) - f0) < .005f
         && eng->GetLayerFx(0, 0) == 0.f, "a kept loop comes back with each layer's effects");
@@ -2794,8 +2799,8 @@ static void Controls40(){
   for(int i = 0; i < 1; i++){ Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300); }
   Check(eng->GetLoopLayerCount() == 2 && eng->LoopChanged(), "a layer on the kept loop: not on its key as it is");
   Tap(CHOMPI); Tap(Key(5)); Wait(4000);
-  Check(!FileExists("kid_undo.lay") && eng->GetLoopLayerCount() == 1 && eng->GetLoopPad() == 5 && !eng->LoopChanged(),
-        "CHOMPI, then its key: the key's loop comes back; the unkept layer is gone");
+  Check(eng->GetLoopLayerCount() == 2 && eng->LoopChanged(),
+        "controls-81 (Steve Dec 17): CHOMPI, then a quick tap on its own key: nothing, the edit isn't wiped");
   Tap(CHOMPI);
   Check(!SawOrange(Key(5), 1000), "the loop key doesn't glow orange");
 }
@@ -2946,7 +2951,7 @@ static void Controls32(){
   Check(eng->SlotHasRecording(5) && !eng->SlotHasRecording(0) && page->TakePad() < 0, "kept on another pad: it lands there, the first pad stays empty");
 }
 static void LoopSend(){
-  printf("--- CHOMPI, then yellow, sends the loop out; a loop key comes back to yellow (controls-41) ---\n");
+  printf("--- controls-81: CHOMPI's tap sends an unkept loop out; a loop key comes back to yellow ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
   Record(1300); // a take waits on CHOMPI
@@ -2954,82 +2959,72 @@ static void LoopSend(){
   Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_, "a loop and a take on CHOMPI, the knobs on the loop");
   const float* y = led_pth[KidPage::kPthLoop];
   const float* c = led_pth[KidPage::kPthChompi];
-  // CHOMPI opens the window; yellow 2 s later turns it to the loop and
-  // starts it over: 3 s from the yellow tap.
-  Wait(450); Tap(CHOMPI); Wait(2000);
-  Check(!page->send_loop_ && page->now_ < page->select_armed_until_, "CHOMPI tapped: its window is open, for its take");
-  Press(LOOP); Wait(60); Release(LOOP); Wait(10);
+  // Steve Dec 17: both unsaved, the loop was worked on last: CHOMPI's tap
+  // offers the loop, blinking green.
+  Wait(450); Tap(CHOMPI); Wait(10);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1 && page->send_loop_
-        && page->select_armed_until_ - page->now_ > 2900, "then yellow: the window is the loop's, 3 s from the tap, and no layer starts");
-  // controls-79 (Steve Dec 16: "chompi should blink green not yellow key
-  // then"): CHOMPI blinks for every save window, green for a loop; yellow
-  // keeps its usual light.
-  { bool crisp = true; int flips = 0; bool was = c[1] > .5f; float yr = 1.f, yrmax = 0.f;
+        && page->select_armed_until_ - page->now_ > 2900, "CHOMPI's tap: the window is the loop's, 3 s, and no layer starts");
+  { bool crisp = true; int flips = 0; bool was = c[1] > .5f; float yr = 1.f, ymax = 0.f;
     for(int i = 0; i < 1200; i++){ Wait(1); if(c[1] > .01f && c[1] < .99f) crisp = false; const bool on = c[1] > .5f; if(on != was) flips++; was = on;
-      yr = fminf(yr, y[1]); yrmax = fmaxf(yrmax, y[1]); }
+      yr = fminf(yr, y[1]); ymax = fmaxf(ymax, y[1]); }
     Check(crisp && flips >= 2 && c[2] < .01f, "CHOMPI blinks green, crisp and quick");
-    Check(yr > .05f, "yellow keeps its loop light, no blink"); }
+    printf("  yellow %.3f to %.3f\n", yr, ymax); Check(yr > .01f && ymax < .5f, "yellow keeps its loop light, no blink"); }
   Wait(1200);
-  Check(page->now_ < page->select_armed_until_ && page->send_loop_, "2.5 s after yellow, still open");
-  Press(Key(10)); Wait(1020); // controls-62: a 1 s hold keeps
-  // (the blink may be in its off half at the press: one step back on is fine)
-  Wait(60);
-  { int flips = 0; bool was = y[1] > .5f; for(int i = 0; i < 540; i++){ Wait(1); const bool on = y[1] > .5f; if(on != was) flips++; was = on; }
-    printf("  yellow after the key: %.2f %.2f %.2f, %d flips\n", y[0], y[1], y[2], flips);
-    Check(flips == 0, "a dark key: yellow stops blinking, only the key shows the save"); }
-  Wait(40); Release(Key(10));
+  Check(page->now_ < page->select_armed_until_ && page->send_loop_, "2.4 s after the tap, still open");
+  Hold(Key(10), 1100);
   { bool green = false; for(int i = 0; i < 1500; i++){ Wait(1); const float* k = led_smt[KidPage::led_map[Key(10)]]; if(k[1] > .9f && k[0] == 0.f && k[2] < .5f) green = true; }
-    Check(green, "and the key fills green"); }
+    Check(green, "a dark key held 1 s: it fills green"); }
   Wait(1500);
   Check(eng->GetSlotSource(10) == KidSlotSource::LOOP && eng->TempWaiting() && eng->IsLoopPlaying(), "the loop is kept there; the take stays on CHOMPI");
   KeepOn(12); Wait(2500);
-  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "CHOMPI, then a key, still sends CHOMPI's take, not the loop");
-  SendLoop(); Hold(Key(12), 1500); Wait(1500);
-  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "CHOMPI, yellow, then 1.5 s on a lit key: nothing moves");
-  KeepLoopOver(12); Wait(3000);
-  Check(eng->GetSlotSource(12) == KidSlotSource::LOOP, "a 2 s hold writes the loop over it");
-  SendLoop(); Wait(200); Tap(LOOP); Wait(100);
-  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1 && page->now_ >= page->select_armed_until_,
-        "yellow again closes the send, no layer");
+  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "the loop kept: CHOMPI, then a key, sends CHOMPI's take");
   // A muted layer goes out with the loop, and stays muted under a new layer (controls-45).
   Wait(450); Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(450);
   ToggleLayers({1});
   Check(eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "a layer, muted");
   SendLoop(); Wait(10);
   Check(eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(0) && page->send_loop_,
-        "CHOMPI, yellow: the muted layer stays");
-  Wait(3500);
-  Tap(LOOP); Wait(100);
-  Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->IsLayerArmed(), "one tap: a layer is armed over it");
-  Press(Key(10)); Wait(100); Release(Key(10));
-  Wait(400);
-  Check(eng->GetLoopLayerCount() == 3 && eng->GetLoopLayerOn(0) && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(2), "a moment later the muted layer is still there, muted");
-  Tap(LOOP); Wait(450);
-  // Stopped: CHOMPI, yellow sends it.
+        "the changed loop: CHOMPI's tap offers it, the muted layer stays");
+  Hold(Key(12), 1500); Wait(1500);
+  Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "1.5 s on a lit key: nothing moves");
+  KeepLoopOver(12); Wait(3000);
+  Check(eng->GetSlotSource(12) == KidSlotSource::LOOP && eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "a 2 s hold writes the loop over it, the layer still muted");
+  Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(450);
+  SendLoop(); Wait(200); Tap(LOOP); Wait(100);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 3 && page->now_ >= page->select_armed_until_,
+        "yellow in the loop's window only closes it, no layer");
+  Check(eng->GetLoopLayerOn(0) && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(2), "the muted layer is still there, muted");
+  Wait(450);
+  // Stopped: CHOMPI's tap sends it.
   Tap(PLAY); Wait(1500);
   SendLoop(); Wait(10);
   Check(eng->IsLoopPaused() && eng->GetLoopLayerCount() == 3 && page->send_loop_ && page->now_ < page->select_armed_until_,
-        "stopped: CHOMPI, yellow opens the send and keeps the loop");
+        "stopped: CHOMPI's tap opens the send and keeps the loop");
   Hold(Key(16), 1100); Wait(3000);
   Check(eng->GetSlotSource(16) == KidSlotSource::LOOP, "and a dark key held 1 s takes it");
   // A loop key comes back to yellow.
   Tap(PLAY); Wait(500);
   Record(1300);
   Check(!page->loop_picked_, "a new take: the knobs on CHOMPI");
-  Tap(CHOMPI); Press(Key(10)); Wait(60); Release(Key(10)); Wait(20);
+  Tap(CHOMPI); Wait(10);
+  Check(!page->send_loop_, "the loop kept: CHOMPI's tap is for its take");
+  Press(Key(10)); Wait(60); Release(Key(10)); Wait(20);
   { float top = 0.f, cg = 0.f; for(int i = 0; i < 700; i++){ Wait(1); top = fmaxf(top, y[1]); cg = fmaxf(cg, c[1]); }
     Check(top > .9f && cg < .1f, "CHOMPI, then a loop key: yellow blinks green while it loads, not CHOMPI (controls-51: at once)"); }
   Wait(1500);
   Check(!eng->IsLoopReopening() && page->loop_picked_ && eng->TempWaiting(), "back in the looper with the knobs on it; the take stays on CHOMPI");
-  // Layering when yellow comes after CHOMPI: the layer ends and is kept,
-  // and the window turns to the loop.
+  // While a layer records, CHOMPI's tap doesn't offer the loop; yellow ends the layer.
   Wait(450); Tap(LOOP); Wait(600);
   Check(eng->GetLoopState() == KidLoopState::OVERDUBBING, "a layer recording");
   const int n = eng->GetLoopLayerCount();
   Press(Key(9)); Wait(200); Release(Key(9)); Wait(200);
-  Tap(CHOMPI); Tap(LOOP); Wait(10);
-  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == n && page->send_loop_,
-        "CHOMPI, yellow while layering: the layer is kept and the send opens");
+  Tap(CHOMPI); Wait(10);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && !page->send_loop_, "CHOMPI's tap while layering: the layer keeps recording");
+  Tap(LOOP); Wait(10);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == n && page->now_ >= page->select_armed_until_,
+        "then yellow ends the layer and closes the window");
+  SendLoop(); Wait(10);
+  Check(page->send_loop_, "now CHOMPI's tap offers the loop");
   Wait(3500);
   Check(page->now_ >= page->select_armed_until_, "untouched, the window closes after 3 s");
 }
@@ -3604,7 +3599,7 @@ static void Layers45(){
   Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "(kept on a key)");
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 3 && !eng->LayerBent(2) && eng->GetLayerBend(1) == .5f, "a new layer starts unbent");
-  Tap(CHOMPI); Press(Key(4)); Wait(60); Release(Key(4)); Wait(800);
+  ReopenKept(4);
   Check(eng->GetLoopLayerCount() == 2 && eng->GetLayerBend(1) == .5f && !eng->LayerBent(0), "a kept loop comes back with its layer's bend");
   // Live layer lights: white following the sound, never dark.
   { Press(PLAY); Wait(700);
@@ -3977,9 +3972,11 @@ static void Layers53(){
   Wait(450); Press(PLAY); Wait(100); PickKey(1); Wait(50);
   Check(page->sel_layer_ == 1 && eng->GetLayerStartBar(1) == 0 && eng->GetLayerLenBars(1) == 2
         && eng->GetLayerTakeBars(1) == 2, "(blue held, the 2-bar layer picked: starts at bar 0, 2 bars)");
-  Turn(2, -3); Wait(100);
+  // controls-81: knob 3 is the repeat now; a 1-bar window (an older
+  // loop's) is set on the engine.
+  eng->StepLayerLength(1, -1); Wait(100);
   Check(eng->GetLayerLenBars(1) == 1 && eng->GetLayerBars(1) == 1 && eng->GetLoopLengthBars() == 2 && eng->IsLoopPlaying(),
-        "knob 3 left a step: the layer plays 1 bar (the loop stays 2)");
+        "a 1-bar window: the layer plays 1 bar (the loop stays 2)");
   // controls-80 (Steve Dec 17: "i also like moving to beats btw"): a beat
   // every 2 clicks.
   // controls-81 (Steve: "Add the jump to 81"): a beat every click.
@@ -3994,13 +3991,15 @@ static void Layers53(){
   Check(eng->GetLayerStartBar(1) == 0 && eng->GetLayerStartBeat(1) == 0 && eng->GetLayerLenBars(1) == 1,
         "a tap on knob 2 puts the start back, the length kept");
   Turn(2, 3); Wait(100); Turn(2, 3); Wait(100);
-  Check(eng->GetLayerLenBars(1) == 4 && eng->GetLoopLengthBars() == 4,
-        "knob 3 right to 4 bars: the take repeats and the loop grows to 4");
+  Check(eng->GetLayerRepBeats(1) == 1 && eng->GetLayerLenBars(1) == 1 && eng->GetLoopLengthBars() == 2,
+        "controls-81: knob 3 right two steps on a 1-bar layer: every half bar, then every beat (length kept)");
   { const float* k = led_pth[3]; Turn(2, 3); int amber = 0;
     for(int t = 0; t < 300; t++){ Wait(1); if(Amber(k)) amber++; }
-    Check(eng->GetLayerLenBars(1) == 4 && amber > 20, "past 4 bars: knob 3 blinks amber"); }
+    Check(eng->GetLayerRepBeats(1) == 1 && amber > 20, "past every beat: knob 3 blinks amber"); }
   Tap(KNOB3_SW); Wait(100);
-  Check(eng->GetLayerLenBars(1) == 2 && eng->GetLoopLengthBars() == 2, "a tap on knob 3: the take's own 2 bars, the loop back to 2");
+  Check(eng->GetLayerRepBeats(1) == 0 && eng->GetLayerLenBars(1) == 1, "a tap on knob 3: dry again");
+  eng->ResetLayerLength(1); Wait(100);
+  Check(eng->GetLayerLenBars(1) == 2 && eng->GetLoopLengthBars() == 2, "(the take's own 2 bars, the loop back to 2)");
   { // Knob 1 under blue: the layer's pitch, not the bar count.
     const int lb = eng->GetLoopBars(); Turn(0, 3); Wait(100);
     Check(eng->GetLayerShift(1) == 3 && eng->GetLoopBars() == lb && eng->GetLayerLenBars(1) == 2,
@@ -4009,7 +4008,7 @@ static void Layers53(){
     Check(eng->LayerShiftReady(1) && LoopHeard(), "a moment after it settles, it plays at the new pitch");
     Tap(KNOB1_SW); Wait(100);
     Check(eng->GetLayerShift(1) == 0, "a tap on knob 1 puts it back in tune"); Wait(600); }
-  Turn(2, -3); Wait(100);
+  eng->StepLayerLength(1, -1); Wait(100);
   Release(PLAY); Wait(200);
   Check(eng->IsLoopPlaying() && eng->GetLayerBars(1) == 1, "letting go of blue keeps the length");
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(300);
@@ -4773,19 +4772,19 @@ static void Controls80TrimLoop(){
   Check(eng->IsLoopPlaying() && page->loop_picked_ && !eng->TempWaiting(), "(a 2-bar loop, the knobs on it, nothing on CHOMPI)");
   auto green = [&](int i){ const float* c = led_pth[i]; return c[1] > .5f && c[0] == 0.f; };
   Check(green(2) && green(3), "knobs 2 and 3 light green: they'd act on the loop");
-  Turn(2, -3); Wait(100);
-  Check(eng->GetLayerLenBars(0) == 1 && eng->GetLayerBars(0) == 1, "knob 3 left a step, no blue held: the layer plays 1 bar");
+  Turn(2, 3); Wait(100);
+  Check(eng->GetLayerRepBeats(0) == 4 && eng->GetLayerLenBars(0) == 2, "knob 3 right a step, no blue held: the layer repeats every bar (controls-81)");
   Turn(1, 1); Wait(100);
   Check(eng->GetLayerStartBeat(0) == 7, "knob 2 right a click: the sound a beat later");
   Tap(KNOB2_SW); Wait(100); Tap(KNOB3_SW); Wait(100);
-  Check(eng->GetLayerStartBeat(0) == 0 && eng->GetLayerLenBars(0) == 2, "taps put start and length back");
+  Check(eng->GetLayerStartBeat(0) == 0 && eng->GetLayerRepBeats(0) == 0 && eng->GetLayerLenBars(0) == 2, "taps put start and repeat back");
   Check(eng->IsLoopPlaying(), "(still playing)");
   // A CHOMPI tap with nothing on it: the knobs leave the loop, but CHOMPI
   // has nothing to trim, so 2/3 stay on the layer.
   Wait(450); Tap(CHOMPI); Wait(3500);
   Check(!page->loop_picked_ && !eng->TempWaiting() && green(2) && green(3), "CHOMPI empty: knobs 2/3 still green on the layer");
-  Turn(2, -3); Wait(100);
-  Check(eng->GetLayerLenBars(0) == 1, "and still move it");
+  Turn(2, 3); Wait(100);
+  Check(eng->GetLayerRepBeats(0) == 4, "and still move it");
   Tap(KNOB3_SW); Wait(100);
   // A sound on CHOMPI: they trim it again, blue.
   Record(600);
@@ -4820,11 +4819,14 @@ static void Controls81Dark(){
   Check(white(2) && eng->GetLayerStartBeat(0) != b0, "knob 2 one click (a beat a click): a beat later, a white blink");
   Wait(200);
   Check(green(2), "then green again");
-  Turn(2, -3); Wait(30);
-  Check(white(3) && eng->GetLayerLenBars(0) == 1, "knob 3 a step: 1 bar, a white blink");
+  Turn(2, 3); Wait(30);
+  Check(white(3) && eng->GetLayerRepBeats(0) == 4, "knob 3 a step: every bar, a white blink");
   Wait(200);
   Turn(2, -3); Wait(30);
-  Check(!white(3), "no shorter than 1 bar: no white blink");
+  Check(white(3) && eng->GetLayerRepBeats(0) == 0, "back a step: dry, a white blink");
+  Wait(200);
+  Turn(2, -3); Wait(30);
+  Check(!white(3), "dry is the end: no white blink");
   Tap(KNOB2_SW); Wait(100); Tap(KNOB3_SW); Wait(100);
 }
 // controls-81 (Steve Dec 17: "it's too hard to get it to recognize a
@@ -4950,6 +4952,116 @@ static void Controls81Jump(){
   Turn(1, 1); Wait(600);
   Check(eng->HitJumps() == j1, "knob 2 with blue let go: no jump");
 }
+static void Controls81Repeat(){
+  printf("--- controls-81: knob 3 under blue = how often the layer repeats ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetLoopBars(2);
+  const size_t beat = eng->BeatFrames(100.f), bar = beat * 4;
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(200); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Wait(1000); Tap(LOOP); Wait(1200); Press(Key(20)); Wait(150); Release(Key(20)); Wait(6000);
+  Check(eng->GetLoopLayerCount() == 2 && eng->IsLoopPlaying(), "(2 layers playing: a key at the top, a late hit)");
+  MuteKey(0);
+  Press(PLAY); Wait(200); PickKey(1);
+  Check(eng->GetLayerRepBeats(1) == 0, "the hit layer starts dry (plays once a pass, as recorded)");
+  // Count the hits heard in one pass of the loop (2 bars).
+  auto hits = [&](){
+    std::vector<float> c; cap = &c; Wait((int)(2 * bar * 1000 / 48000) - 30); cap = nullptr;
+    int n = 0; bool on = false;
+    for(size_t i = 0; i + 240 < c.size(); i += 240){
+      double e = 0; for(size_t k = i; k < i + 240; k++) e += c[k] * c[k];
+      const bool loud = sqrt(e / 240) > .01;
+      if(loud && !on) n++;
+      on = loud;
+    }
+    return n; };
+  const int h0 = hits();
+  Check(h0 == 1, "dry: the hit once in the 2-bar pass");
+  auto white = [&](){ const float* c = led_pth[3]; return c[0] > .9f && c[1] > .9f && c[2] > .9f; };
+  int wb = 0;
+  Turn(2, 3); for(int i = 0; i < 6; i++){ if(white()) wb++; Wait(10); } Wait(200);
+  Check(eng->GetLayerRepBeats(1) == 4 && wb > 0, "knob 3 right a step: every bar, a white blink");
+  Check(eng->GetLoopLengthBars() == 2 && eng->GetLayerLenBars(1) == 2, "(the loop and the layer stay 2 bars)");
+  const int h1 = hits();
+  Check(h1 == 2, "every bar: the hit twice in the pass");
+  Turn(2, 3); Wait(200);
+  Check(eng->GetLayerRepBeats(1) == 2 && hits() == 4, "next step: every half bar (4 hits a pass)");
+  Check(eng->CanMoveLayerStart(1), "(knob 2 still moves it: which beat of the half bar)");
+  Turn(2, 3); Wait(200);
+  Check(eng->GetLayerRepBeats(1) == 1 && hits() == 8, "next step: every beat (8 hits a pass)");
+  Check(!eng->CanMoveLayerStart(1), "every beat: knob 2 has no beat to move it to (dark)");
+  { int amber = 0; Turn(2, 3); for(int i = 0; i < 10; i++){ if(Amber(led_pth[3])) amber++; Wait(10); }
+    Check(eng->GetLayerRepBeats(1) == 1 && amber > 0, "past every beat: amber, stays"); }
+  Wait(300);
+  Turn(2, -3); Wait(200);
+  Check(eng->GetLayerRepBeats(1) == 2, "left a step: back to every half bar");
+  Tap(KNOB3_SW); Wait(200);
+  Check(eng->GetLayerRepBeats(1) == 0 && hits() == 1, "a tap on knob 3: dry again");
+  // Knob 2 picks the beat the repeat comes in on.
+  Turn(2, 3); Wait(200);
+  Check(eng->GetLayerRepBeats(1) == 4, "(every bar again)");
+  const int b0 = eng->GetLayerStartBeat(1);
+  Turn(1, 1); Wait(300);
+  Check(eng->GetLayerStartBeat(1) != b0 && eng->GetLayerRepBeats(1) == 4 && hits() == 2, "knob 2 a click: a beat later, still twice a pass (the hit never drops out)");
+  Release(PLAY); Wait(300);
+  // Kept with the loop.
+  KeepLoopOn(9); Wait(3000);
+  Check(eng->GetSlotSource(9) == KidSlotSource::LOOP, "(kept on a key)");
+  { const uint32_t c0 = eng->LoopReopenCount();
+    Wait(450); Tap(CHOMPI); Press(Key(9)); Wait(60); Release(Key(9)); Wait(1500);
+    const int top = eng->GetLoopLayerCount() - 1;
+    Check(eng->LoopReopenCount() == c0 + 1 && top >= 0 && eng->GetLayerRepBeats(top) == 4, "the repeat comes back with the loop"); }
+  if(eng->GetLoopLayerOn(0)) MuteKey(0); // (kept muted)
+  Check(hits() == 2, "and plays the same: twice a pass");
+}
+static void Controls81Save(){
+  printf("--- controls-81: CHOMPI's tap says what it will save ---\n");
+  PowerOn(false);
+  eng->SetLoopBars(2);
+  auto chompi = [&](int want){ // 1 blue, 2 green, 3 white: seen in the window's blink
+    for(int i = 0; i < 40; i++){ const float* c = led_pth[KidPage::kPthChompi];
+      const bool w = c[0] > .5f && c[1] > .5f && c[2] > .5f, g = c[1] > .5f && c[0] < .2f && c[2] < .5f, b = c[2] > .5f && c[0] < .2f && c[1] < .5f;
+      if((want == 1 && b) || (want == 2 && g) || (want == 3 && w)) return true; Wait(10); }
+    return false; };
+  Wait(4000); Tap(CHOMPI);
+  Check(chompi(3), "nothing to save: CHOMPI blinks white");
+  Wait(3500);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(200); Release(Key(7)); WaitTakeClose(); Wait(1500);
+  Check(eng->LoopUnkept(), "(a new loop, not kept)");
+  Wait(450); Tap(CHOMPI);
+  Check(chompi(2), "Steve Dec 17: an unkept loop: CHOMPI's tap blinks green");
+  Hold(Key(5), 1100); Wait(3000);
+  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && !eng->LoopUnkept(), "a dark key takes the loop (no yellow)");
+  // An edit, then the trap: the loop's own key.
+  Tap(LOOP); Wait(1200); Press(Key(14)); Wait(150); Release(Key(14)); Wait(6000);
+  Check(eng->GetLoopLayerCount() == 2 && eng->LoopUnkept(), "(a layer added: the loop changed)");
+  { const uint32_t c0 = eng->LoopReopenCount();
+    Wait(450); Tap(CHOMPI); Check(chompi(2), "the changed loop: green");
+    { const float* k = led_smt[KidPage::led_map[Key(5)]]; bool steady = true;
+      for(int i = 0; i < 600; i++){ Wait(1); if(!(k[1] > .9f && k[0] < .05f && k[2] < .5f)) steady = false; }
+      Check(steady, "Steve Dec 17 (\"Save window only\"): the loop's own key is steady green while the window is open"); }
+    Press(Key(5)); Wait(60); Release(Key(5)); Wait(1500);
+    Check(eng->LoopReopenCount() == c0 && eng->GetLoopLayerCount() == 2, "a quick tap on its own key: nothing (never restored over the edit)"); }
+  { const uint32_t c0 = eng->LoopReopenCount();
+    Wait(3500); Wait(450); Tap(CHOMPI); Hold(Key(5), 2200); Wait(3000);
+    Check(eng->LoopReopenCount() == c0 && eng->GetLoopLayerCount() == 2 && !eng->LoopUnkept() && eng->GetSlotSource(5) == KidSlotSource::LOOP,
+          "held 2 s, its own key: the edited loop is kept over it, the edit stays"); }
+  // A sound too: the newest one is offered.
+  Record(1300);
+  Wait(450); Tap(CHOMPI);
+  Check(chompi(1), "an unsaved sound and a kept loop: blue");
+  { const float* k = led_smt[KidPage::led_map[Key(5)]]; Check(k[1] > .9f && k[0] < .05f, "its loop's key green beside it"); }
+  Wait(3500);
+  // Both unsaved: the one worked on last.
+  Tap(LOOP); Wait(1200); Press(Key(15)); Wait(150); Release(Key(15)); Wait(6000);
+  Check(eng->GetLoopLayerCount() == 3 && eng->LoopUnkept() && eng->TempWaiting() && page->loop_picked_, "(a layer: the loop changed, the knobs on it)");
+  // Yellow in the loop's window only closes it.
+  Wait(450); Tap(CHOMPI);
+  Check(chompi(2), "a sound and a loop unsaved, the loop worked on last: green");
+  const KidLoopState s0 = eng->GetLoopState();
+  Tap(LOOP); Wait(300);
+  Check(page->select_armed_until_ == 0 && eng->GetLoopState() == s0, "yellow while CHOMPI's window is open: it closes, nothing records");
+}
 static void Controls81Echo(){
   printf("--- controls-81: knob 4 stretches the echo as it turns ---\n");
   PowerOn(false);
@@ -5026,7 +5138,7 @@ static void Controls78Trim(){
   Check(eng->IsLoopPlaying() && eng->loop_.Length() == 2 * bar, "(a 2-bar first take)");
   Check(eng->GetLoopMaxBars() == 4, "Steve Dec 16 (\"Cap at 4 bars\"): a layer is at most 4 bars");
   Press(PLAY); Wait(100);
-  Turn(2, -3); Wait(100);
+  eng->StepLayerLength(0, -1); Wait(100); // controls-81: a 1-bar window (knob 3 is the repeat now)
   { // controls-80 (Steve Dec 17: "at least flash amber if sample has moved
     // off the loop"): the take is one key at its start; 1 bar of it plays.
     auto amberOn = [&](int dir){ Turn(1, -dir); int a = 0;
@@ -5051,7 +5163,9 @@ static void Controls78Trim(){
   Check(eng->GetLayerStartBar(0) == 1 && eng->GetLayerLenBars(0) == 1 && eng->GetLayerTakeBars(0) == 2,
         "the start and length come back with the loop, the whole take kept");
   Press(PLAY); Wait(100); Tap(KNOB3_SW); Wait(100); Release(PLAY); Wait(100);
-  Check(eng->GetLayerLenBars(0) == 2 && eng->loop_.Length() == 2 * bar, "a tap on knob 3 under blue: the whole take is back");
+  Check(eng->GetLayerLenBars(0) == 1 && eng->GetLayerRepBeats(0) == 0, "controls-81: a tap on knob 3 under blue makes the layer dry, its length stays");
+  eng->ResetLayerLength(0); Wait(200);
+  Check(eng->GetLayerLenBars(0) == 2 && eng->loop_.Length() == 2 * bar, "(the whole take back)");
   // A pitch shift is kept with the loop too.
   Press(PLAY); Wait(100); Turn(0, -2); Wait(100); Release(PLAY); Wait(1500);
   Check(eng->GetLayerShift(0) == -2 && eng->LayerShiftReady(0), "(down 2 semitones, ready)");
@@ -5292,6 +5406,9 @@ int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY81R")){ Controls81Repeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY81S")){ Controls81Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY81P")){ LoopPads(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81E")){ Controls81Echo(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5344,7 +5461,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung(); Controls81Jump(); Controls81Echo();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung(); Controls81Jump(); Controls81Echo(); Controls81Repeat(); Controls81Save();
   Layers45();
   Controls46();
   TrimLights();
