@@ -117,6 +117,9 @@ static constexpr size_t kKidTuneSteps     = kKidSlotFrames / kKidTuneFrames + 1;
 // every kKidMarkUnv frames where it has no note), for harmonizing.
 static constexpr size_t kKidMarkCap       = 4096;
 static constexpr uint32_t kKidMarkVoiced  = 0x80000000u;
+static constexpr uint32_t kKidMarkMute    = 0x40000000u; // a lip smack: no grain
+static constexpr uint32_t kKidMarkLvl     = 0x0FF00000u; // its level, while worked out
+static constexpr uint32_t kKidMarkFrame   = 0x000FFFFFu;
 static constexpr int kKidMarkUnv          = 240;
 static constexpr int kKidGrains           = 8; // grains a harmonized voice can have going
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
@@ -2338,6 +2341,7 @@ public:
             if(TuneFinish(b, tune_meta_->pitch_freq) >= 2 && b.marks != nullptr)
             {
                 tune_mk_on_ = true;
+                tune_mk_ph_ = 0;
                 tune_mk_cur_ = 0;
                 tune_mk_lm_ = -1;
                 tune_mk_lv_ = false;
@@ -2347,7 +2351,17 @@ public:
         }
         else
         {
-            if(!MarkStep(b))
+            if(tune_mk_ph_ == 0)
+            {
+                if(!MarkStep(b))
+                    return;
+                tune_mk_ph_ = 1;
+                tune_mk_i_ = 0;
+                tune_mk_top_ = 0;
+                if(tune_mk_n_ > 0 && tune_mk_n_ < kKidMarkCap)
+                    return; // the lip smacks next
+            }
+            else if(!SmackStep(b))
                 return;
             tune_mk_on_ = false;
             if(tune_mk_n_ > 0 && tune_mk_n_ < kKidMarkCap)
@@ -2516,6 +2530,75 @@ public:
         }
         return false;
     }
+    // controls-80 (Steve: "while you're autotuning, can you also strip out
+    // lip smacks"): each mark's level (8 log2 of the loudest of its
+    // grain) goes in its spare bits, a few hundred a pass; then one sweep
+    // mutes the marks of a short burst (5 unvoiced marks, about 25 ms, or
+    // fewer) with quiet on both sides, in a gap at least 80 ms from any
+    // note, and one mark either side of it. The take itself is untouched
+    // (marks are worked out again whenever it turns up in a buffer).
+    bool SmackStep(KidBuffer& b)
+    {
+        const uint32_t n = tune_mk_n_;
+        int work = 0;
+        while(tune_mk_i_ < n && work < 200000)
+        {
+            const uint32_t i = tune_mk_i_++;
+            const int64_t c = (int64_t)(b.marks[i] & kKidMarkFrame);
+            float pk = 0.f;
+            for(int64_t f = c - kKidMarkUnv / 2; f < c + kKidMarkUnv / 2; f++)
+            {
+                const float x = fabsf(MarkMono(b, f));
+                if(x > pk) pk = x;
+            }
+            work += kKidMarkUnv;
+            const uint32_t code = (uint32_t)std::min(255.f, 8.f * log2f(1.f + pk));
+            b.marks[i] = (b.marks[i] & ~(kKidMarkLvl | kKidMarkMute)) | (code << 20);
+            if(code > tune_mk_top_) tune_mk_top_ = code;
+        }
+        if(tune_mk_i_ < n)
+            return false;
+        const uint32_t thr = tune_mk_top_ > 43 ? tune_mk_top_ - 43 : 0; // about 32 dB down
+        auto voiced = [&](int64_t i) { return (b.marks[i] & kKidMarkVoiced) != 0; };
+        auto fr = [&](int64_t i) { return (int64_t)(b.marks[i] & kKidMarkFrame); };
+        auto loud = [&](int64_t i) { return ((b.marks[i] & kKidMarkLvl) >> 20) > thr; };
+        const int64_t far = (int64_t)(.08f * sr_), half = kKidMarkUnv / 2;
+        int64_t prev_v = -(int64_t)1 << 40;
+        int64_t i = 0;
+        while(i < (int64_t)n)
+        {
+            if(voiced(i)) { prev_v = fr(i); i++; continue; }
+            int64_t j = i;
+            while(j < (int64_t)n && !voiced(j)) j++;
+            const int64_t next_v = j < (int64_t)n ? fr(j) : (int64_t)1 << 40;
+            for(int64_t k = i; k < j;)
+            {
+                if(!loud(k)) { k++; continue; }
+                int64_t e = k;
+                while(e < j && loud(e)) e++;
+                bool ok = e - k <= 5 && fr(k) - half - prev_v > far && next_v - (fr(e - 1) + half) > far;
+                for(int64_t d = 1; ok && d <= 2; d++)
+                {
+                    if(k - d >= 0 && (k - d < i || loud(k - d))) ok = false;
+                    if(e - 1 + d < (int64_t)n && (e - 1 + d >= j || loud(e - 1 + d))) ok = false;
+                }
+                if(ok)
+                    for(int64_t m = std::max(i, k - 1); m <= std::min(j - 1, e); m++)
+                        b.marks[m] |= kKidMarkMute;
+                k = e;
+            }
+            i = j;
+        }
+        for(uint32_t m = 0; m < n; m++) b.marks[m] &= ~kKidMarkLvl;
+        return true;
+    }
+    inline uint32_t SmackCount(const KidBuffer& b) const
+    {
+        uint32_t c = 0;
+        for(uint32_t m = 0; m < b.nmarks; m++) c += (b.marks[m] & kKidMarkMute) ? 1 : 0;
+        return c;
+    }
+    uint32_t TempSmackMarks() const { return BufferSung(temp_) ? SmackCount(temp_) : 0; }
     inline uint32_t SungCount() const { return sung_done_; }
     // controls-80 (Steve Dec 17: "thinking about sung autotune lighting up
     // keys as you sing", on playback; "Yes, add it to 80"): the note the
@@ -8956,7 +9039,7 @@ private:
     // the take has no note, grains are kKidMarkUnv apart at their own
     // pitch. The ratio is knob 1 times the key times the note's tuning,
     // backwards or not (a sung take always plays forwards).
-    inline uint32_t MarkAt(const KidBuffer* b, uint32_t i) const { return b->marks[i] & ~kKidMarkVoiced; }
+    inline uint32_t MarkAt(const KidBuffer* b, uint32_t i) const { return b->marks[i] & kKidMarkFrame; }
     void StartGrain(KidVoice& v, float ratio)
     {
         const KidBuffer* b = v.src;
@@ -8986,6 +9069,7 @@ private:
         const float rt = voiced ? ratio : 1.f;
         const float spacing = (float)pr / rt;
         v.gr_next += spacing;
+        if(b->marks[i] & kKidMarkMute) return; // a lip smack: left out
         if(v.ngr >= kKidGrains) return; // all busy: this one is skipped
         KidVoice::Grain& g = v.gr[v.ngr++];
         g.src = c - pl;
@@ -10958,6 +11042,8 @@ private:
     size_t tune_w_ = 0, tune_nw_ = 0, tune_scan_ = 0;
     // controls-80: the pitch mark job, after a sung take's notes
     bool tune_mk_on_ = false, tune_mk_lv_ = false;
+    uint8_t tune_mk_ph_ = 0; // 0 marks, 1 lip smacks
+    uint32_t tune_mk_i_ = 0, tune_mk_top_ = 0;
     int64_t tune_mk_cur_ = 0, tune_mk_lm_ = -1;
     uint32_t tune_mk_n_ = 0, sung_done_ = 0;
     float hann_[258] = {}; // controls-80: half a raised cosine, 0 to 1

@@ -4728,6 +4728,34 @@ static void Controls80Sung(){
     const double tape = T(8) - base;
     printf("  8 voices, 0.3 s of audio: harmonized %.0f us, tape %.0f us more than none (x%.2f)\n", sung, tape, sung / tape); }
 }
+// controls-80 (Steve: "while you're autotuning, can you also strip out lip
+// smacks or other artifacts like that?", "yes"): three notes with gaps; a
+// short click alone in the long gap goes, one just after a note stays.
+static float SmackAt(uint64_t n){
+  const float t = (float)n / 48000.f;
+  static double ph = 0.0; if(n == 0) ph = 0.0;
+  float f = 0.f;
+  if(t < .45f) f = 220.f; else if(t >= .95f && t < 1.4f) f = 261.6256f; else if(t >= 1.5f && t < 1.95f) f = 329.6276f;
+  float x = 0.f;
+  if(f > 0.f){ ph += 2.0 * M_PI * f / 48000.0; if(ph > 2.0 * M_PI) ph -= 2.0 * M_PI;
+    for(int k = 1; k <= 6; k++) x += sinf((float)(k * ph)) / (float)k; x *= .18f; }
+  auto click = [&](float at){ const float d = t - at; if(d < 0.f || d > .008f) return 0.f;
+    const uint32_t h = (uint32_t)(n * 2654435761u); return .15f * expf(-d / .002f) * ((float)(h >> 16) / 32768.f - 1.f); };
+  return x + click(.70f) + click(1.43f); }
+static void Controls80Smack(){
+  printf("--- controls-80: lip smacks left out of sung takes ---\n");
+  PowerOn(false);
+  RecordWith(SmackAt, 2100); Wait(5000);
+  printf("  marks %u, muted %u\n", eng->TempMarkCount(), eng->TempSmackMarks());
+  Check(eng->TempWaiting() && eng->TempSung() && eng->TempSmackMarks() >= 3 && eng->TempSmackMarks() <= 8, "sung, and the lone click's few marks left out");
+  std::vector<float> c; cap = &c; Press(Key(12)); Wait(100); Release(Key(12)); Wait(2600); cap = nullptr;
+  size_t o = 0; while(o < c.size() && fabsf(c[o]) < .02f) o++;
+  auto Peak = [&](float a, float b){ float p = 0.f; for(size_t i = o + (size_t)(a * 48000); i < o + (size_t)(b * 48000) && i < c.size(); i++) p = fmaxf(p, fabsf(c[i])); return p; };
+  const float lone = Peak(.62f, .78f), near = Peak(1.415f, 1.47f), gap = Peak(.50f, .60f);
+  printf("  peaks: gap %.4f, lone click %.4f, click after a note %.4f\n", gap, lone, near);
+  Check(lone < .01f, "the click alone in the gap is gone");
+  Check(near > .03f, "the click 30 ms after a note stays");
+}
 static void Controls80TrimLoop(){
   printf("--- controls-80: knobs 2/3 on the loop's layer when CHOMPI has nothing ---\n");
   PowerOn(false);
@@ -5064,6 +5092,7 @@ static void Controls63(){
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80S")){ Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80T")){ Controls80TrimLoop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80Y")){ Controls80Yellow(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5112,7 +5141,7 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack();
   Layers45();
   Controls46();
   TrimLights();
