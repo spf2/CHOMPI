@@ -123,6 +123,7 @@ static void ReopenLayers(int slot){ eng->beat_orig_ = nullptr; eng->reopen_reque
 static void ReopenKept(int slot){ Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800);
   ReopenLayers(slot); if(!eng->IsLoopPlaying()){ Tap(PLAY); Wait(300); } }
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
+static void RecordPaused(int ms); // controls-83
 // controls-41: two CHOMPI taps empty it (after the third tap's window).
 static void ClearWaiting(){ Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(450); }
 static bool g_real_vol = false;
@@ -404,7 +405,7 @@ static void Loops(){
   KeepLoopOn(6); Wait(3000);
   Check(LoopOnKey(6) && eng->GetLoopLayerCount() == 1, "CHOMPI, yellow, then an empty key, keeps the loop there (no layer left behind)");
   { Press(Key(6)); Wait(300); Release(Key(6)); Wait(300); // stream the loop from its file
-    Record(1300); KeepOver(6); Wait(3000);
+    RecordPaused(1300); KeepOver(6); Wait(3000);
     int rs=-1; uint32_t ru=0; const auto res = eng->GetStoreResult(&rs, &ru);
     Check(eng->GetSlotSource(6) == KidSlotSource::MIC && res != KidEngine::StoreResult::FAIL && FileExists("key_4_5.wav"),
           "a new sound kept over the loop's key replaces it on the card"); }
@@ -513,6 +514,14 @@ static void IdleTap(){
   printf("  tap %.4f, first tap after 60 s idle %.4f; idle floor max %.1e, exact zeros %d\n", a, c, mx, zeros);
   Check(fabsf(c-a) < .002f, "the first tap after a minute idle is as loud as any other");
   Check(zeros < 50 && mx < 3e-5f, "idle output is never exact digital silence, and the floor is far below hearing");
+}
+// controls-83 (Steve Dec 18, "drop recording"): CHOMPI records only with the
+// loop stopped: blue stops it for the take, then brings it back.
+static void RecordPaused(int ms){
+  const bool p = LoopHeard();
+  if(p){ Tap(PLAY); Wait(700); }
+  Record(ms);
+  if(p){ Tap(PLAY); Wait(700); }
 }
 static void SustainReal(){
   printf("--- held notes from real-style recordings: skip the attack, blend a long tail ---\n");
@@ -1733,7 +1742,7 @@ static void LoopOrSound(){
   Check(Dark(led_pth[2]) && Dark(led_pth[3]), "the loop has the knobs: knobs 2 and 3 dark (a turn does nothing)");
   Check(led_pth[4][1] > .3f && led_pth[4][1] < .5f && led_pth[4][0] < .01f && led_pth[4][2] < .01f,
         "knob 4 dry on the loop's newest layer: dim steady green (live)");
-  Record(1300);
+  RecordPaused(1300);
   Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound recorded: CHOMPI blue, the knobs edit it");
   { float yh = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); yh = fmaxf(yh, y[1]); } (void)YellowLow;
     Check(yh > .6f, "and yellow keeps its one green (controls-82: no dimming when CHOMPI has the knobs)"); }
@@ -2062,7 +2071,15 @@ static void LoopKeys(){
   // A plain tap on the key plays the mix as a sound.
   { const int n = eng->GetLoopLayerCount(); Tap(Key(6)); Wait(300);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == n && eng->IsLoopPlaying(), "a plain tap on a loop's key just plays it; the looper plays on"); }
-  // Saving the loop over its key again (2 s) keeps the new layers.
+  // controls-83 (Steve Dec 18, "Fixes"): the new loop isn't this key's, so
+  // a 2 s hold in its window clears the key; a dark key then keeps it.
+  ClearWaiting(); Wait(300);
+  KeepLoopOver(6); Wait(3000);
+  Check(!eng->SlotHasRecording(6) && !FileExists("key_4_5.lay") && eng->LoopUnkept(),
+        "another loop's key held 2 s in the loop's window is cleared, its layers file too");
+  KeepLoopOn(6); Wait(3000);
+  Check(LoopOnKey(6) && !eng->LoopUnkept(), "a dark key keeps the loop");
+  // Saving the loop over its own key again (2 s) keeps the new layers.
   ToggleLayers({1});
   Tap(LOOP); Press(Key(13)); Wait(200); Release(Key(13)); Wait(1200); Tap(LOOP); Wait(300);
   { const int n = eng->GetLoopLayerCount(); const size_t L = eng->loop_.Length();
@@ -2169,42 +2186,6 @@ static void EditKeyBlue(){
   Check(!eng->TempWaiting() && DimWhite(k3), "CHOMPI emptied: key 3 white again");
 }
 
-// controls-83 (Steve Dec 18: "if you're playing a loop and hold down chompi
-// to record a sample, you lose the beat that you might be singing over. we
-// should at least keep showing the metronome."): purple keeps the stopped
-// loop's beat, in step, while CHOMPI records.
-static void HoldBeat(){
-  printf("--- a CHOMPI hold over a loop: purple keeps its beat ---\n");
-  PowerOn(false);
-  Turn(2, -100);
-  eng->SetTempoBpm(100.f); eng->SetLoopBars(2);
-  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
-  Check(eng->IsLoopPlaying(), "(a loop playing)");
-  const float* L = led_pth[5];
-  const float bms = 1000.f * eng->loop_bf_ / 48000.f;
-  // The last beat start before the hold (the left light's rise).
-  std::vector<uint32_t> ups; float prev = 0.f; uint32_t t = 0;
-  auto watch = [&](int ms){ for(int i = 0; i < ms; i++){ Wait(1); t++; if(L[0] > .95f && prev < .5f) ups.push_back(t); prev = L[0]; } };
-  watch(2000);
-  Check(ups.size() >= 2, "(purple shows the loop's beat)");
-  const uint32_t ref = ups.back(); const size_t n0 = ups.size();
-  in_amp = .3f; Press(CHOMPI); watch(1100);
-  Check(eng->IsRecording() && !eng->IsLoopPlaying(), "(the hold stopped the loop and records)");
-  watch(2400);
-  in_amp = 0.f;
-  int in_step = 0, beats = 0;
-  for(size_t i = n0; i < ups.size(); i++){ if(ups[i] < ref + 1300) continue; beats++;
-    const float k = (ups[i] - ref) / bms; if(fabsf(k - roundf(k)) * bms < 25.f) in_step++; }
-  printf("  beat %.0f ms: %d beats while recording, %d in step\n", bms, beats, in_step);
-  Check(beats >= 3 && in_step == beats, "while CHOMPI records, purple keeps the loop's beat, in step with where it was");
-  Release(CHOMPI); Wait(600);
-  Check(eng->IsLoopPlaying(), "let go: the loop comes back (controls-46)");
-  // No loop: a hold shows no beat.
-  Wait(450); Tap(PLAY); Wait(1500); Tap(LOOP); Tap(LOOP); Wait(800);
-  Check(eng->IsLoopEmpty(), "(the loop cleared)");
-  { int lit = 0; in_amp = .3f; Press(CHOMPI); for(int i = 0; i < 2500; i++){ Wait(1); if(L[0] > .05f || led_pth[6][0] > .05f) lit++; } in_amp = 0.f; Release(CHOMPI); Wait(300);
-    Check(lit == 0, "with no loop, a hold leaves purple dark"); }
-}
 
 // controls-83: a loop longer than a key's 7 s of RAM is kept as a long
 // sound (RAM keeps its start, the rest plays from the card), and comes to
@@ -2791,37 +2772,32 @@ static void Controls40(){
   printf("--- controls-40: loop stop, nothing lost, short takes, knobs ---\n");
   const float* c = led_pth[KidPage::kPthChompi];
   const float* y = led_pth[KidPage::kPthLoop];
-  // A CHOMPI hold over a playing loop stops it and records the mic.
+  // controls-83 (Steve Dec 18, "drop recording"): a CHOMPI hold over a
+  // playing loop records nothing and blinks amber; the loop plays on.
   PowerOn(false);
   Turn(2, -100);
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Check(eng->IsLoopPlaying() && LoopHeard(), "a loop plays");
   in_amp=.3f; Press(CHOMPI); Wait(1100);
-  Check(eng->IsRecording() && eng->record_source_ == KidRecordSource::MIC, "a CHOMPI hold over the loop records the mic, not the loop");
-  Check(eng->IsLoopPaused(), "and the loop has stopped");
+  Check(!eng->IsRecording() && page->nope_.led == KidPage::kPthChompi, "a CHOMPI hold over a playing loop records nothing; CHOMPI blinks amber");
+  Check(eng->IsLoopPlaying(), "and the loop plays on");
   Wait(300);
-  { const double lp0 = eng->loop_pos_;
-    Release(CHOMPI); in_amp=0; Wait(5);
-    const double st = (double)eng->loop_start_frame_;
-    Check(eng->TempWaiting() && eng->IsLoopPlaying() && eng->loop_pos_ - st < 48000. * .02 && lp0 - st > 48000. * .05,
-          "controls-46: letting go keeps the take and the loop comes back, from the top"); }
-  Wait(300);
-  Check(eng->IsLoopPlaying() && LoopHeard() && eng->loop_speed_eff_ > .99f && !eng->loop_quick_stop_, "it plays on at full speed");
+  Release(CHOMPI); in_amp=0; Wait(300);
+  Check(!eng->TempWaiting() && eng->IsLoopPlaying() && LoopHeard() && eng->loop_speed_eff_ > .99f, "let go: nothing kept, the loop at full speed");
   Tap(PLAY); Wait(700);
   Check(eng->IsLoopPaused() && eng->loop_speed_eff_ <= 0.f, "blue still stops it");
   { const double lp1 = eng->loop_pos_;
-    Press(CHOMPI); Wait(1300); Release(CHOMPI); Wait(300);
-    Check(eng->IsLoopPaused() && eng->loop_pos_ == lp1, "a hold over a stopped loop leaves it stopped where it was"); }
+    in_amp=.3f; Press(CHOMPI); Wait(1300);
+    Check(eng->IsRecording(), "with the loop stopped, a hold records");
+    Release(CHOMPI); in_amp=0; Wait(300);
+    Check(eng->IsLoopPaused() && eng->loop_pos_ == lp1 && eng->TempWaiting(), "and the loop stays stopped where it was");
+    ClearWaiting(); Wait(300); }
   Tap(PLAY); Wait(700);
   Check(eng->IsLoopPlaying() && LoopHeard(), "blue brings it back");
   ArmHF(); Wait(100);
-  // controls-57 (Steve Dec 14: "if loop is playing and you triple click to
-  // record a sound, loop doesn't stop"): it stops and the mic listens.
   Wait(400);
-  Check(eng->IsHandsFreeArmed() && eng->preroll_source_ == KidRecordSource::MIC && eng->IsLoopPaused(),
-        "hands-free over a loop stops the loop and listens to the mic");
-  Tap(CHOMPI); Wait(300);
-  Check(!eng->IsHandsFreeArmed() && eng->IsLoopPlaying() && LoopHeard(), "disarmed: the loop comes back");
+  Check(!eng->IsHandsFreeArmed() && eng->IsLoopPlaying() && LoopHeard(),
+        "three taps over a playing loop: no hands-free take, the loop plays on");
 
   // controls-41: no undo. A take thrown off CHOMPI is gone.
   PowerOn(false);
@@ -2979,7 +2955,7 @@ static void Controls32(){
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1, "and letting go starts no layer");
   // A take on CHOMPI: the effect is on it, and keeping it bakes it in.
   Check(eng->fx_on_loop_, "and the effect is on it");
-  Record(1300); Wait(2500);
+  RecordPaused(1300); Wait(2500);
   Check(!page->loop_picked_ && !eng->fx_on_loop_, "a take on CHOMPI: the knobs and the effect move to it");
   { const float* ch = led_pth[KidPage::kPthChompi]; float lo=1.f, hi=0.f, step=0.f, prev=ch[2];
     for(int i=0;i<2000;i++){ Wait(1); lo=fminf(lo,ch[2]); hi=fmaxf(hi,ch[2]); step=fmaxf(step,fabsf(ch[2]-prev)); prev=ch[2]; }
@@ -3098,7 +3074,9 @@ static void LoopSend(){
   Hold(Key(12), 1500); Wait(1500);
   Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "1.5 s on a lit key: nothing moves");
   KeepLoopOver(12); Wait(3000);
-  Check(LoopOnKey(12) && eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "a 2 s hold writes the loop over it, the layer still muted");
+  Check(!eng->SlotHasRecording(12) && eng->LoopUnkept(), "controls-83: in the loop's window a 2 s hold on another full key clears it; the loop never goes over it");
+  KeepLoopOn(12); Wait(3000);
+  Check(LoopOnKey(12) && eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "then a dark key keeps the loop, the layer still muted");
   Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(450);
   SendLoop(); Wait(200); Tap(LOOP); Wait(100);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 3 && page->now_ >= page->select_armed_until_,
@@ -3950,14 +3928,14 @@ static void Tap57(){
   Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
   Check(eng->IsLoopPlaying(), "(a loop plays)");
   Press(CHOMPI); Wait(30);
-  Check(!eng->loop_duck_ && eng->IsLoopPlaying(), "CHOMPI pressed: the loop keeps playing, full");
+  Check(eng->IsLoopPlaying(), "CHOMPI pressed: the loop keeps playing");
   double p0 = eng->loop_pos_; Release(CHOMPI); Wait(100);
-  Check(eng->IsLoopPlaying() && eng->loop_pos_ != p0 && !eng->loop_duck_, "a tap: the loop plays on");
+  Check(eng->IsLoopPlaying() && eng->loop_pos_ != p0, "a tap: the loop plays on");
   Wait(3200); // the pick window closes
   Press(CHOMPI); Wait(600);
-  Check(eng->loop_duck_ && eng->IsLoopPlaying() && !eng->loop_pause_pending_, "held 0.6 s: the loop only dips, still running");
+  Check(eng->IsLoopPlaying() && !eng->loop_pause_pending_ && !eng->IsPrerolling(), "held 0.6 s: the loop plays on, nothing listening");
   Release(CHOMPI); Wait(100);
-  Check(!eng->loop_duck_ && eng->IsLoopPlaying() && !eng->IsRecording(), "let go: it comes back where it is, nothing recorded");
+  Check(eng->IsLoopPlaying() && !eng->IsRecording(), "let go: nothing recorded");
 }
 // controls-57 (Dec 15, Steve: "i can't tune a reverse sound. always flashing
 // between two keys, no way to set to chromatic when reversed"): backwards,
@@ -5351,7 +5329,7 @@ static void Controls81Save(){
     Check(eng->LoopReopenCount() == c0 && eng->GetLoopLayerCount() == 2 && !eng->LoopUnkept() && LoopOnKey(5),
           "held 2 s, its own key: the edited loop is kept over it, the edit stays"); }
   // A sound too: the newest one is offered.
-  Record(1300);
+  RecordPaused(1300);
   Wait(450); Tap(CHOMPI);
   Check(chompi(1), "an unsaved sound and a kept loop: blue");
   { const float* k = led_smt[KidPage::led_map[Key(5)]]; Check(k[1] > .9f && k[0] < .05f, "its loop's key green beside it"); }
@@ -5744,6 +5722,61 @@ static void Controls63(){
 
 }
 
+
+// controls-83 (Steve Dec 18, "Fixes + drop recording"): deleting a key works
+// with an unsaved loop around; keys play the synth from power on; CHOMPI
+// records nothing over a playing loop.
+static void Controls83Fixes(){
+  printf("--- controls-83: delete with a loop around, power on, no take over a playing loop ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(4); Wait(2500);
+  Record(1300); KeepOn(0); Wait(2500);
+  ClearWaiting(); Wait(300);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(1500); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->LoopUnkept(), "(an unsaved loop plays)");
+  // A hold over a playing loop: amber, no take, the loop plays on.
+  { in_amp = .3f; Press(CHOMPI); bool rec = false, amber = false;
+    for(int i = 0; i < 1500; i++){ Wait(1); rec = rec || eng->IsRecording() || eng->IsPrerolling(); amber = amber || (page->nope_.led == 0 && page->nope_.pth); }
+    Release(CHOMPI); in_amp = 0.f; Wait(800);
+    Check(!rec && amber && eng->IsLoopPlaying() && !eng->TempWaiting(),
+          "CHOMPI held over a playing loop: amber, nothing recorded, the loop plays on"); }
+  { const uint32_t hf0 = eng->IsHandsFreeArmed();
+    Wait(450); Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); Wait(800);
+    Check(!hf0 && !eng->IsHandsFreeArmed() && eng->IsLoopPlaying(), "three taps over a playing loop: no hands-free take, the loop plays on");
+    Wait(3500); }
+  // Paused, a hold records as ever.
+  Tap(PLAY); Wait(1500);
+  Check(eng->IsLoopPaused(), "(the loop paused)");
+  in_amp = .3f; Press(CHOMPI); Wait(1500);
+  Check(eng->IsRecording(), "with the loop paused, a CHOMPI hold records");
+  Release(CHOMPI); in_amp = 0.f; Wait(1500);
+  Check(eng->TempWaiting() && eng->IsLoopPaused(), "the take waits on CHOMPI; the loop stays paused");
+  ClearWaiting(); Wait(300);
+  Tap(PLAY); Wait(800);
+  Check(eng->IsLoopPlaying() && eng->LoopUnkept(), "(the unsaved loop plays again)");
+  // Delete: CHOMPI tap (the loop's window), hold a full key 2 s.
+  Send(); Hold(Key(4), 2200); Wait(3000);
+  Check(!eng->SlotHasRecording(4) && eng->LoopUnkept(), "an unsaved loop around: one tap, then hold a full key 2 s, clears it (the loop doesn't go over it)");
+  Send(); Hold(Key(0), 300); Wait(800);
+  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0, "in the loop's window a quick tap on a full key still brings its sound");
+  ClearWaiting(); Wait(300);
+  KeepLoopOn(9); Wait(3000);
+  Check(LoopOnKey(9) && !eng->LoopUnkept(), "(the loop kept on key 10)");
+  // Power on: the keys play the synth from the start, never key 1.
+  f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
+  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  hw.toggle = false;
+  page->Init(eng, &hw);
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
+  eng->BeginSlotLoad();
+  int on_sound = 0, loading = 0;
+  for(int i = 0; i < 11000; i++){ Wait(1); if(eng->IsLoadingSlots()) loading++;
+    const int s = eng->GetSlotForKey(60); if(s >= 0 && s < 25 && eng->SlotHasRecording(s)) on_sound++; }
+  printf("  %d ms loading, %d ms with the keys on a sound\n", loading, on_sound);
+  Check(eng->SlotHasRecording(0) && on_sound == 0, "power on: the keys play the synth from the start, not key 1 as it loads");
+}
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5760,9 +5793,9 @@ int main(){
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY83F")){ Controls83Fixes(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83T")){ Controls83Strum(); Controls81Sung(); Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83E")){ EditKeyBlue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY83B")){ HoldBeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83")){ LongLoopKey(); LoopPads(); LoopKeys(); LoopSend(); Controls82Lights(); LayerFx(); LayerVol(); Layers45(); LoopFade(); Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80S")){ Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5839,7 +5872,7 @@ int main(){
   Controls32();
   EditKeyBlue();
   Controls83Strum();
-  HoldBeat();
+  Controls83Fixes();
   LongLoopKey();
   LoopPads();
   LayerVol();

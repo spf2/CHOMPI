@@ -1602,7 +1602,6 @@ public:
     inline bool GetFxBypass() const { return fx_bypassed_; }
     inline void SetMasterVol(float v) { master_vol_target_ = daisysp::fclamp(v, 0.f, 1.f) * kKidMasterGainCap; }
     inline void SetLoopVol(float v)   { loop_vol_target_ = daisysp::fclamp(v, 0.f, 1.f); }
-    inline void SetLoopDuck(bool d)   { loop_duck_ = d; }
     inline void SetPlayVol(float v)   { play_vol_target_ = daisysp::fclamp(v, 0.f, 1.f); }
     inline float GetPlayVol() const   { return play_vol_target_; }
     inline float GetLoopVolTarget() const { return loop_vol_target_; }
@@ -5933,38 +5932,6 @@ public:
             if(bfold_[i] > 1) return true;
         return false;
     }
-    // controls-40 (Dec 7, Steve: "if a loop is playing, we shouldn't
-    // record"): a CHOMPI hold stops a playing loop first, quickly (a
-    // 30 ms wind-down, not the 0.5 s tape one), so the take is clean;
-    // blue brings it back.
-    KID_SMALL void QuickPauseLoop()
-    {
-        if(loop_state_ != KidLoopState::PLAYING || loop_.Empty()) return;
-        loop_speed_target_ = 0.f;
-        loop_pause_pending_ = true;
-        loop_quick_stop_ = true;
-    }
-    // controls-46 (Dec 13, Steve: "Auto-resume"): CHOMPI let go after a
-    // hold that stopped the loop: the loop comes back by itself, from the
-    // top (backwards: from the end), with the same 30 ms quick wind-up,
-    // so the new sound is ready to play into it on beat 1.
-    KID_SMALL void ResumeLoopFromTop()
-    {
-        if(loop_.Empty()) return;
-        if(loop_state_ == KidLoopState::PLAYING && loop_pause_pending_)
-        {
-            loop_pause_pending_ = false; // still winding down: back up
-            loop_speed_target_ = 1.f;
-            return;
-        }
-        if(loop_state_ != KidLoopState::PAUSED) return;
-        loop_pos_ = loop_speed_glide_ < 0.f ? (double)loop_end_frame_ - 1.0
-                                            : (double)loop_start_frame_;
-        loop_cycles_ = 0;
-        loop_quick_stop_ = true;
-        loop_speed_target_ = 1.f;
-        loop_state_ = KidLoopState::PLAYING;
-    }
     void ToggleLoopPlay()
     {
         if(loop_.Empty()) return;
@@ -6077,22 +6044,6 @@ public:
         *ph = r ? 1.f - f : f;
         *first = bi == 0;
         return true;
-    }
-    // controls-83: the loop's beat clock as it plays now: one beat's length
-    // in ms at its speed, where in the beat it is (0..1, as heard), which
-    // beat, how many beats the loop has, and whether it runs backwards.
-    // False if no loop plays or it has no beat.
-    KID_SMALL bool GetLoopBeatClock(float* beat_ms, float* ph, uint32_t* bi, uint32_t* beats, bool* rev) const
-    {
-        bool first = false;
-        if(!GetPurpleBeat(-1, ph, &first, rev) || loop_speed_ <= 0.f) return false;
-        const double w = (double)(loop_end_frame_ - loop_start_frame_);
-        const double b = (double)GetLoopPosition() * w / (double)loop_bf_;
-        *bi = (uint32_t)b;
-        *beats = (uint32_t)(w / (double)loop_bf_ + .5);
-        if(*beats < 1) *beats = 1;
-        *beat_ms = (float)loop_bf_ * 1000.f / (sr_ * loop_speed_);
-        return *beat_ms > 0.f;
     }
     // How loud the layer is playing right now, 0..1 (its key's light). The
     // ISR keeps each layer's peak; each read lets it fall back.
@@ -6824,6 +6775,11 @@ public:
     void BeginSlotLoad()
     {
         LoadSlotMeta(); // slots default to EMPTY if there is no meta file
+        // controls-83 (Steve Dec 18: "it starts synth, then sample, then
+        // synth"; "sample seems to be key 1"): the keys start on an empty
+        // key, the theremin, so key 1 doesn't play once it has loaded and
+        // the page's BootSelectEmpty then move off it.
+        BootSelectEmpty();
         f_unlink(kLtWav); // controls-38: an unkept long take is gone at power off
         f_unlink(kLtTmp);
         load_slot_ = 0;
@@ -8152,7 +8108,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-82";
+    static constexpr const char* kKidFwTag = "controls-83";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9090,15 +9046,10 @@ public:
         StepLoopFxGate(size);
         RunLoopReverb(loop_l, loop_r, size); // before the echo clears the sends
         RunLoopEcho(loop_l, loop_r, size);
-        // controls-51 (Steve Dec 14, finding 28): a CHOMPI press over the
-        // loop ducks it at once (about 3 ms), so a take can record from
-        // the press without the loop in it.
-        const float duck_to = loop_duck_ ? 0.f : 1.f;
         for(size_t i = 0; i < size; i++)
         {
-            loop_duck_lvl_ += (duck_to - loop_duck_lvl_) * .007f;
-            mix_l[i] += loop_l[i] * loop_duck_lvl_;
-            mix_r[i] += loop_r[i] * loop_duck_lvl_;
+            mix_l[i] += loop_l[i];
+            mix_r[i] += loop_r[i];
         }
 
         // --- input (mic / line-in), DC-blocked ONCE per sample ---
@@ -11147,208 +11098,12 @@ private:
         dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
         dry_restore_count_++;
     }
-    // ---- controls-72: the unsaved loop survives a restart ----
-    // Steve (Dec 15): "yeah want it" (like CHOMPI's sound, controls-66).
-    // A loop not kept on a key goes to loop.lay on the card, the same
-    // layers file a loop key gets (every level, muted ones too, their
-    // volumes, effects, bends, lengths, the trim, beat and loop volume),
-    // a little at a time from the main loop once the loop has held still
-    // 2 s. Nothing waits on it: a new layer, a key save or anything else
-    // that needs the card or changes the loop just drops the write (the
-    // last whole file stays). Gone once the loop is kept, cleared or
-    // replaced. At power on it comes back stopped, breathing green.
+    // controls-72 kept an unsaved loop over a restart in loop.lay;
+    // controls-77 turned that off and controls-83 removed the code (and
+    // CHOMPI's chompi.wav, controls-66); BootDropUnsaved removes old
+    // copies. Reopen still knows this name.
     static constexpr const char* kLoopKeepLay = "loop.lay";
-    static constexpr const char* kLoopKeepTmp = "loop.lyt";
     static constexpr int kLoopKeepSlot = (int)kKidNumSlots; // reopen's name for it
-    KID_SMALL uint32_t LoopKeepSig()
-    {
-        if(!LoopUnkept() || (loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::PAUSED))
-            return 0;
-        uint32_t h = 2166136261u;
-        auto mix = [&h](const void* d, size_t n) {
-            for(size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 16777619u;
-        };
-        const uint32_t v[6] = {(uint32_t)lvl_count_, lay_mask_, (uint32_t)loop_.Length(),
-                               (uint32_t)loop_start_frame_, (uint32_t)loop_end_frame_, (uint32_t)loop_bf_};
-        const float f[2] = {loop_vol_target_, beat_str_};
-        mix(v, sizeof(v)); mix(f, sizeof(f));
-        for(int i = 0; i < lvl_count_; i++)
-        {
-            const int b = BufIdx(lvl_mem_[i]);
-            mix(&lvl_mem_[i], sizeof(lvl_mem_[i])); mix(&LvlVol(i), 4);
-            mix(lfx_[b].amt, sizeof(lfx_[b].amt)); mix(&lfx_[b].page, 1);
-            const float bw = bend_want_[b];
-            const uint32_t lh[2] = {(uint32_t)blen_[b], (uint32_t)bhead_[b]};
-            mix(&bw, 4); mix(lh, sizeof(lh));
-        }
-        return h | 1u;
-    }
-    bool LoopKeepBusy() const
-    {
-        return store_active_ || store_request_slot_ >= 0 || IsLoadingSlots() || IsLoopReopening()
-            || LoopLocked() || loop_state_ == KidLoopState::OVERDUBBING || recording_ || lt_mode_ != 0
-            || chompi_writing_ || dry_writing_ || dry_loading_ || IsBaking();
-    }
-    KID_SMALL void PollLoopKeep()
-    {
-        const uint32_t now = daisy::System::GetNow();
-        if(loopk_writing_)
-        {
-            const bool ok = !LoopKeepBusy() && LoopKeepSig() == loopk_sig_;
-            const size_t len = lay_hdr_.length_frames;
-            if(ok && lay_idx_ < lay_count_)
-            {
-                const size_t left = len - lay_frames_;
-                const size_t want = left < kChompiChunkFrames ? left : kChompiChunkFrames;
-                UINT bw = 0;
-                if(f_write(&store_file_, &lay_src_[lay_idx_][lay_frames_ * 2], want * 4, &bw) == FR_OK
-                   && bw == want * 4)
-                {
-                    lay_frames_ += want;
-                    if(lay_frames_ >= len) { lay_idx_++; lay_frames_ = 0; }
-                    if(lay_idx_ < lay_count_) return;
-                }
-            }
-            loopk_writing_ = false;
-            if(f_close(&store_file_) == FR_OK && ok && lay_idx_ >= lay_count_)
-            {
-                f_unlink(kLoopKeepLay);
-                if(f_rename(kLoopKeepTmp, kLoopKeepLay) == FR_OK) loopk_saved_ = loopk_sig_;
-            }
-            else
-                f_unlink(kLoopKeepTmp);
-            return;
-        }
-        if(LoopKeepBusy()) return;
-        const uint32_t sig = LoopKeepSig();
-        if(sig != loopk_seen_) { loopk_seen_ = sig; loopk_seen_at_ = now; return; }
-        if(sig == loopk_saved_ || now - loopk_seen_at_ < 2000) return;
-        loopk_saved_ = sig;
-        if(sig == 0) { f_unlink(kLoopKeepLay); return; }
-        FillLayerHeader();
-        UINT bw = 0;
-        if(f_open(&store_file_, kLoopKeepTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return;
-        if(f_write(&store_file_, &lay_hdr_, sizeof(lay_hdr_), &bw) != FR_OK || bw != sizeof(lay_hdr_))
-        {
-            f_close(&store_file_);
-            f_unlink(kLoopKeepTmp);
-            return;
-        }
-        loopk_saved_ = 0; // until the file is whole
-        loopk_sig_ = LoopKeepSig(); // (filling the header lays the levels out whole)
-        lay_idx_ = 0;
-        lay_frames_ = 0;
-        loopk_writing_ = true;
-    }
-    // ---- controls-66: CHOMPI's unsaved sound survives a restart ----
-    // Steve (Dec 15): "we should save the sample on chompi to flash so it
-    // survives restart". The firmware fills the chip's flash, so it goes
-    // on the card: chompi.wav, the take with a "kmet" chunk (its trims,
-    // pitch, volume, knob 1 and knob 4). Only a sound that breathes (a
-    // new take, or a brought sound changed) is kept: a kept sound is
-    // already on its key, and controls-55 boots on the theremin. Written
-    // a little at a time from the main loop once CHOMPI has held still
-    // 2 s and the card is free; gone again once CHOMPI is empty or saved.
-    struct KidChompiChunk
-    {
-        KidSlotMeta meta;
-        float speed_knob, dial;
-        int32_t origin;
-        uint8_t edited, vol_set, pad[2];
-    };
-    static constexpr const char* kChompiWav = "chompi.wav";
-    static constexpr const char* kChompiTmp = "chompi.tmp";
-    static constexpr size_t kChompiChunkFrames = 4096; // a short card write a pass
-    KID_SMALL uint32_t ChompiSig() const
-    {
-        if(!temp_waiting_ || temp_.Empty() || TempLong() || (temp_origin_ >= 0 && !temp_edited_))
-            return 0;
-        uint32_t h = 2166136261u;
-        auto mix = [&h](const void* d, size_t n) {
-            for(size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 16777619u;
-        };
-        const uint32_t g = temp_.gen, len = (uint32_t)temp_.Length();
-        mix(&g, 4); mix(&len, 4); mix(&temp_meta_, sizeof(temp_meta_));
-        mix(&cur_settings_.speed_knob, 4); mix(&chompi_fx_dial_, 4);
-        mix(&temp_origin_, sizeof(temp_origin_)); mix(&temp_edited_, 1);
-        return h | 1u;
-    }
-    KID_SMALL void PollChompiKeep()
-    {
-        const uint32_t now = daisy::System::GetNow();
-        if(chompi_writing_)
-        {
-            const size_t left = temp_.Length() - chompi_done_;
-            const size_t want = left < kChompiChunkFrames ? left : kChompiChunkFrames;
-            UINT bw = 0;
-            const bool ok = temp_.gen == chompi_gen_ && temp_waiting_ && !recording_
-                && (want == 0 || (f_write(&chompi_file_, &temp_.mem[chompi_done_ * 2], want * 4, &bw) == FR_OK && bw == want * 4));
-            chompi_done_ += want;
-            if(ok && chompi_done_ < temp_.Length()) return;
-            chompi_writing_ = false;
-            if(f_close(&chompi_file_) == FR_OK && ok)
-            {
-                f_unlink(kChompiWav);
-                if(f_rename(kChompiTmp, kChompiWav) == FR_OK) chompi_saved_ = chompi_writing_sig_;
-            }
-            else
-                f_unlink(kChompiTmp);
-            return;
-        }
-        const uint32_t sig = ChompiSig();
-        if(sig != chompi_seen_) { chompi_seen_ = sig; chompi_seen_at_ = now; return; }
-        if(sig == chompi_saved_ || now - chompi_seen_at_ < 2000 || store_active_ || recording_
-           || lt_mode_ != 0 || IsLoadingSlots() || dry_loading_ || dry_writing_ || IsBaking())
-            return;
-        chompi_saved_ = sig;
-        f_unlink(kChompiWav);
-        if(sig == 0 || f_open(&chompi_file_, kChompiTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return;
-        KidChompiChunk& c = chompi_chunk_;
-        memset(&c, 0, sizeof(c));
-        c.meta = temp_meta_;
-        c.speed_knob = cur_settings_.speed_knob;
-        c.dial = chompi_fx_dial_;
-        c.origin = temp_origin_;
-        c.edited = temp_edited_; c.vol_set = temp_vol_set_;
-        chompi_saved_ = 0; // until the file is whole
-        chompi_writing_sig_ = sig;
-        chompi_gen_ = temp_.gen;
-        chompi_done_ = 0;
-        chompi_writing_ = WriteWavHead(&chompi_file_, &c, sizeof(c), (uint32_t)(temp_.Length() * 4));
-        if(!chompi_writing_) { f_close(&chompi_file_); f_unlink(kChompiTmp); }
-    }
-    // At power on, once the keys are loaded: CHOMPI's sound back as it
-    // was, breathing. Returns knob 1's position, or -1 (nothing kept).
-    KID_SMALL float RestoreChompi()
-    {
-        FIL& f = chompi_file_;
-        if(temp_waiting_ || f_open(&f, kChompiWav, FA_READ) != FR_OK) return -1.f;
-        uint32_t bytes = 0;
-        bool got = false;
-        KidChompiChunk& c = chompi_chunk_;
-        UINT br = 0;
-        temp_.Clear();
-        const bool ok = ParseWavHeader(&f, &bytes, &c, (uint32_t)sizeof(c), &got) && got
-            && f_read(&f, &temp_.mem[0], std::min<size_t>(temp_.capacity_frames, bytes / 4) * 4, &br) == FR_OK && br >= 4;
-        f_close(&f);
-        if(!ok) { f_unlink(kChompiWav); return -1.f; }
-        temp_.length_frames = br / 4;
-        temp_meta_ = c.meta;
-        temp_meta_.source = KidSlotSource::EMPTY;
-        temp_meta_.file_frames = 0;
-        temp_long_ = false;
-        temp_vol_set_ = c.vol_set != 0;
-        auto_trim_pending_ = false;
-        const int o = (c.origin >= 0 && c.origin < (int)kKidNumSlots && SlotHasRecording(c.origin)) ? c.origin : -1;
-        temp_origin_ = o;
-        temp_edited_ = o >= 0;
-        if(o >= 0) { selected_slot_ = o; picked_ = true; }
-        temp_waiting_ = true;
-        chompi_fx_dial_ = dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
-        dry_restore_count_++;
-        chompi_saved_ = chompi_seen_ = ChompiSig();
-        return daisysp::fclamp(c.speed_knob, 0.f, 1.f);
-    }
     // A WAV head (RIFF, fmt: stereo 16-bit 48 kHz), a "kmet" chunk, then
     // the data chunk's head. False if the card wouldn't take it.
     KID_SMALL bool WriteWavHead(FIL* f, const void* kmet, uint32_t kmet_size, uint32_t data_bytes)
@@ -11375,13 +11130,6 @@ private:
         WriteU32(ch + 4, data_bytes);
         return ok && f_write(f, ch, 8, &bw) == FR_OK && bw == 8;
     }
-    alignas(32) FIL chompi_file_;
-    KidChompiChunk chompi_chunk_;
-    bool chompi_writing_ = false;
-    bool loopk_writing_ = false;    // controls-72
-    uint32_t loopk_sig_ = 0, loopk_saved_ = 0, loopk_seen_ = 0, loopk_seen_at_ = 0;
-    uint32_t chompi_seen_ = 0, chompi_saved_ = 0, chompi_seen_at_ = 0, chompi_writing_sig_ = 0, chompi_gen_ = 0;
-    size_t chompi_done_ = 0;
     KidBuffer dry_;
     KidSlotMeta dry_meta_;
     float dry_amt_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
@@ -11788,8 +11536,6 @@ private:
     float sus_dph_ = 6.2831853f * kKidSusSwingHz / 48000.f; // controls-78
     float sus_dark_k_ = powf(kKidSusDarkFloor, 1.f / (kKidSusDarkSec * 48000.f)); // per frame
     float loop_vol_ = .8f, loop_vol_target_ = .8f;
-    bool loop_duck_ = false;     // controls-51: CHOMPI pressed over the loop
-    float loop_duck_lvl_ = 1.f;
     int   selected_slot_ = 0;
     volatile bool cut_voices_ = false; // main loop -> ISR: cut every note now
     volatile bool cut_ringing_ = false; // controls-51: main loop -> ISR: cut the tails of keys let go

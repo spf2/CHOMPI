@@ -300,7 +300,6 @@ namespace chompi
                 {
                     chompi_held_ = true;
                     chompi_hold_recorded_ = false;
-                    resume_loop_ = false;
                     chompi_press_time_ = now;
                     // controls-24: every CHOMPI hold records. Emptying
                     // CHOMPI is CHOMPI, then a tap on a dark key (Dec 4,
@@ -320,34 +319,20 @@ namespace chompi
                     // be a quick tap (0.4 s) dips it, and only a hold (1 s)
                     // stops it; the take drops what the mic heard before
                     // the dip.
-                    chompi_over_loop_ = false;
-                    if(!engine_->IsRecording() && !engine_->IsLoopRecording()
+                    // controls-83 (Steve Dec 18: "the top of a sample recorded
+                    // while a loop is playing is lost. wondering if we should
+                    // lose that feature and only allow recording samples when
+                    // loop is off or paused"; "drop recording"): over a
+                    // playing loop CHOMPI records nothing; a hold blinks
+                    // amber (TickHolds). Taps work as ever.
+                    chompi_over_loop_ = LoopHeard();
+                    if(!chompi_over_loop_ && !engine_->IsRecording() && !engine_->IsLoopRecording()
                        && !engine_->IsLoopArmed())
-                    {
-                        if(LoopHeard())
-                        {
-                            chompi_over_loop_ = true;
-                            engine_->BeginPreroll(hw_->jack_detect.Read() ? KidRecordSource::LINE_IN
-                                                                          : KidRecordSource::MIC);
-                        }
-                        else
-                            engine_->BeginPreroll(PickRecordSource());
-                    }
+                        engine_->BeginPreroll(PickRecordSource());
                 }
                 else if(released)
                 {
                     chompi_held_ = false;
-                    engine_->SetLoopDuck(false);
-                    // controls-46 (Steve: "Auto-resume"): a hold that
-                    // stopped a playing loop ends its take on the release
-                    // and the loop comes back by itself, from the top.
-                    if(resume_loop_)
-                    {
-                        resume_loop_ = false;
-                        if(engine_->IsRecording())
-                            engine_->StopTempRecord();
-                        engine_->ResumeLoopFromTop();
-                    }
                     if(engine_->IsRecording())
                     {
                         // Release stops a temp recording: the end of a
@@ -357,7 +342,7 @@ namespace chompi
                     }
                     else if(now - chompi_press_time_ >= kShortTakeMs
                             && now - chompi_press_time_ < kChompiHoldMs
-                            && engine_->KeepLoudPreroll(chompi_over_loop_ ? kLoopDipFrames : 0))
+                            && engine_->KeepLoudPreroll(0))
                     {
                         // controls-40: a short press that caught a loud
                         // sound is a take, not a tap.
@@ -435,21 +420,14 @@ namespace chompi
                             if(!engine_->IsLoopRecording() && !engine_->IsLoopArmed())
                             {
                                 engine_->CancelPreroll();
-                                // controls-57 (Steve Dec 14: "if loop is playing
-                                // and you triple click to record a sound, loop
-                                // doesn't stop"): it stops, like a hold, and
-                                // the mic (or line-in) listens; the loop comes
-                                // back from the top when the take ends or the
-                                // arm ends. It used to record the loop.
+                                // controls-83: no take over a playing loop,
+                                // hands-free either (amber; pause it first).
                                 if(LoopHeard())
                                 {
-                                    engine_->QuickPauseLoop();
-                                    hf_resume_ = true;
-                                    engine_->ArmHandsFree(hw_->jack_detect.Read() ? KidRecordSource::LINE_IN
-                                                                                  : KidRecordSource::MIC);
+                                    Nope(kPthChompi, true);
+                                    return true;
                                 }
-                                else
-                                    engine_->ArmHandsFree(PickRecordSource());
+                                engine_->ArmHandsFree(PickRecordSource());
                                 loop_picked_ = false;
                                 return true;
                             }
@@ -557,6 +535,24 @@ namespace chompi
                         // controls-41: after CHOMPI, then yellow, it's the loop
                         // going out (over a lit key only, never a clear).
                         const bool can_send = SendCan();
+                        // controls-83 (Steve Dec 18: "i think we lost the
+                        // ability to delete a sample b/c of the loop
+                        // overloading"; "Fixes"): in the loop's window only
+                        // its own key takes the loop over its sound; any
+                        // other lit key held 2 s is cleared, as with no loop.
+                        const bool own_key = !send_loop_ || slot == engine_->GetLoopPad();
+                        if(engine_->SlotHasRecording(slot) && !own_key)
+                        {
+                            store_pending_ = true;
+                            store_bring_ = true;
+                            store_key_ = (int)buttonID;
+                            store_slot_ = slot;
+                            store_key_time_ = now;
+                            store_keep_ = false;
+                            store_loop_ = false;
+                            SendHoldColours(slot, send_old_, send_new_);
+                            return true;
+                        }
                         if(engine_->SlotHasRecording(slot))
                         {
                             if(send_loop_ && !can_send)
@@ -2168,13 +2164,6 @@ namespace chompi
                 if(loop_held_ && engine_->IsLoopPlaying())
                     engine_->CueLayerHit(hit_jump_layer_);
             }
-            // controls-57: a hands-free take over a loop is over (or the
-            // arm ended): the loop comes back from the top.
-            if(hf_resume_ && !engine_->IsHandsFreeArmed() && !engine_->IsRecording())
-            {
-                hf_resume_ = false;
-                engine_->ResumeLoopFromTop();
-            }
 
             // ---- controls-41: yellow held records the song (controls-78: 3 s) ----
             if(yellow_holding_ && !yellow_song_hold_ && now - yellow_press_time_ >= kSongHoldMs)
@@ -2284,46 +2273,15 @@ namespace chompi
             // controls-57: over a loop it only dips (the loop keeps its
             // place, and comes back if this turns out to be a tap); the
             // hold at 1 s stops it.
-            if(chompi_held_ && !chompi_hold_recorded_ && chompi_over_loop_
-               && !engine_->IsRecording() && !engine_->IsLoopRecording()
-               && !engine_->IsLoopArmed()
-               && now - chompi_press_time_ >= kShortTakeMs)
-                engine_->SetLoopDuck(true);
             if(chompi_held_ && !chompi_hold_recorded_
                && !engine_->IsRecording() && !engine_->IsLoopRecording()
                && !engine_->IsLoopArmed() && now - chompi_press_time_ >= kChompiHoldMs)
             {
-                // controls-40: a hold over a playing loop stops it and
-                // records the mic (or line-in); blue brings the loop back.
+                // controls-83: over a playing loop a hold records nothing
+                // and CHOMPI blinks amber (pause the loop with blue first).
                 // Song record on yellow still captures the output.
                 if(chompi_over_loop_ || LoopHeard())
-                {
-                    // controls-83 (Steve Dec 18: "if you're playing a loop and
-                    // hold down chompi to record a sample, you lose the beat
-                    // that you might be singing over. we should at least keep
-                    // showing the metronome."): the purple lights keep its
-                    // beat, in step with where it was, until the take ends.
-                    {
-                        float bms = 0.f, ph = 0.f; uint32_t bi = 0, nb = 1; bool rev = false;
-                        hold_beat_on_ = engine_->GetLoopBeatClock(&bms, &ph, &bi, &nb, &rev);
-                        if(hold_beat_on_)
-                        {
-                            hold_beat_ms_ = bms;
-                            hold_beat_t0_ = now - (uint32_t)(ph * bms); // the start of this beat (as heard)
-                            hold_beat_bi_ = bi;
-                            hold_beat_n_ = nb;
-                            hold_beat_rev_ = rev;
-                        }
-                    }
-                    engine_->QuickPauseLoop();
-                    resume_loop_ = true; // controls-46: back on the release
-                    engine_->StartTempRecord(hw_->jack_detect.Read()
-                                                 ? KidRecordSource::LINE_IN
-                                                 : KidRecordSource::MIC);
-                    // The press's click, and (controls-57) the loop the mic
-                    // heard before the dip.
-                    engine_->CutPressClick(chompi_over_loop_ ? kLoopDipFrames : 0);
-                }
+                    Nope(kPthChompi, true);
                 else
                 {
                     engine_->StartTempRecord(PickRecordSource());
@@ -4787,7 +4745,6 @@ namespace chompi
             // shown on the purple knob's lights, below).
             float metro_ph = -1.f;
             metro_first_ = false;
-            metro_rev_ = false;
             {
                 const KidLoopState ls = engine_->GetLoopState();
                 if(ls == KidLoopState::ARMED || ls == KidLoopState::RECORDING)
@@ -4803,21 +4760,6 @@ namespace chompi
                         metro_first_ = ls == KidLoopState::RECORDING
                                        && bi % (uint32_t)(4 * engine_->GetLoopBars()) == 0;
                     }
-                }
-                // controls-83: a hold that stopped the loop to record keeps
-                // its beat going on purple until the take ends.
-                if(hold_beat_on_ && !engine_->IsRecording()) hold_beat_on_ = false;
-                if(hold_beat_on_ && metro_ph < 0.f && !LoopHeard())
-                {
-                    const float el = (float)(now_ - hold_beat_t0_);
-                    const float nb = el > 0.f ? floorf(el / hold_beat_ms_) : 0.f;
-                    const float f = el > 0.f ? (el - nb * hold_beat_ms_) / hold_beat_ms_ : 0.f;
-                    const uint32_t beat = hold_beat_rev_
-                        ? (hold_beat_bi_ + hold_beat_n_ - ((uint32_t)nb % hold_beat_n_)) % hold_beat_n_
-                        : (hold_beat_bi_ + (uint32_t)nb) % hold_beat_n_;
-                    metro_ph = f; // as heard: backwards too, the phase runs on
-                    metro_first_ = beat == 0;
-                    metro_rev_ = hold_beat_rev_;
                 }
             }
             // controls-78: the beat moved to the purple knob's lights;
@@ -5033,7 +4975,6 @@ namespace chompi
                 {
                     ph = metro_ph;
                     first = metro_first_;
-                    rev = metro_rev_;
                 }
                 else if(LoopHeard()
                         && !engine_->GetPurpleBeat(LayerPicked() ? sel_layer_ : -1, &ph, &first, &rev))
@@ -5355,12 +5296,6 @@ namespace chompi
 
         float enc_values_[6] = {.5f, 0.f, 0.f, 0.f, .5f, .7f};
         bool metro_first_ = false; // controls-78: the take's first beat
-        bool metro_rev_ = false;   // controls-83: the held beat runs backwards
-        // controls-83: the stopped loop's beat, kept while CHOMPI records.
-        bool hold_beat_on_ = false, hold_beat_rev_ = false;
-        float hold_beat_ms_ = 0.f;
-        uint32_t hold_beat_t0_ = 0;
-        uint32_t hold_beat_bi_ = 0, hold_beat_n_ = 1;
         float tempo_pos_ = .5f; // 0..1 -> 60..140 BPM (knob 1, recording)
         int fx_page_ = 0;
         float fx_amount_pos_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f}; // per-page amounts
@@ -5423,7 +5358,6 @@ namespace chompi
 
         // CHOMPI: hold to record, taps to pick a key or arm hands-free.
         bool chompi_held_ = false;
-        bool resume_loop_ = false; // controls-46: the hold stopped a playing loop
         bool chompi_hold_recorded_ = false; // this hold already recorded
         bool last_trim_reversed_ = false;
         uint32_t chompi_press_time_ = 0;
@@ -5476,8 +5410,6 @@ namespace chompi
         int layer_key_idx_ = 0;
         uint32_t layer_key_time_ = 0;
         bool chompi_over_loop_ = false; // controls-57: CHOMPI pressed while the loop played
-        bool hf_resume_ = false;        // controls-57: hands-free stopped the loop
-        static constexpr size_t kLoopDipFrames = 21120; // 0.44 s: the press before the dip, plus the dip's fade
         // controls-45: a layer's bend being turned (press-and-turn on the
         // big knob), its layer, and where it is on the speed curve.
         bool bending_ = false;
