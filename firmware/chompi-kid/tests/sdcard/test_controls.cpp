@@ -751,16 +751,20 @@ static void Knobs(){
     Check(!page->trim_is_envelope_ && fabsf(page->enc_values_[1] - st0) < 1e-4f, "let go: back to the start point, unmoved");
     Turn(1, 3); Wait(20);
     Check(page->enc_values_[1] > st0, "a plain turn trims again");
-    { // controls-80: past the sound's start, amber, not red.
-      // controls-84 (Steve Dec 18: "if you go too far, it transiently
-      // blinks amber"): the turn into the sound blinks amber once; then white.
-      // This take starts right away, so those three clicks already went in.
-      Check(page->nope_.led == 2 && page->nope_.pth, "trimmed into the sound: knob 2 blinks amber, once");
+    { // controls-84 (Steve Dec 18: "trim knobs blink amber at weird time.
+      // should be when hit limit."): trimming into the sound doesn't blink;
+      // a turn that can't move it further does.
+      Check(page->nope_.led != 2, "trimmed into the sound: no amber");
       Wait(600); const float* c = led_pth[2];
-      Check(WhiteL(c), "then knob 2 is white again (no steady amber)");
-      Turn(1, 2); Wait(20);
-      Check(page->nope_.led != 2 || page->now_ - page->nope_.start > 300, "a further turn already in the sound: no new blink");
-      Turn(1, -2); Wait(100); }
+      Check(WhiteL(c), "knob 2 white, brighter the more it trims");
+      int k = 0; bool early = false;
+      for(; k < 300 && page->enc_values_[1] > 0.f; k++){ Turn(1, -1); Wait(5); if(page->nope_.led == 2) early = true; }
+      Check(!early && page->enc_values_[1] == 0.f, "back to the very start of the file: still no amber");
+      Turn(1, -1); Wait(20);
+      Check(page->nope_.led == 2 && page->nope_.pth && page->enc_values_[1] == 0.f, "one more click left, at the limit: knob 2 blinks amber");
+      const uint32_t s0 = page->nope_.start; Turn(1, -1); Wait(20);
+      Check(page->nope_.start == s0, "a further click while it blinks: the same blink, not a restart");
+      Wait(600); for(int i = 0; i < k; i++){ Turn(1, 1); Wait(5); } Wait(20); }
     Turn(1, -3); Wait(100);
     const uint16_t K3 = (uint16_t)Hardware::SwId::ENC_2_SW;
     Press(K3); Wait(100); Turn(2, 10); Release(K3); Wait(100);
@@ -1457,7 +1461,7 @@ static void TrimLights(){
   int yel, blue; float y0[2]={0,0}, y1[2]={0,0}; scan(&yel,&blue,y0,y1);
   printf("  brackets: %d yellow keys, start %.2f/%.2f, end %.2f/%.2f\n", yel, y0[0], y0[1], y1[0], y1[1]);
   Check(yel==2 && fabsf(y0[1]/y0[0]-y1[1]/y1[0])<.02f, "the start and end brackets are the same colour, yellow");
-  Wait(450); // that click went into the sound: its amber blink first
+  Wait(450);
   Check(WhiteL(led_pth[2]) && WhiteL(led_pth[3]), "knob 2's and knob 3's rings match too (white, controls-84)");
   Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>0) seen++; } Release(Key(7)); Wait(2000);
   Check(seen>100, "a long sound shows the tape head, clean blue");

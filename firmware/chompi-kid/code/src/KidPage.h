@@ -1206,10 +1206,7 @@ namespace chompi
                     // (The loop used to move in whole beats; Steve Dec 3:
                     // "same fix for the tape loop".)
                     const float step = (float)turns * kTrimStep;
-                    float ss = 0.f, se = 1.f;
-                    const bool has = TrimSoundEdges(target, slot, &ss, &se);
-                    const bool was_in = encoderID == 1 ? enc_values_[1] > ss + .001f
-                                                       : enc_values_[2] < se - .001f;
+                    const float before = enc_values_[encoderID];
                     if(encoderID == 1)
                         enc_values_[1] = daisysp::fclamp(
                             enc_values_[1] + step, 0.f,
@@ -1219,12 +1216,13 @@ namespace chompi
                             enc_values_[2] + step,
                             enc_values_[1] + kKidMinTrimWindow, 1.f);
                     ApplyKnob((int)encoderID);
-                    // controls-84 (Steve Dec 18: "if you go too far, it
-                    // transiently blinks amber"): the turn that first cuts
-                    // into the sound blinks amber once; nothing stays amber.
-                    const bool is_in = encoderID == 1 ? enc_values_[1] > ss + .001f
-                                                      : enc_values_[2] < se - .001f;
-                    if(has && target != TrimTarget::LOOP && is_in && !was_in)
+                    // controls-84 (Steve Dec 18: "trim knobs blink amber at
+                    // weird time. should be when hit limit."): a turn that
+                    // can't move the point (the file's edge, or start
+                    // meeting end) blinks amber; one blink at a time while
+                    // he keeps turning into the limit.
+                    if(enc_values_[encoderID] == before
+                       && !(nope_.led == (int)encoderID + 1 && nope_.pth))
                         Nope((int)encoderID + 1, true);
                 }
                 RecallTimingDisplay();
