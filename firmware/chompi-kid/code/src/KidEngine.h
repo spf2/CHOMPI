@@ -710,7 +710,8 @@ class KidEngine
 public:
     // controls-36: a loop layer's effects (see lfx_), and as played.
     struct LayerFx { float amt[kFxPages]; float cur[kFxPages]; uint8_t page; };
-    struct LayerFxRt { uint8_t on; float drive, q, comp, echo, rev, dry; DjFilter* f; Warble* w; };
+    static constexpr float kFilterFadeGain = 25.f; // controls-86: the filter is all in .04 from its middle
+    struct LayerFxRt { uint8_t on; float drive, q, comp, echo, rev, dry, fmix; DjFilter* f; Warble* w; };
     KidEngine() {}
     ~KidEngine() {}
 
@@ -8120,7 +8121,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-85";
+    static constexpr const char* kKidFwTag = "controls-86";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10404,7 +10405,17 @@ private:
             l = roundf(daisysp::SoftClip(l * f.drive) * f.q) / f.q * f.comp;
             r = roundf(daisysp::SoftClip(r * f.drive) * f.q) / f.q * f.comp;
         }
-        if(f.on & 2) f.f->Process(l, r, &l, &r);
+        if(f.on & 2)
+        {
+            // controls-86 (Steve Dec 18: "there's a pop in fx when turning
+            // left"): the filter isn't see-through even at its middle, so
+            // switching it in and out at dry made a step. It fades in by
+            // how far it is from the middle instead.
+            float fl, fr;
+            f.f->Process(l, r, &fl, &fr);
+            l += f.fmix * (fl - l);
+            r += f.fmix * (fr - r);
+        }
         if(f.on & 4) f.w->Process(l, r, &l, &r);
     }
     // One layer's settings as played (a = each page's amount).
@@ -10429,6 +10440,7 @@ private:
         {
             f.on |= 2;
             f.f = flt;
+            f.fmix = fminf(1.f, fabsf(fl - .5f) * kFilterFadeGain);
             flt->SetControl(fl);
             flt->SetRes(filter_res_);
         }

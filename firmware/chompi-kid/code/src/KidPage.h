@@ -1671,7 +1671,6 @@ namespace chompi
                     int seg = -1;
                     float frac = 0.f;
                     FxDialAmounts(enc_values_[3], a, &seg, &frac);
-                    const int es0 = engine_->EchoStep(engine_->GetFxAmount(kFxEcho));
                     for(int p = 0; p < kFxPages; p++)
                     {
                         fx_amount_pos_[p] = a[p];
@@ -1679,13 +1678,10 @@ namespace chompi
                     }
                     // controls-81 (Steve Dec 17: "fx knob should stretch the
                     // echo the more you turn"): the echo's time steps with
-                    // its amount; each step blinks the knob white.
-                    const int es1 = engine_->EchoStep(engine_->GetFxAmount(kFxEcho));
-                    if(es0 >= 0 && es1 >= 0 && es0 != es1)
-                    {
-                        reset_flash_until_[3] = daisy::System::GetNow() + kStepFlashMs;
-                        reset_flash_len_[3] = kStepFlashMs;
-                    }
+                    // its amount. controls-86 (Steve Dec 18: "some bright
+                    // white states in the middle of the fx when turning
+                    // right"): a step no longer blinks the knob white; the
+                    // light is only the effect's colour and amount.
                     fx_page_ = seg < 0 ? 0 : FxDial(seg).page;
                     engine_->SetFxPage(fx_page_);
                     break;
@@ -2884,22 +2880,14 @@ namespace chompi
         // forward/reverse"): backwards, the same soft pulse goes all the way
         // down to dark (never steady); forwards it stays half to full, and
         // steady at home.
-        float Knob1Pulse(float semis, bool rev = false)
+        // controls-86: how far knob 1 is from home, 0 there to 1 at the
+        // end it's turned toward (only ever grows as it turns away; square
+        // root, so a note or two away is already plain to see).
+        static float Knob1Amount(float v, float home)
         {
-            const uint32_t dt = now_ - knob1_pulse_ms_;
-            knob1_pulse_ms_ = now_;
-            if(semis == 0.f)
-            {
-                knob1_phase_ = 0.f;
-                return 1.f;
-            }
-            const float a = fminf(fmaxf(fabsf(semis), 1.f), 13.f); // past an octave: 6 Hz / .19 Hz
-            const float hz = semis > 0.f ? 1.5f * powf(2.f, (a - 1.f) / 6.f)
-                                         : .75f * powf(2.f, -(a - 1.f) / 6.f);
-            knob1_phase_ += hz * (float)(dt > 100 ? 100 : dt) * .001f;
-            knob1_phase_ -= floorf(knob1_phase_);
-            const float c = cosf(6.2831853f * knob1_phase_);
-            return rev ? .5f + .5f * c : .75f + .25f * c;
+            const float span = v >= home ? 1.f - home : home;
+            if(span <= 1e-4f) return 0.f;
+            return sqrtf(std::min(1.f, fabsf(v - home) / span)); // a note away already shows
         }
         float TunedKeysKnob() const
         {
@@ -4854,52 +4842,45 @@ namespace chompi
             // CHOMPI's sound, green a layer under held blue. Steady at its
             // home pitch (the in-tune note, or 1x); away from it a soft
             // pulse, half to full, faster the higher, slower the lower.
-            // No red, no purple: backwards pulses for its speed.
+            // controls-86 (Steve Dec 18: "don't do that anywhere. the
+            // brightness/dimness should map to something, not just go up/down
+            // so it looks like something is changing"; "purple is ok"): no
+            // pulse. Steady, as bright as how far it is from home (the
+            // floor at home, full at the end it's turned to); white on
+            // CHOMPI's sound, green on a layer, purple when it plays
+            // backwards from how it was recorded.
             {
-                float semis = 0.f;
+                float amt = 0.f;
                 bool lit = true, layer = false, rev = false;
                 if(loop_held_)
                 {
                     const int L = TrimLayer();
                     layer = true;
                     if(L < 0) lit = false;
-                    else semis = (float)engine_->GetLayerShift(L);
+                    else amt = std::min(1.f, fabsf((float)engine_->GetLayerShift(L)) / (float)KidEngine::kShiftMax);
                 }
                 else if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
-                    semis = 0.f; // CHOMPI recording: steady blue
+                    amt = 0.f; // CHOMPI recording: at rest
                 else if((!engine_->TempWaiting() && !SynthPicked()) || loop_picked_)
                     lit = false; // knob 1 has nothing to turn
                 else
                 {
                     const float v = enc_values_[0];
                     const float home = TunedKeysKnob();
-                    {
-                        bool r0 = false;
-                        KidEngine::KnobToSpeed(v, &r0);
-                        bool rh = false;
-                        KidEngine::KnobToSpeed(home, &rh);
-                        rev = r0 != rh; // backwards from how it was recorded
-                    }
-                    if(fabsf(v - home) >= .004f && (int32_t)(knob1_green_until_ - now_) <= 0)
-                    {
-                        bool rv = false, hr = false;
-                        const float sp = KidEngine::KnobToSpeed(v, &rv);
-                        const float hs = KidEngine::KnobToSpeed(home, &hr);
-                        if(sp > 0.f && hs > 0.f)
-                            semis = 12.f * log2f(sp / hs);
-                        if(fabsf(semis) < .05f) // backwards at home speed
-                            semis = (v < home) ? -.5f : .5f;
-                    }
+                    bool r0 = false, rh = false;
+                    KidEngine::KnobToSpeed(v, &r0);
+                    KidEngine::KnobToSpeed(home, &rh);
+                    rev = r0 != rh; // backwards from how it was recorded
+                    amt = Knob1Amount(v, home);
                 }
                 if(!lit)
                     SetPthLedFloat(1, 0.f, 0.f, 0.f); // controls-81: nothing to turn: dark
                 else
                 {
-                    if(rev && semis == 0.f) semis = .5f; // backwards always pulses
-                    const float l = Knob1Pulse(semis, rev);
-                    // controls-84 (the colour rule): white on CHOMPI's sound,
-                    // green on a layer.
-                    if(layer)
+                    const float l = kLiveFloor + (1.f - kLiveFloor) * amt;
+                    if(rev)
+                        SetPthLedFloat(1, kRevR * l, kRevG * l, kRevB * l);
+                    else if(layer)
                         SetPthLedFloat(1, kLoopR * l, kLoopG * l, kLoopB * l);
                     else
                         SetPthLedFloat(1, l, l, l);
@@ -4978,8 +4959,14 @@ namespace chompi
                 else
                 {
                     const float h2 = has_sound ? ss : 0.f, h3 = has_sound ? se : 1.f;
-                    const float c2 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * fabsf(enc_values_[1] - h2));
-                    const float c3 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * fabsf(enc_values_[2] - h3));
+                    // controls-86 (Steve Dec 18: "instead of fading in/out
+                    // with trim level, they seem fade out, then back in
+                    // again, while still turning same way"): brightness is
+                    // how much of the sound is cut, so it only grows as the
+                    // trim grows; in the silence before the sound (nothing
+                    // cut yet) it stays at the floor.
+                    const float c2 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * std::max(0.f, enc_values_[1] - h2));
+                    const float c3 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * std::max(0.f, h3 - enc_values_[2]));
                     SetPthLedFloat(2, c2, c2, c2);
                     SetPthLedFloat(3, c3, c3, c3);
                 }
@@ -5205,8 +5192,6 @@ namespace chompi
         static const uint32_t kClearHoldMs = 2000;    // 2 s holds: CHOMPI then a key with a sound (clear, or keep over it)
         bool     metro_armed_ = false;     // controls-52: count-in from the yellow tap
         uint32_t metro_arm_ms_ = 0;
-        float knob1_phase_ = 0.f;          // controls-80: knob 1's soft pulse
-        uint32_t knob1_pulse_ms_ = 0;
         uint32_t knob1_green_until_ = 0;   // controls-64: landed on a note
         bool     settle_pending_ = false;
         uint32_t settle_at_ = 0;
@@ -5241,6 +5226,7 @@ namespace chompi
         static constexpr float kBreathMin = .1f;     // an unsaved take breathing (CHOMPI and its pad): dimmest point
         static constexpr float kBreathMax = 1.f;     // ...and brightest point (2 s a breath)
         static constexpr float kVolFloor = .25f;     // controls-82: the master volume's white at its quietest step
+        static constexpr float kRevR = .7f, kRevG = 0.f, kRevB = 1.f; // controls-86: knob 1 backwards (Steve: "purple is ok")
         static constexpr float kLiveFloor = .4f;     // controls-82: a live knob at rest (trims untrimmed, knob 4 dry): clearly lit
         static constexpr float kChompiSaved = .4f;   // controls-82: CHOMPI's steady blue with a saved sound on it
         static constexpr float kUnfocusedDim = .25f; // CHOMPI's blue while the loop has the knobs (controls-34)
