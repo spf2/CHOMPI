@@ -1141,12 +1141,14 @@ static void LateStart(){
   Wait(1500);
   // A tap plays the slice once; holding loops the whole slice, each pass
   // from the late start to the end, never a short stutter and never "mon".
-  auto find_voice=[&](){ for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==0) return (int)i; return -1; };
+  // controls-87: once played, pad 1 is on CHOMPI and plays its copy.
+  auto on0=[&](const KidVoice& v){ return v.slot==0 || (v.is_temp && eng->GetTempOrigin()==0); };
+  auto find_voice=[&](){ for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && on0(eng->voices_[i])) return (int)i; return -1; };
   {
     std::vector<float> v; cap=&v;
     Press(Key(0)); Wait(5); Release(Key(0));
     int vi=find_voice(); double lo=1e9, last=-1; bool back=false;
-    for(int ms=0; ms<2500 && vi>=0 && eng->voices_[vi].active && eng->voices_[vi].slot==0; ms++){
+    for(int ms=0; ms<2500 && vi>=0 && eng->voices_[vi].active && on0(eng->voices_[vi]); ms++){
       const double p=eng->voices_[vi].pos; if(p<lo) lo=p; if(last>=0 && p<last-1.0) back=true; last=p; Wait(1); }
     Wait(300); cap=nullptr;
     std::vector<float> lv; for(size_t i=0;i+480<=v.size();i+=480){ float m=0; for(size_t j=i;j<i+480;j++) m=fmaxf(m,fabsf(v[j])); lv.push_back(m); }
@@ -1168,7 +1170,7 @@ static void LateStart(){
       last=p; Wait(1); }
     const bool still=vi>=0 && eng->voices_[vi].active;
     Release(Key(0));
-    int gone_ms=0; while(vi>=0 && eng->voices_[vi].active && eng->voices_[vi].slot==0 && gone_ms<5000){ Wait(1); gone_ms++; }
+    int gone_ms=0; while(vi>=0 && eng->voices_[vi].active && on0(eng->voices_[vi]) && gone_ms<5000){ Wait(1); gone_ms++; }
     printf("  held %d ms: %d passes, shortest pass %d ms (window %.0f ms), lowest frame %.0f; let go, gone after %d ms\n",
            hold_ms, wraps, min_gap, win_ms, lo, gone_ms);
     // "key" dies away too fast for a sustain loop (it would stutter), so
@@ -2165,7 +2167,7 @@ static void LoopPads(){
     Check(eng->LoopUnkept() && eng->GetLoopLayerCount() == n && eng->IsLoopPlaying() && !eng->IsLoopReopening(),
           "a tap on a loop pad never drops the unsaved loop"); }
   // After a CHOMPI tap: sound keys white, the loop's own key green.
-  Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(p6[1] > .9f && p6[0] < .05f) g++; if(DimWhite(p0)) b++; } }
+  Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(p6[1] > .9f && p6[0] < .05f) g++; if(DimWhite(eng->GetTempOrigin() == 0 ? p5 : p0)) b++; } } // controls-87: pad 1, played last, is CHOMPI's (blue)
     Check(b > 0, "after a CHOMPI tap, sound keys show dim white (controls-51)");
     Check(g > 0, "the loop's own key green, where it was kept (controls-81, Steve: \"Save window only\")"); }
   Wait(3000);
@@ -2972,15 +2974,26 @@ static void PerKeyEdit(){
   snprintf(w, sizeof w, "%s: a tap on it keeps the save, on the key and on CHOMPI", m);
   Check(fabsf(eng->GetSlotTrimStart(0) - t1) < 1e-6f && eng->GetTempOrigin() == 0 && fabsf(eng->GetTempTrimStart() - t1) < 1e-6f, w);
   // Unsaved edits go when something else goes on CHOMPI.
+  // controls-87: per-key, a key keeps them (in RAM, until saved).
   Tap(CHOMPI); Tap(Key(1)); Wait(600);
   Turn(1, 6); Wait(300);
+  const float e1 = eng->GetTempTrimStart();
   Tap(CHOMPI); Tap(Key(0)); Wait(600);
-  Check(eng->GetSlotTrimStart(1) == o1 && eng->GetTempOrigin() == 0, "unsaved edits are dropped when another key goes on CHOMPI");
-  Tap(CHOMPI); Tap(Key(1)); Wait(600);
-  Check(fabsf(eng->GetTempTrimStart() - o1) < 1e-6f, "and picking key 2 again starts from its saved sound");
-  Turn(1, 6); Wait(300);
-  Record(1300);
-  Check(eng->GetTempOrigin() != 1 && eng->GetSlotTrimStart(1) == o1, "a new recording replaces the copy; key 2 is untouched");
+  if(pk){
+    Check(eng->SlotPending(1) && fabsf(eng->GetSlotTrimStart(1) - e1) < 1e-6f && eng->GetTempOrigin() == 0, "per-key: key 2 keeps its unsaved edit when another key goes on CHOMPI");
+    Tap(CHOMPI); Tap(Key(1)); Wait(600);
+    Check(fabsf(eng->GetTempTrimStart() - e1) < 1e-6f && eng->TempEdited(), "and picking key 2 again brings its edit back");
+    Record(1300);
+    Check(eng->GetTempOrigin() != 1 && eng->SlotPending(1) && fabsf(eng->GetSlotTrimStart(1) - e1) < 1e-6f, "a new recording goes on CHOMPI; key 2 keeps its edit");
+    eng->Unpend(1); // as saved again, for what follows
+  } else {
+    Check(eng->GetSlotTrimStart(1) == o1 && eng->GetTempOrigin() == 0, "unsaved edits are dropped when another key goes on CHOMPI");
+    Tap(CHOMPI); Tap(Key(1)); Wait(600);
+    Check(fabsf(eng->GetTempTrimStart() - o1) < 1e-6f, "and picking key 2 again starts from its saved sound");
+    Turn(1, 6); Wait(300);
+    Record(1300);
+    Check(eng->GetTempOrigin() != 1 && eng->GetSlotTrimStart(1) == o1, "a new recording replaces the copy; key 2 is untouched");
+  }
   // Saving a copy on a dark key duplicates it.
   Tap(CHOMPI); Tap(Key(1)); Wait(600);
   KeepOn(6); Wait(2500);
@@ -6012,6 +6025,112 @@ static void BarLineRed(){
   Wait(3000); Tap(LOOP); Wait(300);
 }
 
+
+// controls-87 (Steve Dec 18: "why don't we have edits in perkey operate on
+// last played sample? they'd stay edited in ram until you save.", "Build
+// it"): per-key, the knobs follow the last sample pad played.
+static bool SlotVoiceSounding(int slot){ for(auto& v: eng->voices_) if(v.active && !v.is_temp && v.slot == slot && v.env_target > 0.f && v.env > .3f) return true; return false; }
+static void PadBreath(int slot, float* lo, float* hi){ const float* c = led_smt[KidPage::led_map[page->slot_swid_[slot]]]; *lo = 9.f; *hi = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); const float v = c[0] + c[1] + c[2]; *lo = fminf(*lo, v); *hi = fmaxf(*hi, v); } }
+static void Controls87Focus(){
+  printf("--- controls-87: per-key, the knobs follow the last pad played ---\n");
+  PowerOn(true);
+  Record(1300); KeepOn(0); Wait(2500);
+  Record(1300); KeepOn(1); Wait(2500);
+  Record(1300); KeepOn(2); Wait(2500);
+  ClearWaiting(); Wait(300);
+  const float s0 = eng->GetSlotTrimStart(0), o1 = eng->GetSlotTrimStart(1);
+  Check(!eng->TempWaiting(), "three pads kept, CHOMPI empty");
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Check(eng->TempWaiting() && eng->GetTempOrigin() == 0, "a tap on pad 1 puts its sound on CHOMPI");
+  { const float* a = led_smt[KidPage::led_map[page->slot_swid_[0]]]; const float* b = led_pth[KidPage::kPthChompi];
+    printf("  pad 1 %.2f %.2f %.2f, CHOMPI %.2f %.2f %.2f\n", a[0], a[1], a[2], b[0], b[1], b[2]);
+    Check(a[0] == 0.f && a[2] > .9f && b[0] == 0.f && b[2] > .3f, "pad 1 and CHOMPI are blue"); }
+  // Pad 1 held on CHOMPI's copy; pad 2 pressed: pad 1 sounds on, from its key.
+  Wait(1500);
+  Press(Key(0)); Wait(80);
+  bool on_temp = false; for(auto& v: eng->voices_) if(v.active && v.is_temp && v.env_target > 0.f) on_temp = true;
+  Press(Key(1)); Wait(60);
+  const bool kept = SlotVoiceSounding(0);
+  bool p2 = SlotVoiceSounding(1);
+  Wait(200);
+  Check(on_temp && kept && p2, "pad 1 rings on CHOMPI's copy; pressing pad 2 cuts nothing (pad 1 goes on from its key)");
+  Check(eng->GetTempOrigin() == 1 && SlotVoiceSounding(0), "pad 2 now on CHOMPI, pad 1 still sounding");
+  Release(Key(0)); Release(Key(1)); Wait(1500);
+  // Edit pad 2, play pad 1: pad 2 keeps its edit, and plays it.
+  Turn(1, 8); Wait(300);
+  const float t1 = eng->GetTempTrimStart();
+  Check(t1 > o1 + .01f && eng->TempEdited(), "knob 2 trims pad 2 on CHOMPI");
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Check(eng->GetTempOrigin() == 0 && fabsf(eng->GetTempTrimStart() - s0) < 1e-6f, "a tap on pad 1: it's on CHOMPI, with its own trim");
+  Check(eng->SlotPending(1) && fabsf(eng->GetSlotTrimStart(1) - t1) < 1e-6f, "pad 2 keeps its edit in RAM");
+  { float lo, hi; PadBreath(1, &lo, &hi); printf("  pad 2 breath %.2f..%.2f\n", lo, hi);
+    Check(hi > lo * 2.f && hi > .1f, "pad 2 breathes: its edit isn't saved"); }
+  Press(Key(1)); Wait(30);
+  { bool trimmed = false; for(auto& v: eng->voices_) if(v.active && !v.is_temp && v.slot == 1 && fabsf(v.start_frame - t1 * eng->slots_[1].Length()) < 2.f) trimmed = true;
+    Check(trimmed, "pad 2 played out of focus plays its edit"); }
+  Release(Key(1)); Wait(300);
+  Check(eng->GetTempOrigin() == 1 && fabsf(eng->GetTempTrimStart() - t1) < 1e-6f && eng->TempEdited(), "back on pad 2: the knobs on its edit, CHOMPI breathes");
+  // The card still has pad 2 as saved.
+  eng->SaveSlotMeta();
+  Check(eng->meta_buf_.slots[1].start_trim == o1, "the card keeps pad 2 as saved");
+  // Save pad 2 from out of focus: CHOMPI, then hold it 2 s.
+  Press(Key(2)); Wait(40); Release(Key(2)); Wait(300);
+  Check(eng->GetTempOrigin() == 2, "pad 3 played: on CHOMPI");
+  KeepOver(1); Wait(2500);
+  printf("  pad 2 trim %.4f (edit %.4f), pending %d\n", eng->GetSlotTrimStart(1), t1, (int)eng->SlotPending(1));
+  Check(!eng->SlotPending(1) && fabsf(eng->GetSlotTrimStart(1) - t1) < 1e-6f && eng->slots_[1].Length() > 0, "CHOMPI, then hold pad 2: its own edit is saved");
+  Check(eng->meta_buf_.slots[1].start_trim == eng->GetSlotTrimStart(1), "and the card has it");
+  Check(fabsf(eng->GetSlotTrimStart(0) - s0) < 1e-6f && eng->slots_[2].Length() > 0, "pads 1 and 3 untouched");
+  // Turned back to its saved setting: nothing kept.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Turn(1, 6); Wait(200); Turn(1, -6); Wait(200);
+  Press(Key(2)); Wait(40); Release(Key(2)); Wait(300);
+  Check(!eng->SlotPending(0) && fabsf(eng->GetSlotTrimStart(0) - s0) < 1e-6f, "turned back to as saved: pad 1 keeps nothing");
+  // Knob 1 (speed) is kept too.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  const float k0 = page->enc_values_[0];
+  Turn(0, 3); Wait(300);
+  const float k1 = page->enc_values_[0];
+  Press(Key(2)); Wait(40); Release(Key(2)); Wait(300);
+  Check(eng->SlotPending(0) && fabsf(eng->GetSlotSettings(0).speed_knob - k1) < 1e-6f && fabsf(k1 - k0) > .01f, "a pitch change on pad 1 is kept too");
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Check(fabsf(page->enc_values_[0] - k1) < 1e-6f, "and knob 1 comes back to it");
+  // A fresh take on CHOMPI keeps the knobs.
+  Record(1300); Wait(2500);
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  Check(eng->TempWaiting() && eng->GetTempOrigin() < 0, "a fresh take on CHOMPI: playing a pad leaves it there");
+  ClearWaiting(); Wait(300);
+  // An effect: a pad kept with echo comes back dry with knob 4 on it; the
+  // swap cuts nothing.
+  Press(Key(2)); Wait(40); Release(Key(2)); Wait(300);
+  DialTo(0, .8f); eng->MarkTempEdited(); Wait(100); // DialTo skips the turn
+  KeepOver(2); Wait(3500);
+  { char n[16]; eng->SlotFile(2, "dry", n, sizeof n); FIL f; const bool has = f_open(&f, n, FA_READ) == FR_OK; if(has) f_close(&f); printf("  pad 3 dry take: %d, restores %u\n", (int)has, (unsigned)eng->dry_restore_count_); }
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+  Check(eng->GetTempOrigin() == 0, "pad 1 on CHOMPI");
+  Wait(1500);
+  Press(Key(0)); Wait(60);
+  Press(Key(2)); Wait(500);
+  printf("  dry swap: origin %d, loading %d, knob 4 %.2f\n", eng->GetTempOrigin(), (int)eng->dry_loading_, page->enc_values_[3]);
+  Check(eng->GetTempOrigin() == 2 && !eng->FocusBusy() && page->enc_values_[3] > .6f, "pad 3 (kept with echo) on CHOMPI dry, knob 4 on its echo");
+  Check(SlotVoiceSounding(0), "the dry take swapped in with pad 1 still sounding");
+  Release(Key(0)); Release(Key(2)); Wait(500);
+  // An edit on the dry take is kept too, heard once it's back in focus.
+  { const float w0 = eng->GetSlotTrimStart(2);
+    Turn(1, 6); Wait(300);
+    const float tt = eng->GetTempTrimStart(), d4 = page->enc_values_[3];
+    Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+    Check(eng->SlotPending(2) && !eng->pend_[2].parked && eng->GetSlotTrimStart(2) == w0, "pad 3's edit on its dry take is kept; the pad plays as saved meanwhile");
+    Press(Key(2)); Wait(40); Release(Key(2)); Wait(800);
+    printf("  back on pad 3: trim %.4f (edit %.4f), knob 4 %.2f (%.2f)\n", eng->GetTempTrimStart(), tt, page->enc_values_[3], d4);
+    Check(eng->GetTempOrigin() == 2 && fabsf(eng->GetTempTrimStart() - tt) < 1e-6f && fabsf(page->enc_values_[3] - d4) < 1e-4f && eng->TempEdited(), "back on pad 3: its dry take with the edit, knob 4 as it was"); }
+  // Chromatic: unchanged.
+  PowerOn(false);
+  Wait(300);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Check(!eng->TempWaiting(), "chromatic: playing a key puts nothing on CHOMPI");
+}
+
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6033,6 +6152,7 @@ int main(){
   if(getenv("ONLY84K")){ Knob4Fade(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84C")){ FxCost(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84X")){ EchoClearChunks(); SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY87")){ Controls87Focus(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY85L")){ SynthFxPopsLeft(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84P")){ SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84B")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6117,6 +6237,7 @@ int main(){
   EchoClearChunks();
   SynthFxPops();
   SynthFxPopsLeft();
+  Controls87Focus();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

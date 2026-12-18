@@ -502,13 +502,20 @@ namespace chompi
                             // kept, unchanged sound on CHOMPI, any press on a
                             // lit key, short or long, just brings its sound:
                             // looking for a sound can't write over one.
-                            if(engine_->SlotHasRecording(slot) && CanKeep() && !ChompiUnsaved())
+                            // controls-87: a pad with edits of its own kept in
+                            // RAM isn't just looked at: held 2 s, it saves them.
+                            const bool own = engine_->GetPerKeyMode() && engine_->SlotPending(slot)
+                                             && engine_->GetTempOrigin() != slot;
+                            if(engine_->SlotHasRecording(slot) && CanKeep() && !ChompiUnsaved() && !own)
                             {
                                 KeyTap(slot, (int)buttonID);
                                 return true;
                             }
                             if(engine_->SlotHasRecording(slot))
                             {
+                                // controls-87: its own edits come to CHOMPI
+                                // first, so the hold saves them onto it.
+                                store_focus_ = own && engine_->RequestFocus(slot);
                                 // A lit key: let go quickly and its sound
                                 // comes here (KeyTap on the release); hold
                                 // 2 s and CHOMPI's sound goes over it (or,
@@ -544,6 +551,7 @@ namespace chompi
                         if(engine_->SlotHasRecording(slot) && !own_key)
                         {
                             store_pending_ = true;
+                            store_focus_ = false;
                             store_bring_ = true;
                             store_key_ = (int)buttonID;
                             store_slot_ = slot;
@@ -571,6 +579,7 @@ namespace chompi
                             // only a 2 s hold, which keeps the edited loop
                             // over it.
                             store_pending_ = true;
+                            store_focus_ = false;
                             store_bring_ = send_loop_ && slot != engine_->GetLoopPad();
                             store_key_ = (int)buttonID;
                             store_slot_ = slot;
@@ -625,6 +634,13 @@ namespace chompi
                             && !engine_->IsLoopRecording())
                         Nope((int)led_map[buttonID], false);
                     engine_->QueueNoteOn((int)buttonID, midi, stream_ch);
+                    // controls-87 (Steve Dec 18: "why don't we have edits in
+                    // perkey operate on last played sample?", "Build it"):
+                    // per-key, the knobs follow the last sample pad played.
+                    // Its note starts on its own sound; once the move is done
+                    // it's blue, on CHOMPI, with the knobs on its settings.
+                    if(engine_->GetPerKeyMode() && !engine_->PadIsSilent(midi))
+                        engine_->RequestFocus(engine_->GetSlotForKey(midi));
                 }
                 else if(released)
                 {
@@ -2311,7 +2327,18 @@ namespace chompi
             // sound; with CHOMPI empty the key is cleared. The key drains
             // (and fills) as it's held (ComposeLeds). The SD work runs in
             // the main loop (PollBeginStore).
-            if(store_pending_ && now - store_key_time_ >= kClearHoldMs)
+            // controls-87: a hold saving a pad's own edits waits for them
+            // to be on CHOMPI (and its dry take read back); a second at most.
+            const bool focus_wait = store_pending_ && store_focus_
+                && !engine_->FocusSettled(store_slot_)
+                && now - store_key_time_ < kClearHoldMs + kFocusWaitMs;
+            if(store_pending_ && store_focus_ && !focus_wait
+               && !engine_->FocusSettled(store_slot_) && now - store_key_time_ >= kClearHoldMs)
+            {
+                store_pending_ = false; // it never got there: nothing saved
+                store_key_ = -1;
+            }
+            if(store_pending_ && !focus_wait && now - store_key_time_ >= kClearHoldMs)
             {
                 if(store_keep_ && (store_loop_ ? LoopCanGo() : CanKeep()))
                 {
@@ -2339,6 +2366,10 @@ namespace chompi
             // (Steve: "Do that"): while it's unsaved, CHOMPI blinks blue in
             // both modes, and in per-key this pad blinks with it.
             engine_->SetTempPad(TakePad());
+            // controls-87: the focus moved to the last pad played: the
+            // knobs on its settings (and its unsaved edits, if it had some).
+            if(engine_->FocusCount() != seen_focus_)
+                ApplyFocus();
 
             // ---- the effect: on CHOMPI's sound, or the picked loop ----
             // (controls-32, Dec 5, Steve: "effects should apply to what's
@@ -2484,6 +2515,21 @@ namespace chompi
         {
             return send_loop_ ? LoopCanGo() : CanKeep();
         }
+        // controls-87: CHOMPI now holds the key the focus moved to (a pad
+        // played, or a bring): the knobs on its settings and edits.
+        void ApplyFocus()
+        {
+            seen_focus_ = engine_->FocusCount();
+            loop_picked_ = false;
+            ApplySoundSettings(engine_->FocusSettings());
+            const float d = engine_->FocusDial();
+            if(fabsf(d - .5f) > 1e-4f && engine_->FxBuf() < 0)
+            {
+                enc_values_[3] = d;
+                ApplyKnob(3);
+            }
+            ResetCommonPageState();
+        }
         void KeyTap(int slot, int key)
         {
             if(slot < 0 || slot >= 25)
@@ -2505,7 +2551,7 @@ namespace chompi
             loop_picked_ = false;
             if(engine_->LoadSlotToTemp(slot))
             {
-                ApplySoundSettings(engine_->GetSlotSettings(slot));
+                ApplyFocus(); // controls-87: with any edits it kept
                 bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
             }
             else
@@ -4352,6 +4398,8 @@ namespace chompi
                                         + (1.f - kLayerLvlFloor) * std::min(1.f, sqrtf(lv) * kLayerLvlGain);
                         SetSmtLedFloat(led_map[slot_swid_[slot]], k, k, k);
                     }
+                    else if(engine_->SlotPending(slot) && slot != engine_->GetTempOrigin())
+                        SetKeyRest(slot, UnsavedBreath()); // controls-87: its edits aren't saved
                     else
                         SetKeyRest(slot, 1.f);
                 }
@@ -5434,6 +5482,9 @@ namespace chompi
 
         // Tap-CHOMPI + hold-a-key to store.
         bool store_pending_ = false;
+        bool store_focus_ = false;   // controls-87: the hold saves the pad's own edits
+        uint32_t seen_focus_ = 0;    // controls-87
+        static const uint32_t kFocusWaitMs = 1000;
         int store_key_ = -1;  // SwId of the destination key
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;

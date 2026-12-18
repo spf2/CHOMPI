@@ -240,6 +240,37 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-87, per-key: the knobs follow the last pad played
+
+Steve (Dec 18): "why don't we have edits in perkey operate on last played
+sample? they'd stay edited in ram until you save." and "it's just natural to
+start playing with the knobs and surprisingly they don't do anything to the
+sample you're playing on per key unless you've selected it." Then "Build it".
+
+- Per-key, a press on a lit sample pad puts its sound on CHOMPI, as a bring
+  does: the pad turns blue and the knobs jump to its settings. Its first note
+  plays from its own key; nothing is cut. Notes still ringing on CHOMPI's old
+  copy move onto their own key's sound first (RETEMP, in the audio interrupt,
+  same audio so nothing is heard); only a dry take, a sung take or a long one
+  fades instead (4 ms).
+- Not moved: a fresh take waiting on CHOMPI keeps the knobs; nor while
+  recording, saving or baking; nor onto an empty pad, a long sound, or the key
+  of the loop in the looper (it stays the loop's, green in the save window).
+  Chromatic is unchanged.
+- The pad it leaves keeps its edits in RAM (trims, fades, knob 1, knob 4) until
+  a save or power off, and breathes. When CHOMPI held the key's own sound, the
+  edits also go in its slot meta, so the pad plays them out of focus too. A key
+  saved with an effect comes to CHOMPI as its dry take: its edits are heard only
+  once it's back in focus (the first hit after coming back plays it as saved).
+  Turned back to as saved, nothing is kept. The card keeps what was saved
+  (SaveSlotMeta writes the saved values).
+- Saving is as before: CHOMPI tap, then hold the pad 2 s. On a pad with edits
+  of its own that isn't in focus, the hold first brings them to CHOMPI (and waits
+  up to a second more for its dry take), then saves them onto it.
+- A key's dry take swapping in no longer stops every voice: CHOMPI's notes move
+  onto the key's own sound first, in both modes.
+- During a beat the focus follows the last hit.
+
 ### controls-86, brightness always means a value, no knob 4 pop
 
 - **Brightness maps to a value** (Steve, Dec 18: "the brightness/dimness should map to something, not just go up/down so it looks like something is changing." and "don't do that anywhere"): no light rises and falls just to show that something is changing. Turning one way, a knob light only gets brighter (or only dimmer); it never dips and comes back.

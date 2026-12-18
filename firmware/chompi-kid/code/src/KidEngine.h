@@ -376,6 +376,19 @@ struct KidSoundSettings
     float   fx_amount[4] = {0.f, 0.f, 0.f, 0.f};
 };
 
+// controls-87 (Steve Dec 18: "why don't we have edits in perkey operate on
+// last played sample? they'd stay edited in ram until you save."): a key's
+// unsaved edits, kept in RAM when the focus moves on. parked: they are also
+// in its slot meta, so the pad plays them out of focus (CHOMPI's copy was
+// the key's own sound); otherwise (a dry take) only once it's back in focus.
+struct KidPendEdit
+{
+    uint8_t on = 0, parked = 0;
+    float st = 0.f, et = 0.f, atk = 0.f, dec = 0.f, speed = .5f, dial = .5f;
+    float sv_st = 0.f, sv_et = 0.f, sv_atk = 0.f, sv_dec = 0.f, sv_speed = .5f; // as saved
+};
+struct KidSavedFields { float st, et, atk, dec, speed; };
+
 struct KidSlotMeta
 {
     KidSlotSource source = KidSlotSource::EMPTY;
@@ -624,7 +637,7 @@ struct KidLookLim
 
 struct KidKeyRequest
 {
-    enum class Type { START, STOP, STOP_ALL };
+    enum class Type { START, STOP, STOP_ALL, RETEMP }; // RETEMP: controls-87
     Type type_ = Type::STOP_ALL;
     int  key_ = -1;
     int  midi_note_ = 60;
@@ -1781,18 +1794,219 @@ public:
         // A key's sound always comes to CHOMPI dry (its effects are baked
         // in), so an effect away from dry is a change; the rest compares
         // with what the key keeps.
-        const KidSlotMeta& k = slot_meta_[temp_origin_];
+        // controls-87: with the key's edits kept in RAM, what it has on
+        // the card.
+        const KidSavedFields k = SavedFields(temp_origin_);
         const KidSoundSettings& a = cur_settings_;
         auto ne = [](float x, float y) { return fabsf(x - y) > 1e-4f; };
-        if(ne(temp_meta_.start_trim, k.start_trim) || ne(temp_meta_.end_trim, k.end_trim)
-           || ne(temp_meta_.attack, k.attack) || ne(temp_meta_.decay, k.decay)
-           || ne(a.speed_knob, k.settings.speed_knob))
+        if(ne(temp_meta_.start_trim, k.st) || ne(temp_meta_.end_trim, k.et)
+           || ne(temp_meta_.attack, k.atk) || ne(temp_meta_.decay, k.dec)
+           || ne(a.speed_knob, k.speed))
             return true;
         for(int i = 0; i < kFxPages; i++)
             if(ne(fx_amount_[i], FxNeutral(i))) return true;
         return false;
     }
     inline void MarkTempEdited() { if(temp_waiting_ && temp_origin_ >= 0) temp_edited_ = true; }
+
+    // ---- controls-87: per-key, the knobs follow the last pad played ----
+    // (Steve Dec 18: "it's just natural to start playing with the knobs and
+    // surprisingly they don't do anything to the sample you're playing on
+    // per key unless you've selected it", then "Build it".) A press on a
+    // lit sample pad puts its sound on CHOMPI as a bring does, but nothing
+    // is cut: notes still ringing on CHOMPI's old copy move onto their own
+    // key's sound first (RETEMP, in the audio interrupt), and the new pad's
+    // first note plays from its key. The pad it leaves keeps its edits.
+    inline KidSavedFields SavedFields(int s) const
+    {
+        const KidSlotMeta& k = slot_meta_[s];
+        const KidPendEdit& p = pend_[s];
+        if(p.on && p.parked) return {p.sv_st, p.sv_et, p.sv_atk, p.sv_dec, p.sv_speed};
+        return {k.start_trim, k.end_trim, k.attack, k.decay, k.settings.speed_knob};
+    }
+    // A key with edits not yet saved (it breathes; a save clears them).
+    inline bool SlotPending(int s) const
+    {
+        return s >= 0 && s < (int)kKidNumSlots && pend_[s].on && SlotHasRecording(s);
+    }
+    // CHOMPI holds exactly the key's own sound (not a dry take or a bake).
+    inline bool TempIsSlotAudio() const
+    {
+        const int o = temp_origin_;
+        return o >= 0 && o < (int)kKidNumSlots && temp_copy_slot_ == o
+            && temp_.gen == temp_copy_gen_ && slots_[o].gen == temp_copy_sgen_
+            && temp_.Length() == slots_[o].Length() && !TempLong();
+    }
+    inline bool TempOpen() const { return focus_slot_ < 0 && !dry_swap_wait_; }
+    inline bool FocusBusy() const { return focus_slot_ >= 0 || dry_swap_wait_ || dry_loading_; }
+    inline uint32_t FocusCount() const { return focus_count_; }
+    inline const KidSoundSettings& FocusSettings() const { return focus_settings_; }
+    inline float FocusDial() const { return focus_dial_; }
+    // The key in focus as it stands, edits and all, ready for a save.
+    inline bool FocusSettled(int s) const
+    {
+        return temp_waiting_ && temp_origin_ == s && !FocusBusy();
+    }
+    void Unpend(int s)
+    {
+        KidPendEdit& p = pend_[s];
+        if(p.on && p.parked)
+        {
+            KidSlotMeta& k = slot_meta_[s];
+            k.start_trim = p.sv_st; k.end_trim = p.sv_et;
+            k.attack = p.sv_atk; k.decay = p.sv_dec;
+            k.settings.speed_knob = p.sv_speed;
+        }
+        p = KidPendEdit();
+    }
+    // The focus leaves CHOMPI's key: keep what was changed (or, turned
+    // back to the key's own setting, nothing).
+    void ParkFocus()
+    {
+        const int o = temp_origin_;
+        if(!temp_waiting_ || o < 0 || o >= (int)kKidNumSlots || !SlotHasRecording(o)
+           || !TempOpen())
+            return;
+        // Its dry take still on the way: the edits kept stay as they were.
+        if(dry_loading_ && dry_load_slot_ == o) return;
+        KidPendEdit& p = pend_[o];
+        if(!TempEdited())
+        {
+            Unpend(o);
+            return;
+        }
+        if(!p.on)
+        {
+            const KidSlotMeta& k = slot_meta_[o];
+            p.sv_st = k.start_trim; p.sv_et = k.end_trim;
+            p.sv_atk = k.attack; p.sv_dec = k.decay;
+            p.sv_speed = k.settings.speed_knob;
+        }
+        p.on = 1;
+        p.st = temp_meta_.start_trim; p.et = temp_meta_.end_trim;
+        p.atk = temp_meta_.attack; p.dec = temp_meta_.decay;
+        p.speed = cur_settings_.speed_knob;
+        p.dial = chompi_fx_dial_;
+        if(TempIsSlotAudio())
+        {
+            KidSlotMeta& k = slot_meta_[o];
+            k.start_trim = p.st; k.end_trim = p.et;
+            k.attack = p.atk; k.decay = p.dec;
+            k.settings.speed_knob = p.speed;
+            p.parked = 1;
+        }
+    }
+    // Just copied onto CHOMPI: the edits it had come back, and the page
+    // gets the knobs to set (FocusSettings, FocusDial).
+    void RestorePend(int s)
+    {
+        focus_settings_ = slot_meta_[s].settings;
+        focus_dial_ = .5f;
+        KidPendEdit& p = pend_[s];
+        if(!p.on) return;
+        temp_edited_ = true;
+        focus_settings_.speed_knob = p.speed;
+        if(dry_loading_ && dry_load_slot_ == s)
+            return; // trims and knob 4 come with the dry take (SwapInDry)
+        temp_meta_.start_trim = p.st; temp_meta_.end_trim = p.et;
+        temp_meta_.attack = p.atk; temp_meta_.decay = p.dec;
+        focus_dial_ = p.dial;
+    }
+    // Per-key: a lit sample pad was pressed. False if the focus stays.
+    bool RequestFocus(int slot)
+    {
+        if(!per_key_mode_ || slot < 0 || slot >= (int)kKidNumSlots) return false;
+        if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty()
+           || MetaLong(slot_meta_[slot]))
+            return false;
+        if(recording_ || prerolling_ || store_active_ || store_request_slot_ >= 0 || IsBaking()
+           || bake_kind_ == BakeKind::TEMP || dry_writing_ || dry_write_pending_)
+            return false;
+        if(temp_waiting_ && temp_origin_ < 0 && !temp_.Empty())
+            return false; // a fresh take waits on CHOMPI: it keeps it
+        // The key of the loop in the looper plays its mix over it; it stays
+        // the loop's (green in the save window), not CHOMPI's.
+        if(slot == loop_pad_ && !loop_.Empty()) return false;
+        if(focus_slot_ >= 0) { focus_slot_ = slot; return true; } // chord: the last one
+        if(temp_waiting_ && temp_origin_ == slot) return false;    // already
+        if(TempLong() && TempVoicesSounding()) return false;
+        ParkFocus();
+        AbortDryLoad();
+        const int back = (temp_waiting_ && dry_swap_wait_ == false && TempIsSlotAudio())
+                             ? temp_origin_ : -1;
+        dry_swap_wait_ = false;
+        focus_slot_ = slot;
+        PushRetemp(back);
+        return true;
+    }
+    void PollFocus()
+    {
+        if(focus_slot_ < 0) return;
+        const int s = focus_slot_;
+        if(!per_key_mode_ || recording_ || prerolling_ || IsBaking() || store_active_
+           || !SlotHasRecording(s) || slot_meta_[s].source != KidSlotSource::MIC)
+        {
+            focus_slot_ = -1;
+            return;
+        }
+        if(!RetempDone()) return;
+        const bool ok = CopySlotToTemp(s, false);
+        focus_slot_ = -1;
+        if(!ok) return;
+        BeginDryLoad(s);
+        RestorePend(s);
+        focus_count_++;
+    }
+    void PushRetemp(int slot)
+    {
+        retemp_sent_++;
+        retemp_ms_ = daisy::System::GetNow();
+        request_fifo.Push(KidKeyRequest(KidKeyRequest::Type::RETEMP, slot, 0));
+    }
+    // The interrupt has moved CHOMPI's notes and they're gone from it (or
+    // it took too long: the copy then cuts what's left).
+    bool RetempDone() const
+    {
+        if(daisy::System::GetNow() - retemp_ms_ > kRetempTimeoutMs) return true;
+        return retemp_ack_ == retemp_sent_ && !TempVoicesSounding();
+    }
+    bool TempVoicesSounding() const
+    {
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            const KidVoice& v = voices_[i];
+            if((v.active || v.env > .0005f) && v.is_temp && !v.sine) return true;
+        }
+        return false;
+    }
+    // Audio interrupt: each note on CHOMPI's copy goes on playing from its
+    // key's own sound (the same audio, so nothing is heard), at the speed
+    // it had; one that can't (a dry take, a sung take, a long one) fades.
+    void RetargetTempVoices(int slot)
+    {
+        const bool can = slot >= 0 && slot < (int)kKidNumSlots && !slots_[slot].Empty()
+                         && slots_[slot].Length() == temp_.Length();
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            KidVoice& v = voices_[i];
+            if(!(v.active || v.env > .0005f) || !v.is_temp || v.sine) continue;
+            if(can && v.stream_ch < 0 && v.src == &temp_ && !v.psola && v.src_gen == temp_.gen)
+            {
+                v.own_speed = v.ratio != 0.f ? v.speed / v.ratio : 1.f;
+                v.src = &slots_[slot];
+                v.src_gen = slots_[slot].gen;
+                v.slot = slot;
+                v.is_temp = false;
+            }
+            else
+            {
+                v.held = false;
+                v.env_target = 0.f;
+                v.fast_release = true;
+            }
+        }
+        retemp_ack_ = retemp_ack_ + 1;
+    }
     // CHOMPI, then a key with a sound (controls-24): copy that sound onto
     // CHOMPI with everything it keeps (trims, pitch, fades, volume, its
     // speed), so the knobs edit the copy and the key keeps the original
@@ -1803,16 +2017,23 @@ public:
         if(slot < 0 || slot >= (int)kKidNumSlots || recording_ || store_active_
            || bake_kind_ == BakeKind::TEMP)
             return false;
+        if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty())
+            return false;
+        if(per_key_mode_) ParkFocus(); // controls-87: the pad it leaves keeps its edits
+        focus_slot_ = -1;
+        dry_swap_wait_ = false;
         if(!CopySlotToTemp(slot))
             return false;
         BeginDryLoad(slot); // controls-63: its dry take, if it has one
+        RestorePend(slot);  // controls-87: and the edits it had
+        focus_count_++;
         return true;
     }
-    bool CopySlotToTemp(int slot)
+    bool CopySlotToTemp(int slot, bool stop = true)
     {
         if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty())
             return false;
-        StopAllVoices();
+        if(stop) StopAllVoices(); // controls-87: a focus move cuts nothing
         prerolling_ = false;
         temp_waiting_ = false; // no voice reads it while it's copied
         temp_.Clear();
@@ -1831,6 +2052,7 @@ public:
         selected_slot_ = slot;
         picked_ = true;
         temp_origin_ = slot; temp_edited_ = false;
+        temp_copy_slot_ = slot; temp_copy_gen_ = temp_.gen; temp_copy_sgen_ = slots_[slot].gen;
         temp_waiting_ = true;
         return true;
     }
@@ -1951,6 +2173,8 @@ public:
                 StartVoice(req.key_, req.midi_note_, req.stream_ch_);
             else if(req.type_ == KidKeyRequest::Type::STOP)
                 StopVoice(req.key_);
+            else if(req.type_ == KidKeyRequest::Type::RETEMP)
+                RetargetTempVoices(req.key_);
             else
             {
                 for(size_t i = 0; i < kKidMaxPoly; i++)
@@ -2110,6 +2334,9 @@ public:
     void StartTempRecord(KidRecordSource source)
     {
         if(bake_kind_ == BakeKind::TEMP || lt_mode_ != 0) return; // controls-32: being baked
+        if(per_key_mode_) ParkFocus(); // controls-87: the pad in focus keeps its edits
+        focus_slot_ = -1;
+        dry_swap_wait_ = false;
         // controls-38: a hands-free take may run past 7 s onto the card.
         if(rec_long_ok_ && lt_ring_ != nullptr)
         {
@@ -6956,6 +7183,7 @@ public:
         if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
             return false;
 
+        pend_[slot] = KidPendEdit(); // controls-87: what it gets now is what it keeps
         store_slot_ = slot;
         if(req == StoreRequest::KEEP)
         {
@@ -7027,6 +7255,7 @@ public:
             // can go on tweaking it and save again.
             temp_waiting_ = true;
             temp_origin_ = slot; temp_edited_ = false;
+            temp_copy_slot_ = slot; temp_copy_gen_ = temp_.gen; temp_copy_sgen_ = dst.gen; // controls-87
             temp_meta_.volume = meta.volume;
             temp_vol_set_ = true;
             meta.settings = cur_settings_; // it keeps the speed/FX it had
@@ -7270,6 +7499,7 @@ public:
         PollLoopReopen(); // controls-26: a loop key read back runs here too
         PollLong();       // controls-38: a long take or the song, to the card
         PollDryLoad();    // controls-63: a brought key's dry take
+        PollFocus();      // controls-87: the focus moving to the last pad played
         // controls-77 (Steve Dec 16: "are we being silly to auto-save
         // layers? maybe we turn that off and also chompi buffer. if you
         // want to save, learn to save."): nothing unsaved goes to the card
@@ -8121,7 +8351,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-86";
+    static constexpr const char* kKidFwTag = "controls-87";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -8250,6 +8480,17 @@ public:
             d.reserved_fx[0] = d.reserved_fx[1] = 0;
             for(int i = 0; i < 4; i++)
                 d.fx_amount[i] = m.settings.fx_amount[i];
+            // controls-87: a key's unsaved edits live only in RAM; the card
+            // keeps what was saved.
+            if(pend_[s].on && pend_[s].parked)
+            {
+                const KidPendEdit& pe = pend_[s];
+                d.start_trim = pe.sv_st;
+                d.end_trim = pe.sv_et;
+                d.attack = pe.sv_atk;
+                d.decay = pe.sv_dec;
+                d.speed_knob = pe.sv_speed;
+            }
         }
         const uint8_t* bytes = (const uint8_t*)&mf;
         const UINT total = (UINT)sizeof(mf);
@@ -9869,8 +10110,10 @@ private:
         // A fresh take waiting on CHOMPI plays only on the pad the page
         // names (controls-28); a copy of a pad (controls-24) only on that pad.
         const int pk_slot = GetSlotForKey(midi_note);
-        const bool temp_key = !per_key_mode_
-            || (temp_origin_ >= 0 ? pk_slot == temp_origin_ : pk_slot == temp_pad_);
+        // controls-87: while CHOMPI's sound changes hands (the focus moves
+        // to another pad, or a dry take swaps in), nothing new starts on it.
+        const bool temp_key = TempOpen() && (!per_key_mode_
+            || (temp_origin_ >= 0 ? pk_slot == temp_origin_ : pk_slot == temp_pad_));
         // controls-32: CHOMPI's sound is silent while its effect is baked
         // in (a moment, at a keep).
         if(bake_kind_ == BakeKind::TEMP && temp_key)
@@ -11098,6 +11341,20 @@ private:
     // take, another key) or knob 4 was turned meanwhile.
     void PollDryLoad()
     {
+        if(dry_swap_wait_)
+        {
+            // controls-87: the swap waits until what still plays CHOMPI's
+            // copy has moved onto the key's own sound (or faded).
+            if(temp_.gen != dry_load_gen_ || GetTempOrigin() != dry_load_slot_ || recording_
+               || IsBaking() || fabsf(chompi_fx_dial_ - .5f) > 1e-4f)
+                dry_swap_wait_ = false;
+            else if(RetempDone())
+            {
+                dry_swap_wait_ = false;
+                SwapInDry(dry_load_done_);
+            }
+            return;
+        }
         if(!dry_loading_) return;
         if(temp_.gen != dry_load_gen_ || GetTempOrigin() != dry_load_slot_ || recording_
            || IsBaking() || fabsf(chompi_fx_dial_ - .5f) > 1e-4f)
@@ -11122,7 +11379,13 @@ private:
         dry_loading_ = false;
         const size_t n = dry_load_done_;
         if(n == 0) return;
-        StopAllVoices();
+        // controls-87: no StopAllVoices (it cut every pad): CHOMPI's notes
+        // move onto the key's own sound, then the dry take swaps in.
+        dry_swap_wait_ = true;
+        PushRetemp(TempIsSlotAudio() ? temp_origin_ : -1);
+    }
+    void SwapInDry(size_t n)
+    {
         temp_waiting_ = false;
         temp_.Clear();
         std::copy(&dry_.mem[0], &dry_.mem[n * 2], &temp_.mem[0]);
@@ -11141,6 +11404,18 @@ private:
         for(size_t i = 0; i < kKidWaveSlices; i++) temp_meta_.wave_peaks[i] = c.wave_peaks[i];
         temp_waiting_ = true;
         dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
+        // controls-87: edits kept for this key, in the dry take's terms.
+        const int ds = dry_load_slot_;
+        if(ds >= 0 && ds < (int)kKidNumSlots && pend_[ds].on)
+        {
+            const KidPendEdit& pe = pend_[ds];
+            temp_meta_.start_trim = pe.st;
+            temp_meta_.end_trim = pe.et;
+            temp_meta_.attack = pe.atk;
+            temp_meta_.decay = pe.dec;
+            dry_restore_dial_ = pe.dial;
+            temp_edited_ = true;
+        }
         dry_restore_count_++;
     }
     // controls-72 kept an unsaved loop over a restart in loop.lay;
@@ -11592,6 +11867,18 @@ private:
     volatile int temp_pad_ = -1;
     bool  temp_waiting_ = false;
     int   temp_origin_ = -1; // key copied onto CHOMPI to edit (controls-24)
+    // controls-87: per-key focus.
+    static constexpr uint32_t kRetempTimeoutMs = 250;
+    KidPendEdit pend_[kKidNumSlots];
+    volatile int focus_slot_ = -1;      // the pad the focus is moving to
+    volatile bool dry_swap_wait_ = false;
+    volatile uint32_t retemp_ack_ = 0;  // interrupt: RETEMPs done
+    uint32_t retemp_sent_ = 0, retemp_ms_ = 0;
+    uint32_t focus_count_ = 0;
+    KidSoundSettings focus_settings_;
+    float focus_dial_ = .5f;
+    int temp_copy_slot_ = -1;           // CHOMPI holds this key's own audio while
+    uint32_t temp_copy_gen_ = 0, temp_copy_sgen_ = 0; // both gens are as copied
     bool  temp_edited_ = false; // controls-46: changed since brought or saved
     // controls-41: a key's old file, moved aside by a clear or overwrite.
     static constexpr const char* kOldFile = "kid_old.wav";
