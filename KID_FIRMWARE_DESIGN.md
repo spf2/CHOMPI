@@ -240,8 +240,10 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-### controls-84, only amber on a hold over a playing loop
+### controls-84, only amber over a loop, per-key edit key and trim display
 
+- Per-key, the pad whose sound is on CHOMPI is full blue while it's as kept (it was dim), breathing once changed ("Per-key, the key under edit stays blue: it's dim, should be bright").
+- Per-key, the pads go dark while the trim display shows, black keys too, so only the waveform shows ("some glitchiness with trim editor ... you should turn off lit sample keys in per key mode while trimming"). A still display (the sound not playing) fades 2 s after the last trim turn there, and the pads come back; in chromatic it still stays until the sound plays.
 - Pressing CHOMPI lit the keys with a sound at once (Dec 4), so a hold over a playing loop showed them for a second before the amber. Over a playing loop they now wait for the tap's release; a hold shows only the amber ("first all of the keys with samples light up, then after a second we get the burst of amber flash. it should only do the amber flash.").
 
 ### controls-83, delete, power on, no take over a playing loop

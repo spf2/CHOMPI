@@ -3418,12 +3418,22 @@ namespace chompi
                         timing_brightness_ = 1.f; // not playing yet; wait
                     }
                 }
+                else if(engine_->GetPerKeyMode() && timing_persistent_
+                        && now_ - timing_on_time_ >= kPerKeyTrimShowMs)
+                {
+                    // controls-84: per-key, the pads are dark while the trim
+                    // display shows, so a still display fades 2 s after the
+                    // last trim turn, and the pads come back.
+                    StartTimingFade();
+                    timing_brightness_ = 1.f;
+                }
                 else
                 {
                     timing_brightness_ = 1.f;
                 }
             }
         }
+        static const uint32_t kPerKeyTrimShowMs = 2000;
 
         // ---- pitch guide (YIN) ----
         // controls-14 (Dec 4, Steve): on every knob 1 turn (and while it
@@ -4291,7 +4301,14 @@ namespace chompi
             const bool show_layers = loop_held_ && engine_->GetLoopLayerCount() > 0 && blue_open;
             if(show_layers)
                 DrawLoopLayers();
-            if(per_key && !armed && !show_layers)
+            // controls-84 (Steve Dec 18: "some glitchiness with trim editor.
+            // i think it gets messed up in per key mode when trimming b/c the
+            // keys are already lit. you should turn off lit sample keys in per
+            // key mode while trimming."): while the trim display shows, the
+            // pads stay dark (the black keys too), so only the waveform shows;
+            // they come back once it has faded.
+            const bool trim_shown = timing_brightness_ > 0.f;
+            if(per_key && !armed && !show_layers && !trim_shown)
             {
                 for(int slot = 0; slot < 25; slot++)
                 {
@@ -4329,7 +4346,10 @@ namespace chompi
                     if(TakePad() < 0 && engine_->TempWaiting() && eo >= 0 && eo < 25
                        && slot_swid_[eo] != 0 && engine_->SlotHasRecording(eo))
                     {
-                        const float lv = ChompiUnsaved() ? UnsavedBreath() : kChompiSaved;
+                        // controls-84 (Steve Dec 18: "Per-key, the key under
+                        // edit stays blue: it's dim, should be bright"): full
+                        // blue while it's as kept, breathing once changed.
+                        const float lv = ChompiUnsaved() ? UnsavedBreath() : 1.f;
                         SetSmtLedFloat(led_map[slot_swid_[eo]], kSampleR * lv, kSampleG * lv, kSampleB * lv);
                     }
                 }

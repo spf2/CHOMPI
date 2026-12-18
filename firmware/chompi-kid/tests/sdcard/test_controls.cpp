@@ -84,7 +84,7 @@ static void Tap(uint16_t id){
 static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
 // controls-82 (Steve Dec 18: "we want chompi lit (but dimmer) if there's a
 // sound there you can start editing"): steady dim blue, about .4.
-static bool DimBlue(const float* c);
+static bool DimBlue(const float* c); static bool BrightBlue(const float* c);
 static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
 // controls-42: amber = your mistake, red alone = recording or a fault.
 static bool Amber(const float* c){ return c[0] > .9f && c[1] > .3f && c[1] < .6f && c[2] == 0.f; }
@@ -810,7 +810,7 @@ static void Knobs(){
   const float* glow = led_smt[KidPage::led_map[Key(12)]];
   const float* kept = led_smt[KidPage::led_map[Key(0)]];
   Check(glow[0] == 0.f && glow[1] == 0.f && glow[2] == 0.f, "per-key: an empty pad is dark");
-  Check(DimBlue(kept), "per-key: the pad CHOMPI's sound came from is dim blue while it's there (controls-83)");
+  Check(BrightBlue(kept), "per-key: the pad CHOMPI's sound came from is bright blue while it's there (controls-84)");
   Record(1300); Wait(2500); KeepOn(1); Wait(2500);
   Check(eng->SlotHasRecording(1) && eng->GetTempOrigin() == 1, "per-key: the next take kept on the next empty pad");
   Tap(CHOMPI); Wait(450);
@@ -883,6 +883,7 @@ static bool BlueSoon(const float* c){ for(int i = 0; i < 2100; i++){ if(Blue(c))
 static bool DimWhite(const float* c){ return c[0] > .2f && c[0] < .5f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; }
 static bool DimGreen(const float* c){ return c[0] == 0.f && c[1] > .2f && c[1] < .5f && c[2] < c[1]; }
 static bool DimBlue(const float* c){ return c[0] == 0.f && c[2] > .2f && c[2] < .5f && c[1] < c[2]; }
+static bool BrightBlue(const float* c){ return c[0] == 0.f && c[2] > .95f && c[1] < c[2]; } // controls-84
 static bool FullGreen(const float* c){ return c[0] == 0.f && c[1] > .9f; }
 static void LayersAfterChompi(){
   printf("--- after a CHOMPI tap, holding yellow still shows the layer keys ---\n");
@@ -957,7 +958,8 @@ static void PickBlink(){
                                                  : "its sound comes to CHOMPI, nothing runs along the keys");
   // controls-79 (Steve Dec 16: "when restoring, chompi should flash blue
   // for a sample"): it blinks blue for a second, then holds steady.
-  Check(DimBlue(c) && !Blue(k3), "then CHOMPI and the key settle: CHOMPI dim blue, its sound saved (controls-82)");
+  Check(DimBlue(c) && (pk ? BrightBlue(k3) : !Blue(k3)), pk ? "then CHOMPI and the key settle: CHOMPI dim blue, its pad bright blue (controls-84)"
+                                                     : "then CHOMPI and the key settle: CHOMPI dim blue, its sound saved (controls-82)");
   }
 }
 
@@ -1018,7 +1020,7 @@ static void KeepLights(){
   PowerOn(true);
   Record(1200); KeepOn(0); Wait(5000);
   const float* p = led_smt[KidPage::led_map[Key(0)]];
-  Check(eng->SlotHasRecording(0) && DimBlue(p), "per-key: afterwards the pad stays lit, dim blue while its sound is on CHOMPI (controls-83)");
+  Check(eng->SlotHasRecording(0) && BrightBlue(p), "per-key: afterwards the pad stays lit, bright blue while its sound is on CHOMPI (controls-84)");
   // A failed write still flashes red.
   PowerOn(false);
   Record(1200);
@@ -1841,7 +1843,7 @@ static void PerKeyStraight(){
   KeepOn(0);
   Wait(2700);
   Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("key_1.wav"), "CHOMPI, then a 1 s hold keeps it on the pad, and it stays on CHOMPI (controls-24)");
-  Check(eng->GetTempOrigin() == 0 && DimBlue(k0), "the pad is dim blue: its sound is on CHOMPI (controls-83)");
+  Check(eng->GetTempOrigin() == 0 && BrightBlue(k0), "the pad is bright blue: its sound is on CHOMPI (controls-84)");
   { Press(Key(3)); Wait(100); bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target>0.f) any=true; Release(Key(3)); Wait(400);
     Check(!any, "empty pads stay silent"); }
   Record(1300); Wait(2500); KeepOn(1); Wait(2500);
@@ -2175,15 +2177,34 @@ static void EditKeyBlue(){
   Check(!eng->TempWaiting() && DimWhite(k3) && DimWhite(k7), "(CHOMPI empty: both keys dim white)");
   Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(3500);
   { float lo = 9.f, hi = 0.f; bool blue = true;
-    for(int i = 0; i < 2000; i++){ Wait(1); lo = fminf(lo, k3[2]); hi = fmaxf(hi, k3[2]); blue = blue && DimBlue(k3); }
-    Check(eng->GetTempOrigin() == 3 && blue && hi - lo < .02f, "CHOMPI, then key 3: key 3 stays steady dim blue (the sound under edit)");
+    for(int i = 0; i < 2000; i++){ Wait(1); lo = fminf(lo, k3[2]); hi = fmaxf(hi, k3[2]); blue = blue && BrightBlue(k3); }
+    Check(eng->GetTempOrigin() == 3 && blue && hi - lo < .02f, "CHOMPI, then key 3: key 3 stays steady bright blue (the sound under edit, controls-84)");
     Check(DimWhite(k7) && DimBlue(c), "the other key dim white; CHOMPI dim blue with it"); }
   Turn(1, 10); Wait(200);
+  for(int i = 0; i < 20000 && page->timing_brightness_ > 0.f; i++) Wait(1); // controls-84: the trim display hides the pads
   { float lo = 9.f, hi = 0.f; bool blue = true;
     for(int i = 0; i < 2100; i++){ Wait(1); lo = fminf(lo, k3[2]); hi = fmaxf(hi, k3[2]); blue = blue && k3[0] == 0.f && k3[1] < k3[2]; }
     Check(blue && hi - lo > .2f, "changed: key 3 breathes blue with CHOMPI"); }
   ClearWaiting(); Wait(3000);
   Check(!eng->TempWaiting() && DimWhite(k3), "CHOMPI emptied: key 3 white again");
+  // controls-84 (Steve Dec 18: "you should turn off lit sample keys in per
+  // key mode while trimming"): a pad on a black key, dark while the trim
+  // display shows, back once it fades.
+  { auto white = [](uint16_t sw){ for(int i = 0; i < 15; i++) if(page->white_swid_[i] == sw) return true; return false; };
+    int bk = -1; for(int sl = 0; sl < 25 && bk < 0; sl++) if(!white(Key(sl)) && !eng->SlotHasRecording(sl)) bk = sl;
+    Record(1200); KeepOn(bk); Wait(3000); ClearWaiting(); Wait(3000);
+    const float* kb = led_smt[KidPage::led_map[Key(bk)]];
+    Check(DimWhite(kb) && DimWhite(k3), "(a pad on a black key and key 3, dim white)");
+    Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(3500);
+    Turn(1, 4); Wait(100);
+    bool dark = true; int shown = 0;
+    for(int i = 0; i < 400; i++){ Wait(1); if(page->timing_brightness_ > 0.f){ shown++; dark = dark && Dark(kb); } }
+    Check(shown > 300 && dark, "per-key: while the trim display shows, a pad on a black key is dark");
+    int waited = 500; for(; waited < 20000 && page->timing_brightness_ > 0.f; waited++) Wait(1);
+    Wait(50);
+    Check(waited < 3000, "per-key: the still trim display fades about 2 s after the last turn");
+    Check(page->timing_brightness_ <= 0.f && DimWhite(kb) && k3[0] == 0.f && k3[2] > 0.f && k3[1] < k3[2], "once it fades, the pads are back (key 3 blue, trimmed so breathing; the other dim white)");
+    ClearWaiting(); Wait(3000); }
 }
 
 
