@@ -2436,7 +2436,9 @@ public:
                 float home = 0.f;
                 const int held = TuneFinish(b, 0.f, &home);
                 melody_pend_ = false;
-                if(held >= 2 && home > 0.f)
+                const bool strum = held >= 2 && home > 0.f && NotesRingOver(b); // controls-83
+                if(strum) strum_count_++;
+                if(held >= 2 && home > 0.f && !strum)
                 {
                     KidSlotMeta& tm = temp_meta_;
                     const float near = roundf(home);
@@ -2457,7 +2459,16 @@ public:
             // controls-80: sung (two notes or more, one after another):
             // its pitch marks next, a few a pass, while tune_m_ still
             // holds its notes. controls-81: each held about 0.2 s.
-            if(TuneFinish(b, tune_meta_->pitch_freq) >= 2 && b.marks != nullptr)
+            const int held = TuneFinish(b, tune_meta_->pitch_freq);
+            if(held >= 2 && NotesRingOver(b))
+            {
+                // controls-83: a strum, not singing: no note-by-note
+                // tuning (as for a chord); it plays as recorded.
+                for(size_t e = 0; e < kKidTuneSteps; e++) b.tune[e] = 0;
+                if(b.note != nullptr) for(size_t e = 0; e < kKidTuneSteps; e++) b.note[e] = -1;
+                strum_count_++;
+            }
+            else if(held >= 2 && b.marks != nullptr)
             {
                 tune_mk_on_ = true;
                 tune_mk_ph_ = 0;
@@ -2498,6 +2509,118 @@ public:
         tune_done_++;
         tune_buf_ = nullptr;
     }
+    // controls-83 (Steve Dec 18, a strum then a trim: "one time the second
+    // strum was a totally different pitch. another time it was like all
+    // out of tune"; "another time some audio artifacts"): a strum can pass
+    // the singing test (two notes, each held 0.2 s) when one string, then
+    // another, rings loudest. Singing has one note at a time; a strum
+    // leaves the earlier strings ringing under each new note. So after
+    // the notes are read: for each held note, how much of the one or two
+    // held before it is still there (its level at its own pitch, against
+    // its level while it was the note: a fading string keeps a good part,
+    // a voice that moved on keeps almost none). Most still ringing: a
+    // strum (a uke strum keeps about -8 dB; singing stays under -20). A pair
+    // where one note sits on a harmonic of the other can't tell, and is
+    // left out; with none left, it stays singing. Main loop, once a take.
+    static constexpr size_t kRingWin = 2 * kTuneWinFrames; // 85 ms, 12 Hz bins
+    static constexpr float kRingLevel = .03f; // -15 dB
+    static constexpr float kRingGhost = .003f; // -25 dB
+    // A window's level at f (power, Hann, one Goertzel).
+    float RingShareAt(const KidBuffer& b, size_t a, float f) const
+    {
+        const size_t N = kRingWin;
+        if(a + N > b.Length()) return -1.f;
+        const float k = 2.f * cosf(2.f * 3.14159265f * f / sr_);
+        const float dc = cosf(2.f * 3.14159265f / (float)N), ds = sinf(2.f * 3.14159265f / (float)N);
+        float c = 1.f, sn = 0.f, s1 = 0.f, s2 = 0.f;
+        double en = 0.0;
+        for(size_t i = 0; i < N; i++)
+        {
+            const float x = ((float)b.mem[(a + i) * 2] + (float)b.mem[(a + i) * 2 + 1]) * (.5f - .5f * c);
+            const float s0 = x + k * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+            en += (double)x * x;
+            const float cn = c * dc - sn * ds;
+            sn = sn * dc + c * ds;
+            c = cn;
+        }
+        if(en <= 1e3) return -1.f;
+        const float p = s1 * s1 + s2 * s2 - k * s1 * s2;
+        return p / ((float)N * (float)N);
+    }
+    // The median level at f over up to 7 windows spread over [w0, w1).
+    float RingShareRun(const KidBuffer& b, int w0, int w1, float f) const
+    {
+        float v[7];
+        int n = 0;
+        const int span = w1 - w0;
+        if(span <= 0) return -1.f;
+        const int cnt = span < 7 ? span : 7;
+        for(int i = 0; i < cnt; i++)
+        {
+            const int w = w0 + (int)((long)i * span / cnt);
+            const float sh = RingShareAt(b, (size_t)w * kTuneWinFrames, f);
+            if(sh >= 0.f) v[n++] = sh;
+        }
+        if(n == 0) return -1.f;
+        std::sort(v, v + n);
+        return v[n / 2];
+    }
+    bool NotesRingOver(const KidBuffer& b) const
+    {
+        const int nw = (int)tune_nw_;
+        int rs[16], re[16];
+        float rf[16], own[16];
+        int nr = 0;
+        for(int w = 0; w < nw && nr < 16;)
+        {
+            const int8_t note = tune_note_[w];
+            if(note < 0) { w++; continue; }
+            int e = w;
+            while(e < nw && tune_note_[e] == note) e++;
+            if(e - w >= kSungHeldWin)
+            {
+                float sum = 0.f;
+                int c = 0;
+                for(int k = w; k < e; k++) if(tune_m_[k] > 0.f) { sum += tune_m_[k]; c++; }
+                if(c > 0)
+                {
+                    rs[nr] = w;
+                    re[nr] = e;
+                    rf[nr] = 440.f * powf(2.f, (sum / (float)c - 69.f) / 12.f);
+                    own[nr] = RingShareRun(b, w, e, rf[nr]);
+                    nr++;
+                }
+            }
+            w = e;
+        }
+        const float bin = sr_ / (float)kRingWin;
+        int tested = 0, rang = 0;
+        // A held note with almost nothing at its own pitch (under -25 dB of
+        // the loudest held note) is no note at all: the common period of
+        // a chord's strings. That counts as a strum too.
+        float top = 0.f;
+        for(int i = 0; i < nr; i++) if(own[i] > top) top = own[i];
+        for(int i = 0; i < nr; i++)
+            if(own[i] >= 0.f && own[i] < kRingGhost * top) { tested++; rang++; }
+        for(int i = 1; i < nr; i++)
+            for(int j = i - 2 < 0 ? 0 : i - 2; j < i; j++)
+            {
+                const float fa = rf[j], fb = rf[i];
+                if(own[j] <= 0.f || own[i] < kRingGhost * top || fabsf(12.f * log2f(fa / fb)) < .75f) continue;
+                bool near = false; // fa on (or beside) a harmonic of the new note
+                for(int h = 1; h <= 8 && !near; h++) if(fabsf(fa - h * fb) < 2.5f * bin) near = true;
+                if(near) continue;
+                const int b0 = rs[i] + 2 < re[i] ? rs[i] + 2 : rs[i]; // past the change
+                const float sh = RingShareRun(b, b0, re[i], fa);
+                if(sh < 0.f) continue;
+                tested++;
+                if(sh > kRingLevel * own[j]) rang++;
+            }
+        return tested > 0 && 2 * rang >= tested;
+    }
+    inline uint32_t StrumCount() const { return strum_count_; }
     // Notes from the windows, then each table step's cents.
     // controls-81 (Steve Dec 17: "Do the sung fix"): returns how many
     // different notes are each held about 0.2 s (5 windows) or more; two
@@ -11398,6 +11521,7 @@ private:
     KidBuffer* tune_buf_ = nullptr;
     KidSlotMeta* tune_meta_ = nullptr;
     uint32_t tune_job_gen_ = 0, tune_done_ = 0, chord_count_ = 0;
+    uint32_t strum_count_ = 0; // controls-83
     float tune_job_f0_ = 0.f;
     size_t tune_w_ = 0, tune_nw_ = 0, tune_scan_ = 0;
     // controls-80: the pitch mark job, after a sung take's notes

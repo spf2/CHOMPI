@@ -240,6 +240,10 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-83, a strum is not singing
+
+Steve (Dec 18, a strum then a trim): "one time the second strum was a totally different pitch. another time it was like all out of tune", "another time some audio artifacts". A uke strummed twice could pass controls-81's singing test (two notes, each held 0.2 s) when one string, then another, rang loudest. It was then tuned note by note and played as voice grains, and stretches with no clear note didn't move with the key. Now, once the notes are read, each held note is checked against the one or two held before it: if the earlier one is still there under it (above -15 dB of its own level), or a held "note" has almost nothing at its own pitch (a chord's common period), it's a strum. A strum is not sung and gets no note-by-note tuning; it plays as recorded (or as a chord, when the chord reader found one). Singing keeps under -20 dB, so it's unchanged.
+
 ## Change log, controls-70 back to controls-17 (Dec 4–15)
 
 - **controls-72** (Steve, Dec 15: "yeah want it. see what bytes you can squeeze"; not yet tried on the device): a loop that isn't kept on a key is written to loop.lay on the card (the loop key layers format: every level, muted ones too, volumes, effects, bends, lengths, trim, beat, loop volume) once it has held still 2 s, a chunk per main-loop pass. Nothing waits on the write: a layer, a key save, a load or a CHOMPI take drops it and it starts over once things are still (the last whole file stays). The file goes once the loop is kept, cleared or replaced. At power on, after CHOMPI's sound, it is read back like a loop key and left stopped (blue plays it), unsaved, not picked. Room: the program/data split moved 4 KB (see Code space).

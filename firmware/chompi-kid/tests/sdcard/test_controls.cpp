@@ -5527,6 +5527,38 @@ static void Controls80ChordSus(){
   PowerOn(false); RecordWith(Drum, 1500); KeepOn(4); Wait(3000); eng->DiscardTemp();
   { HeldResult r=ProbeHeld(4, .1f); Check(!eng->slot_meta_[4].has_pitch && !r.pitched, "a drum still repeats the whole sound"); }
 }
+
+// controls-83 (Steve Dec 18, a strum then a trim: "one time the second strum
+// was a totally different pitch. another time it was like all out of tune";
+// "another time some audio artifacts"): a uke strummed twice, its strings
+// fading at different rates, used to pass the singing test (two notes, each
+// held 0.2 s) and play as voice grains, tuned note by note. Singing has one
+// note at a time; a strum leaves the earlier strings ringing.
+static float g_udec[3]={.3f,2.f,.5f};
+static float Uke2(uint64_t n){ const float t=(float)n/48000.f; static double ph[2][4][4]; if(n==0) for(auto& a: ph) for(auto& b: a) for(auto& c: b) c=0;
+  if(t<.6f) return .002f*rnd(); float v=0; const float nn[4]={67,60,64,69}; const float amp[3]={1.f,.7f,.5f};
+  for(int c=0;c<2;c++){ const float t0=c==0?.6f:1.8f;
+   for(int s=0;s<4;s++){ const float u=t-t0-.012f*s; if(u<0) continue; const int k=(s+c)%3;
+    const double f=440.0*pow(2.0,(nn[s]-69.0)/12.0)*(1+.0015*s);
+    for(int h=0;h<4;h++){ ph[c][s][h]+=2*M_PI*f*(h+1)/48000.0; if(ph[c][s][h]>2*M_PI) ph[c][s][h]-=2*M_PI; v+=amp[k]*expf(-u/(g_udec[k]/(h+1)))*sinf((float)ph[c][s][h])/(h+1); } } }
+  return .1f*v + .002f*rnd(); }
+static void Controls83Strum(){
+  printf("--- controls-83: a strum is never read as singing ---\n");
+  const float decs[6][3]={{.4f,1.f,2.5f},{2.5f,.3f,.6f},{.3f,2.f,.5f},{1.5f,1.5f,1.5f},{.3f,.6f,2.5f},{2.f,.3f,.5f}};
+  int sung=0, strums=0, tuned=0; bool psola=false;
+  for(int ci=0;ci<6;ci++){ PowerOn(false); for(int i=0;i<3;i++) g_udec[i]=decs[ci][i];
+    const uint32_t s0=eng->StrumCount();
+    RecordWith(Uke2, 3400); Wait(4000);
+    if(eng->TempSung()) sung++;
+    if(eng->StrumCount() > s0) strums++;
+    for(size_t e=0;e<kKidTuneSteps;e++) if(eng->temp_.tune[e]!=0){ tuned++; break; }
+    Tap(Key(12)); Wait(20);
+    for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].psola) psola=true;
+    Wait(1500); }
+  printf("  6 uke takes, two strums each: %d read as strums, %d sung, %d tuned note by note\n", strums, sung, tuned);
+  Check(strums >= 1 && sung == 0, "a uke strummed twice is a strum, never singing (it used to pass the singing test)");
+  Check(tuned == 0 && !psola, "a strum gets no note-by-note tuning and plays as recorded, not as voice grains");
+}
 static void Controls79Tune(){
   printf("--- controls-79: chord roots and note-by-note tuning ---\n");
   PowerOn(false);
@@ -5728,6 +5760,7 @@ int main(){
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY83T")){ Controls83Strum(); Controls81Sung(); Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83E")){ EditKeyBlue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83B")){ HoldBeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5805,6 +5838,7 @@ int main(){
   PerKeyStraight();
   Controls32();
   EditKeyBlue();
+  Controls83Strum();
   HoldBeat();
   LongLoopKey();
   LoopPads();
