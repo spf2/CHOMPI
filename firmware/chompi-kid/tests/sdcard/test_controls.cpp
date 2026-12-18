@@ -38,12 +38,16 @@ static uint32_t last_draw=0;
 static void Check(bool ok,const char* what){ printf("%s %s\n", ok?"PASS":"FAIL", what); if(!ok) fails++; }
 static float (*in_gen)(uint64_t n)=nullptr; // a test's own mic signal (else the 220 Hz sine)
 static uint64_t in_n=0;
+static uint64_t g_proc_ns=0, g_proc_blocks=0, g_proc_max=0; // a probe's timing of the audio block
 static std::vector<float>* cap=nullptr; // a test's capture of the speaker output
 static void Audio(){
   for(int b=0;b<2;b++){
     for(size_t i=0;i<BS;i++){ sinph+=2*M_PI*220/48000.f; if(sinph>2*M_PI) sinph-=2*M_PI; float s=in_gen?in_gen(in_n++):in_amp*sinf(sinph); const float spk=bleed*outb[0][i]; for(int c=0;c<4;c++) inb[c][i]=s; inb[0][i]+=spk; }
     const float* in[4]={inb[0],inb[1],inb[2],inb[3]}; float* out[4]={outb[0],outb[1],outb[2],outb[3]};
+    const auto tq0 = std::chrono::steady_clock::now();
     eng->Prepare(); eng->Process(in,out,BS);
+    { const uint64_t d = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tq0).count();
+      g_proc_ns += d; g_proc_blocks++; if(d > g_proc_max) g_proc_max = d; }
     for(size_t i=0;i<BS;i++){ out_peak=fmaxf(out_peak,fabsf(outb[0][i])); line_peak=fmaxf(line_peak,fabsf(outb[2][i])); if(cap) cap->push_back(outb[0][i]); }
   }
 }
@@ -4336,7 +4340,9 @@ static void Controls64(){
   for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .8f; i++) Turn(0, -1);
   Turn(0, -1); Turn(0, -1); Wait(700);
   { const float n = MiddleCPitch();
-    Check(eng->GetReverse() && fabsf(n - roundf(n)) < .03f && WhiteL(led_pth[KidPage::kPthKnob1]) && led_pth[KidPage::kPthKnob1][2] > .95f, "backwards too: it lands on a note, steady"); }
+    const K1Seen k = WatchK1(3000);
+    Check(eng->GetReverse() && fabsf(n - roundf(n)) < .03f && WhiteL(led_pth[KidPage::kPthKnob1]) && k.lo < .1f && k.hi > .9f,
+          "backwards too: it lands on a note; the light pulses down to dark (backwards, controls-84)"); }
   PowerOn(false);
   RecordWith(Noise, 1300); Wait(300);
   { float b; const bool pitched = eng->GetGuideBaseMidi(&b);
@@ -4757,6 +4763,9 @@ static void Controls80Knob1(){
   for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .8f; i++) Turn(0, -1);
   Wait(1500);
   Check(eng->GetReverse() && WhiteL(k1), "backwards: still white, no purple");
+  { const K1Seen b = WatchK1(3000);
+    Check(!b.red && b.lo < .1f && b.hi > .9f,
+          "controls-84 (Steve Dec 18: \"speed knob needs to indicate forward/reverse\"): backwards the pulse goes all the way to dark"); }
   Tap(KNOB1_SW); Wait(1500);
   // Recording: steady blue, not green.
   Press(CHOMPI); Wait(1500);
@@ -5818,6 +5827,79 @@ static void Controls83Fixes(){
   printf("  %d ms loading, %d ms with the keys on a sound\n", loading, on_sound);
   Check(eng->SlotHasRecording(0) && on_sound == 0, "power on: the keys play the synth from the start, not key 1 as it loads");
 }
+// controls-84 (Steve Dec 18: "heard some popping after turning fx knob to
+// right on synth"): the echo's 1 s line was cleared all at once inside an
+// audio block when the echo turned off, too long for a block on the device.
+static void EchoClearChunks(){
+  printf("--- controls-84: the echo line clears a little each block ---\n");
+  PowerOn(false);
+  Press(Key(7)); Wait(300);
+  for(int i = 0; i < 40 && eng->GetFxAmount(kFxEcho) < .5f; i++){ Turn(3, 3); Wait(40); }
+  Wait(500);
+  Check(eng->fx_echo_on_ && !eng->del_clear_, "synth, knob 4 right: the echo is on");
+  for(int i = 0; i < 60 && eng->GetFxAmount(kFxEcho) > 0.f; i++){ Turn(3, -3); Wait(20); }
+  for(int i = 0; i < 3000 && eng->fx_echo_on_; i++) Wait(1);
+  Check(!eng->fx_echo_on_ && eng->del_clear_ && eng->del_clear_at_ < eng->del_.MaxSize(), "turned back below the echo: its line starts clearing, not all at once");
+  const size_t a0 = eng->del_clear_at_; Wait(1);
+  Check(eng->del_clear_at_ > a0 && eng->del_clear_at_ - a0 <= 2 * 2 * KidEngine::kDelClearChunk, "a chunk a block");
+  Wait(1000);
+  Check(!eng->del_clear_, "within a second it's all clear");
+  for(int i = 0; i < 60 && !eng->fx_echo_on_; i++){ Turn(3, 3); Wait(20); }
+  for(int i = 0; i < 60 && eng->fx_echo_on_; i++){ Turn(3, -3); Wait(1); }
+  for(int i = 0; i < 60 && !eng->fx_echo_on_; i++){ Turn(3, 3); Wait(1); }
+  Check(eng->fx_echo_on_ && !eng->del_clear_, "echo back before the line was clear: it finishes clearing first (no old echo)");
+  Release(Key(7)); Tap(KNOB4_SW); Wait(300);
+}
+
+static void FxCost(){
+  printf("--- probe: audio block cost ---\n");
+  PowerOn(false);
+  auto T = [&](const char* what){ g_proc_ns = 0; g_proc_blocks = 0; g_proc_max = 0; Wait(2000); printf("  %-34s %.2f us a block, max %.1f us\n", what, g_proc_ns / 1000.0 / g_proc_blocks, g_proc_max / 1000.0); };
+  auto M = [&](const char* what){ printf("  %-34s max %.1f us\n", what, g_proc_max / 1000.0); g_proc_max = 0; };
+  T("idle");
+  Press(Key(7)); Wait(300); T("synth held, dry");
+  for(int i = 0; i < 18; i++) Turn(3, 3); Wait(500); T("synth, warble");
+  for(int i = 0; i < 9; i++) Turn(3, 3); Wait(500); T("synth, warble + echo");
+  for(int i = 0; i < 20; i++) Turn(3, 3); Wait(500); T("synth, echo");
+  g_proc_max = 0; for(int i = 0; i < 25; i++){ Turn(3, -3); Wait(40); } M("turning back from echo to warble");
+  for(int i = 0; i < 25; i++){ Turn(3, 3); Wait(40); } M("turning right into the echo again");
+  Release(Key(7)); Tap(KNOB4_SW); Wait(300);
+  for(int i = 0; i < 40; i++) Turn(3, -3); Wait(300); Press(Key(7)); Wait(300); T("synth, reverb (left end)");
+  Release(Key(7)); Tap(KNOB4_SW); Wait(300);
+  Record(1300); Wait(2500); Press(Key(7)); Wait(300); T("CHOMPI sound held, dry");
+  for(int i = 0; i < 27; i++) Turn(3, 3); Wait(500); T("CHOMPI sound, warble + echo");
+  Release(Key(7)); Tap(KNOB4_SW); Wait(300);
+  Tap(LOOP); Press(Key(3)); Wait(300); Release(Key(3)); for(int i = 0; i < 6000 && !eng->IsLoopPlaying(); i++) Wait(1);
+  for(int l = 0; l < 9; l++){ Wait(300); Tap(LOOP); Wait(100); Press(Key(4 + l % 6)); Wait(200); Release(Key(4 + l % 6)); for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1); }
+  printf("  layers %d\n", eng->GetLoopLayerCount());
+  T("loop with all its layers playing");
+}
+
+static void SynthFxPops(){
+  printf("--- probe: synth + knob 4 right ---\n");
+  PowerOn(false);
+  Check(!eng->TempWaiting(), "(CHOMPI empty: the keys play the synth)");
+  Press(Key(7)); Wait(500);
+  std::vector<float> c; cap = &c; std::vector<std::pair<size_t,float>> marks;
+  for(int i = 0; i < 40; i++){ marks.push_back({c.size(), page->enc_values_[3]}); Turn(3, 3); Wait(60);
+  }
+  Wait(1500); Release(Key(7));
+  for(int i = 0; i < 12; i++){ marks.push_back({c.size(), page->enc_values_[3]}); Press(Key(5 + (i % 5))); Wait(150); Release(Key(5 + (i % 5))); Wait(150); }
+  Wait(2000);
+  for(int i = 0; i < 40; i++){ marks.push_back({c.size(), page->enc_values_[3]}); Turn(3, -3); Press(Key(5 + (i % 5))); Wait(60); Release(Key(5 + (i % 5))); Wait(20); }
+  Wait(2000);
+  cap = nullptr; Wait(300);
+  float med = 0; std::vector<float> d2; for(size_t i = 2; i < c.size(); i++) d2.push_back(fabsf(c[i] - 2*c[i-1] + c[i-2]));
+  std::vector<float> t = d2; std::nth_element(t.begin(), t.begin() + t.size()/2, t.end()); med = t[t.size()/2];
+  float mx = 0; size_t at = 0; for(size_t i = 0; i < d2.size(); i++) if(d2[i] > mx){ mx = d2[i]; at = i + 2; }
+  float dial = 0; for(auto& m : marks) if(m.first <= at) dial = m.second;
+  float pk = 0; for(float x : c) pk = fmaxf(pk, fabsf(x));
+  printf("  %zu samples, peak %.3f, d2 median %.5f, max %.4f at %.3f s (dial %.3f)\n", c.size(), pk, med, mx, at / 48000.f, dial);
+  int big = 0; for(size_t i = 0; i < d2.size(); i++) if(d2[i] > 20 * med + .02f){ big++; if(big <= 12){ float dd = 0; for(auto& m : marks) if(m.first <= i + 2) dd = m.second; printf("   spike %.4f at %.3f s dial %.3f echo %.3f\n", d2[i], (i+2)/48000.f, dd, 0.f); } }
+  printf("  spikes: %d\n", big);
+  Check(big == 0, "synth: knob 4 turned right, no pops");
+}
+
 // controls-84 (Steve Dec 18: "fx knob should always gradually fade in
 // colors, and colors should map to an effect."): knob 4's light fades in from
 // dark at dry, cross-fades where two effects overlap, each in its own colour.
@@ -5907,6 +5989,9 @@ int main(){
   if(getenv("ONLY83F")){ Controls83Fixes(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83T")){ Controls83Strum(); Controls81Sung(); Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84K")){ Knob4Fade(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY84C")){ FxCost(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY84X")){ EchoClearChunks(); SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY84P")){ SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84B")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83E")){ EditKeyBlue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5986,6 +6071,8 @@ int main(){
   EditKeyBlue();
   BarLineRed();
   Knob4Fade();
+  EchoClearChunks();
+  SynthFxPops();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

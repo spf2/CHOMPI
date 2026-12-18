@@ -240,6 +240,13 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-85, trim amber at the limit, knob 4 fades, knob 1 direction, echo pop
+
+- **Trim amber at the limit** (Steve, Dec 18: "trim knobs blink amber at weird time. should be when hit limit."): a trim turn that can't move the point any further (the file's edge, or start meeting end) blinks amber, once while he keeps turning into it. Going into the sound doesn't blink. More trimmed is still brighter white.
+- **Knob 4 fades** ("fx knob should always gradually fade in colors, and colors should map to an effect."): each effect's colour at its own depth, from dark at dry, cross-fading where two overlap. Right: warble green, then echo blue. Left: filter purple, then reverb white.
+- **Knob 1 shows direction** ("speed knob needs to indicate forward/reverse"): backwards, its soft pulse goes all the way down to dark and never sits steady; forwards it stays half to full, steady at home.
+- **Echo pop** ("heard some popping after turning fx knob to right on synth"): the echo's 1 s line in SDRAM was cleared all at once inside an audio block whenever the echo turned off, far longer than a block on the device. It now clears 1024 frames a block while the echo is off (about 25 ms in all), and all at once only if the echo comes back before that.
+
 ### controls-84, only amber over a loop, per-key edit key and trim display
 
 - Per-key, the pad whose sound is on CHOMPI is full blue while it's as kept (it was dim), breathing once changed ("Per-key, the key under edit stays blue: it's dim, should be bright").

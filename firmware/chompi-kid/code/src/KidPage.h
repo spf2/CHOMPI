@@ -2880,7 +2880,11 @@ namespace chompi
         // to 6 Hz an octave up and beyond, .75 Hz a semitone down falling
         // to .19 Hz an octave down and beyond. The phase runs on, so a turn changes
         // the rate without a jump.
-        float Knob1Pulse(float semis)
+        // controls-84 (Steve Dec 18: "speed knob needs to indicate
+        // forward/reverse"): backwards, the same soft pulse goes all the way
+        // down to dark (never steady); forwards it stays half to full, and
+        // steady at home.
+        float Knob1Pulse(float semis, bool rev = false)
         {
             const uint32_t dt = now_ - knob1_pulse_ms_;
             knob1_pulse_ms_ = now_;
@@ -2894,7 +2898,8 @@ namespace chompi
                                          : .75f * powf(2.f, -(a - 1.f) / 6.f);
             knob1_phase_ += hz * (float)(dt > 100 ? 100 : dt) * .001f;
             knob1_phase_ -= floorf(knob1_phase_);
-            return .75f + .25f * cosf(6.2831853f * knob1_phase_);
+            const float c = cosf(6.2831853f * knob1_phase_);
+            return rev ? .5f + .5f * c : .75f + .25f * c;
         }
         float TunedKeysKnob() const
         {
@@ -4852,7 +4857,7 @@ namespace chompi
             // No red, no purple: backwards pulses for its speed.
             {
                 float semis = 0.f;
-                bool lit = true, layer = false;
+                bool lit = true, layer = false, rev = false;
                 if(loop_held_)
                 {
                     const int L = TrimLayer();
@@ -4868,6 +4873,13 @@ namespace chompi
                 {
                     const float v = enc_values_[0];
                     const float home = TunedKeysKnob();
+                    {
+                        bool r0 = false;
+                        KidEngine::KnobToSpeed(v, &r0);
+                        bool rh = false;
+                        KidEngine::KnobToSpeed(home, &rh);
+                        rev = r0 != rh; // backwards from how it was recorded
+                    }
                     if(fabsf(v - home) >= .004f && (int32_t)(knob1_green_until_ - now_) <= 0)
                     {
                         bool rv = false, hr = false;
@@ -4883,7 +4895,8 @@ namespace chompi
                     SetPthLedFloat(1, 0.f, 0.f, 0.f); // controls-81: nothing to turn: dark
                 else
                 {
-                    const float l = Knob1Pulse(semis);
+                    if(rev && semis == 0.f) semis = .5f; // backwards always pulses
+                    const float l = Knob1Pulse(semis, rev);
                     // controls-84 (the colour rule): white on CHOMPI's sound,
                     // green on a layer.
                     if(layer)

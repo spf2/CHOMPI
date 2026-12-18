@@ -8120,7 +8120,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-84";
+    static constexpr const char* kKidFwTag = "controls-85";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10586,9 +10586,26 @@ private:
     }
 
     // ---- FX ---------------------------------------------------------------------
+    // controls-84 (Steve Dec 18: "heard some popping after turning fx knob
+    // to right on synth"): the echo's 1 s line (in SDRAM) was cleared all at
+    // once inside the audio block whenever the echo turned off, far longer
+    // than a block, so the sound dropped out with a pop. It is cleared a
+    // little each block instead, while the echo is off.
+    static constexpr size_t kDelClearChunk = 1024;
+    size_t del_clear_at_ = 0;
+    bool del_clear_ = false;
+    void StartDelClear() { del_clear_ = true; del_clear_at_ = 0; }
+    void StepDelClear(bool all)
+    {
+        if(!del_clear_) return;
+        const size_t n = all ? del_.MaxSize() : kDelClearChunk;
+        del_.ClearRange(del_clear_at_, n);
+        del_clear_at_ += n;
+        if(del_clear_at_ >= del_.MaxSize()) del_clear_ = false;
+    }
     void ClearFxTails()
     {
-        del_.FullClear();
+        StartDelClear();
         reverb_->Clear();
         warble_.Init(sr_);
         warble_.SetFreq(0.f);
@@ -10778,6 +10795,9 @@ private:
     {
         if(fx_bypassed_)
             return; // all FX off, amounts preserved
+        // controls-84: the echo line clears a chunk a block while it's off;
+        // all at once only if the echo comes back before it's done.
+        StepDelClear(fx_echo_on_);
         bool any = false;
         for(int p = 0; p < kFxPages; p++)
         {
@@ -10804,7 +10824,8 @@ private:
         // on knob 4, 0.1..1 s, default 0.375 s).
         const float e = fx_cur_[kFxEcho];
         const bool echo = e > .001f || fx_amount_[kFxEcho] > .001f;
-        if(!echo && fx_echo_on_) del_.FullClear(); // turned down: no replay
+        if(!echo && fx_echo_on_) StartDelClear(); // turned down: no replay (a chunk a block)
+        if(echo && !fx_echo_on_) StepDelClear(true); // back before it's clear: finish now
         fx_echo_on_ = echo;
         // Reverb: a big space, the wet share up to kKidReverbMix.
         const float rv = fx_cur_[kFxReverb];

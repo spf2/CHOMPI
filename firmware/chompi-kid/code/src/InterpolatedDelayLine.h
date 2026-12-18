@@ -45,6 +45,19 @@ class InterpolatedDelayLine
         }
     }
 
+    /** controls-84: clears frames [from, from + n) of the whole line, so a
+     *  big line can be cleared a little each audio block. */
+    void ClearRange(size_t from, size_t n)
+    {
+        const size_t end = from + n < max_size_ ? from + n : max_size_;
+        for(size_t i = from; i < end; i++)
+        {
+            line_[i].l = 0;
+            line_[i].r = 0;
+        }
+    }
+    size_t MaxSize() const { return max_size_; }
+
     void CurrentClear()
     {
         for(size_t i = 0; i < cur_size_; i++)
