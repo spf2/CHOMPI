@@ -1338,6 +1338,7 @@ namespace chompi
                 enc_values_[5] = maxv > 1.f ? daisysp::fclamp(enc_values_[5] + (float)turns * .01f, 0.f, maxv)
                                             : VolStep(enc_values_[5], turns);
                 ApplyKnob(5);
+                vol_show_until_ = daisy::System::GetNow() + kVolShowMs; // controls-82
                 return true;
             }
             if(encoderID == 4)
@@ -2552,14 +2553,14 @@ namespace chompi
             if(engine_->GetTempOrigin() == slot)
             {
                 loop_picked_ = false;
-                bring_flash_until_ = now_ + kBringFlashMs; // controls-79
+                bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
                 return;
             }
             loop_picked_ = false;
             if(engine_->LoadSlotToTemp(slot))
             {
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
-                bring_flash_until_ = now_ + kBringFlashMs; // controls-79
+                bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
             }
             else if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
             {
@@ -2585,7 +2586,7 @@ namespace chompi
             {
                 engine_->SelectSlot(slot);
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
-                bring_flash_until_ = now_ + kBringFlashMs; // controls-79
+                bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
             }
             ResetCommonPageState();
             // controls-51 (Dec 14, Steve: the bring travel "should go"):
@@ -4398,9 +4399,9 @@ namespace chompi
                 }
                 // The pad whose sound is on CHOMPI is blue, with CHOMPI
                 // (controls-24: blue means on the workbench).
-                const int org = engine_->GetTempOrigin();
-                if(org >= 0 && org < 25 && slot_swid_[org] != 0)
-                    SetSmtLedFloat(led_map[slot_swid_[org]], kSampleR, kSampleG, kSampleB);
+                // controls-82 (Steve Dec 18, light audit: "make it dark"; his
+                // "Save window only"): the key CHOMPI's sound came from is
+                // blue only in the save window, white like the others here.
                 DrawTakePad(UnsavedBreath()); // in step with CHOMPI
             }
             if(!armed && !show_layers)
@@ -4550,6 +4551,16 @@ namespace chompi
                                reopen_blink_on ? kLoopG : 0.f, reopen_blink_on ? kLoopB : 0.f);
             else if(!reopen_wait)
                 reopen_key_ = -1;
+            // controls-82 (Steve Dec 18: "we should do same with samples (but
+            // blue and chompi)"): a sound brought back to CHOMPI: its key
+            // blinks blue for a second, in step with CHOMPI's blue blink.
+            if(bring_key_ >= 0 && now_ < bring_flash_until_)
+            {
+                const float on = ((bring_flash_until_ - now_) / 250) % 2 == 1 ? 1.f : 0.f;
+                SetSmtLedFloat(led_map[bring_key_], kSampleR * on, kSampleG * on, kSampleB * on);
+            }
+            else
+                bring_key_ = -1;
 
             // Store result: only failure shows. On success the blue blink
             // just ends (it runs for max(2 s, the store), so it completes
@@ -4670,19 +4681,18 @@ namespace chompi
                 // controls-52 (Steve Dec 14: CHOMPI blue "seems irrelevant
                 // while a loop plays"): off while the loop is heard, unless
                 // its sound is unsaved (then it still breathes).
-                float lv = ChompiUnsaved() ? UnsavedBreath() : 1.f;
-                // controls-80 (Steve Dec 17: "the breathing is really dim
-                // still", then "yes"): an unsaved sound breathes 10% to full
-                // even while the loop has the knobs; only steady blue dims.
-                if(loop_picked_ && !ChompiUnsaved())
-                    lv *= kUnfocusedDim;
-                if(LoopHeard() && !ChompiUnsaved())
-                    lv = 0.f;
+                // controls-82 (Steve Dec 18, light audit: "make it dark"):
+                // a saved sound on CHOMPI is dark; it breathes only while
+                // unsaved (10% to full, controls-80).
+                const float lv = ChompiUnsaved() ? UnsavedBreath() : 0.f;
                 SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
             }
 
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
             // A loop peeled to silence shows as no loop (controls-21).
+            // controls-82 (Steve Dec 18, light audit: "dark too"): blue is
+            // dark, and green only while held on a loop (yellow already
+            // shows there's one).
             if(loop_held_ && loop_turned_)
             {
                 // Hold blue + turn knob 6 (controls-32, on blue since
@@ -4690,19 +4700,12 @@ namespace chompi
                 const float lv = kLoopVolMin + (1.f - kLoopVolMin) * loop_vol_;
                 SetPthLedFloat(kPthPlay, lv * kLoopR, lv * kLoopG, lv * kLoopB);
             }
-            else if(LoopHeard())
+            else if(loop_held_ && !engine_->IsLoopEmpty() && !engine_->IsLoopSilent())
                 SetPthLedFloat(kPthPlay, kLoopR, kLoopG, kLoopB);
-            else if(LoopKept())
-                SetPthLedFloat(kPthPlay, kPlayDim * kLoopR, kPlayDim * kLoopG, kPlayDim * kLoopB);
 
             // ---- loop LED (PTH 8) ----
             // controls-31: a quick bright green flash when auto beat has
             // just put a take's hits on the beat.
-            if(engine_->GetAutoBeatCount() != auto_beat_seen_)
-            {
-                auto_beat_seen_ = engine_->GetAutoBeatCount();
-                beat_flash_until_ = now_ + 150;
-            }
             if(yellow_preview_ != 0
                && (yellow_pending_
                    || (yellow_holding_ && !yellow_song_hold_ && now_ - yellow_press_time_ < kLayerShowMs)))
@@ -4731,10 +4734,6 @@ namespace chompi
                     SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
                 else
                     SetPthLedFloat(kPthLoop, kSongWhite, kSongWhite, kSongWhite);
-            }
-            else if((int32_t)(beat_flash_until_ - now_) > 0)
-            {
-                SetPthLedFloat(kPthLoop, kLoopR, kLoopG, kLoopB);
             }
             else if(engine_->GetLoopState() == KidLoopState::RECORDING)
             {
@@ -4776,8 +4775,9 @@ namespace chompi
                 // gives immediate awareness"): a loop not kept on a key as
                 // it is breathes, like an unkept take on CHOMPI; the beat
                 // pulse rides on top. Kept: steady.
-                const float base = (loop_picked_ ? kFocusedLoop : kUnfocusedLoop)
-                                   * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
+                // controls-82 (Steve Dec 18, light audit: "change 2"): one
+                // steady green, whoever has the knobs.
+                const float base = kFocusedLoop * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
                 // controls-52: no beat pulse here (it read as green
                 // throbbing for no reason); knob 1 ticks the beat.
                 const float dim = base;
@@ -5091,29 +5091,22 @@ namespace chompi
                 const float br = kRingFloor + (1.f - kRingFloor) * vol;
                 SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
             }
-            else // MASTER (and NONE, which has no second target to show)
+            else if((int32_t)(vol_show_until_ - now_) > 0) // MASTER, just turned
             {
+                // controls-82 (Steve Dec 18, light audit: "make it dark"):
+                // master volume shows only while it's turned, white as loud
+                // as it is; otherwise the knob is dark.
                 const float br = kRingFloor + (1.f - kRingFloor) * vol;
                 SetPthLedFloat(kPthVol, br, br, br); // white = master
             }
+            else
+                SetPthLedFloat(kPthVol, 0.f, 0.f, 0.f);
 
             // controls-76: no knob resets on a hold now, so no reset fill.
 
-            // controls-40: a resting knob was turned: the light that owns
-            // the knobs (yellow for the loop, else CHOMPI) pulses white, so
-            // the turn shows where the knobs are.
-            if(now_ < rest_pulse_until_)
-            {
-                const int i = loop_picked_ ? kPthLoop : kPthChompi;
-                const float t = (float)(rest_pulse_until_ - now_) / (float)kRestPulseMs;
-                float c[3];
-                for(int ch = 0; ch < 3; ch++)
-                {
-                    const float v = GetPthLedFloat(i, ch);
-                    c[ch] = v + (1.f - v) * t;
-                }
-                SetPthLedFloat(i, c[0], c[1], c[2]);
-            }
+            // controls-82 (Steve Dec 18, light audit: "Drop 7"): a turn of
+            // a knob with nothing to turn shows nothing (controls-40 pulsed
+            // CHOMPI or yellow white).
 
             // controls-40: hold blue + knob 1, the auto beat strength.
             if(now_ < beat_show_until_)
@@ -5259,7 +5252,7 @@ namespace chompi
         uint32_t beat_show_until_ = 0; // controls-40: knob 1 shows the beat strength
         uint32_t rest_pulse_until_ = 0; // controls-40: a resting knob was turned
         static const uint32_t kRestPulseMs = 300;
-        void RestingTurn() { rest_pulse_until_ = daisy::System::GetNow() + kRestPulseMs; }
+        void RestingTurn() {} // controls-82: no light for a dead turn
         static const uint32_t kBeatShowMs = 1500;
         // Sample trim step per turn unit (ui.h sends 3 units per detent,
         // so ~1.2% of the recording per click — a 7 s recording moves
@@ -5389,8 +5382,8 @@ namespace chompi
         bool sample_vol_dirty_ = false;
         uint32_t sample_vol_change_time_ = 0;
         KidLoopState prev_loop_state_ = KidLoopState::EMPTY;
-        uint32_t auto_beat_seen_ = 0;   // controls-31: auto beat flash
-        uint32_t beat_flash_until_ = 0;
+        uint32_t vol_show_until_ = 0;   // controls-82: master volume lit until then
+        static const uint32_t kVolShowMs = 1000; // ...this long after the last turn
         bool prev_temp_recording_ = false; // for the new-sample reset
         bool yellow_holding_ = false;     // yellow is down (controls-41: a 1 s hold records the song)
         bool yellow_song_hold_ = false;   // ...and the hold has started the song
@@ -5439,7 +5432,10 @@ namespace chompi
         uint32_t reopen_blink_start_ = 0, reopen_blink_until_ = 0;
         uint32_t bring_flash_until_ = 0;  // controls-79: CHOMPI blinks blue on a sound brought back
         static constexpr uint32_t kBringFlashMs = 1000;
-        static constexpr uint32_t kReopenBlinkMinMs = 500;
+        int bring_key_ = -1;              // controls-82: the key a sound came back from blinks blue with CHOMPI
+        // controls-82 (Steve Dec 18: "restored loop should blink green for a
+        // moment"): a reopened loop's key blinks for a second, like a sound's.
+        static constexpr uint32_t kReopenBlinkMinMs = kBringFlashMs;
         uint32_t seen_reopen_count_ = 0;
         // controls-33 (Dec 5, Steve: "yea with 1,2,4,5"): the verb is on
         // CHOMPI (one tap = bring here, two = send out), the noun is the key.

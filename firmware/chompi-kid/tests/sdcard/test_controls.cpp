@@ -416,6 +416,7 @@ static void RecordWith(float (*g)(uint64_t), int ms);
 static bool Blue(const float* c);
 // controls-32: an unsaved take breathes CHOMPI blue (2 s): blue within a breath.
 static bool BlueSoon(const float* c);
+static bool DimWhite(const float* c);
 static const float* NoteLed(int midi); static int RedKeys(); // controls-43
 // controls-43 (Steve Dec 9: "going back to plain white"): the note guide is one white key.
 static bool GuideWhite(const float* c){ return c && c[0] > .5f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; }
@@ -782,14 +783,13 @@ static void Knobs(){
   Check(!eng->SlotHasRecording(0) && eng->TempWaiting(), "per-key: the next take replaces it, still kept nowhere");
   KeepOn(0); Wait(2500);
   Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0, "per-key: CHOMPI, then a 1 s hold keeps it on the pad (and it stays on CHOMPI)");
-  { const float* ch = led_pth[KidPage::kPthChompi]; int off=0;
-    for(int i=0;i<1200;i++){ Wait(1); if(!Blue(ch)) off++; }
-    Check(off == 0, "per-key: once kept, CHOMPI stops blinking (solid blue)"); }
+  { const float* ch = led_pth[KidPage::kPthChompi]; Wait(1200);
+    Check(Dark(ch), "per-key: once kept, CHOMPI goes dark: its sound is saved (controls-82)"); }
   Wait(6000);
   const float* glow = led_smt[KidPage::led_map[Key(12)]];
   const float* kept = led_smt[KidPage::led_map[Key(0)]];
   Check(glow[0] == 0.f && glow[1] == 0.f && glow[2] == 0.f, "per-key: an empty pad is dark");
-  Check(kept[2] > 0.f && kept[0] == 0.f, "per-key: a pad with a sound is lit blue, without tapping CHOMPI");
+  Check(DimWhite(kept), "per-key: a pad with a sound is dim white, even the one CHOMPI's sound came from (controls-82)");
   Record(1300); Wait(2500); KeepOn(1); Wait(2500);
   Check(eng->SlotHasRecording(1) && eng->GetTempOrigin() == 1, "per-key: the next take kept on the next empty pad");
   Tap(CHOMPI); Wait(450);
@@ -925,15 +925,18 @@ static void PickBlink(){
   const float* right = led_smt[KidPage::led_map[page->white_swid_[14]]];
   Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(20); // controls-41: brought on the release
   bool passed = false;
-  int blue_off = 0;
-  for(int i = 20; i < 900; i++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true; if(Dark(c)) blue_off++; }
+  int blue_off = 0, key_blue = 0, key_off = 0;
+  const float* k3 = led_smt[KidPage::led_map[Key(3)]];
+  for(int i = 20; i < 900; i++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true; if(Dark(c)) blue_off++;
+    if(Blue(k3)) key_blue++; else if(Dark(k3)) key_off++; }
   Check(blue_off > 100, "controls-79: CHOMPI blinks blue as the sound comes back");
+  Check(key_blue > 100 && key_off > 100, "controls-82 (Steve: \"same with samples (but blue and chompi)\"): its key blinks blue with CHOMPI");
   Wait(300);
   Check(eng->GetTempOrigin() == 3 && !passed, pk ? "per-key: its sound comes to CHOMPI, nothing runs along the keys"
                                                  : "its sound comes to CHOMPI, nothing runs along the keys");
   // controls-79 (Steve Dec 16: "when restoring, chompi should flash blue
   // for a sample"): it blinks blue for a second, then holds steady.
-  Check(Blue(c), "CHOMPI blue, holding the sound");
+  Check(Dark(c) && !Blue(k3), "then CHOMPI and the key settle: CHOMPI dark, its sound saved (controls-82)");
   }
 }
 
@@ -954,7 +957,7 @@ static void KeepLights(){
   Check(!passed, "no light runs along the keys");
   Check(offs >= 3 && ons >= 3, "controls-68: still held, the key blinks blue from the press (the save registers at once)");
   Release(Key(5)); Wait(1500);
-  Check(Blue(c) && eng->GetTempOrigin() == 5 && eng->SlotHasRecording(5) && !Blue(k), "once written, it looks like any key with a sound; CHOMPI blue, the sound still on it");
+  Check(Dark(c) && eng->GetTempOrigin() == 5 && eng->SlotHasRecording(5) && !Blue(k), "once written, it looks like any key with a sound; CHOMPI dark (saved, controls-82), the sound still on it");
   // Over a lit key: it drains over the 2 s hold; let go early and it
   // snaps back (controls-51).
   Record(1300); Wait(2500);
@@ -994,7 +997,7 @@ static void KeepLights(){
   PowerOn(true);
   Record(1200); KeepOn(0); Wait(5000);
   const float* p = led_smt[KidPage::led_map[Key(0)]];
-  Check(eng->SlotHasRecording(0) && p[2] > .9f && p[0] == 0.f, "per-key: afterwards the pad stays lit, blue as the picked sound");
+  Check(eng->SlotHasRecording(0) && DimWhite(p), "per-key: afterwards the pad stays lit, dim white like any key with a sound (controls-82)");
   // A failed write still flashes red.
   PowerOn(false);
   Record(1200);
@@ -1579,7 +1582,7 @@ static void Controls16(){
     for(int i=0;i<3100;i++){ Wait(1); if(!(i%30) && fabsf(led_pth[KidPage::kPthVol][0]-v0) > .05f) wh++; }
     Check(wh==0, "controls-76: the volume knob held 3 s: no fill, no reset flash");
     Release(KNOB6_SW); Wait(600); }
-  { Press(KNOB6_SW); Wait(300); Turn(5, 3); Wait(900); int fl = 0; float last = led_pth[KidPage::kPthVol][0];
+  { Press(KNOB6_SW); Wait(300); Turn(5, 3); Wait(1100); int fl = 0; float last = led_pth[KidPage::kPthVol][0];
     for(int i=0;i<300;i++){ Wait(1); if(fabsf(led_pth[KidPage::kPthVol][0]-last) > .05f) fl++; last = led_pth[KidPage::kPthVol][0]; }
     Check(fl == 0, "a knob turned while held doesn't blink (no reset)"); }
   Release(KNOB6_SW); Wait(50);
@@ -1675,7 +1678,7 @@ static void SilentLoop(){
   }
   // Restore still works until a new recording: hold yellow, tap the key.
   ToggleLayers({0}); Wait(240);
-  Check(eng->GetLoopLayersOn() == 1 && LoopHeard() && led_pth[KidPage::kPthPlay][1] > .5f, "a layer turned back on: the loop is back, lights and all");
+  Check(eng->GetLoopLayersOn() == 1 && LoopHeard() && !eng->IsLoopSilent(), "a layer turned back on: the loop is back");
   Wait(450); Tap(LOOP); Wait(100); Press(Key(10)); Wait(100); Release(Key(10)); Wait(300); Tap(LOOP); Wait(300);
   Check(!eng->IsLoopSilent() && page->loop_picked_ && eng->GetLoopLayerCount() == 2, "a layer recorded on it puts the knobs back on the loop");
 }
@@ -1710,7 +1713,8 @@ static void LoopOrSound(){
   Check(c[2] < .01f && c[1] < .01f && yhi > .6f, "yellow is lit; CHOMPI dark while the loop plays (controls-52)");
   Record(1300);
   Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound recorded: CHOMPI blue, the knobs edit it");
-  Check(YellowLow() < .25f, "and yellow dims");
+  { float yh = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); yh = fmaxf(yh, y[1]); } (void)YellowLow;
+    Check(yh > .6f, "and yellow keeps its one green (controls-82: no dimming when CHOMPI has the knobs)"); }
   Turn(1,3); Wait(100);
   Check(page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::TEMP, "and the trim display shows it");
   // controls-46: the take stopped the loop, and letting go brought it back.
@@ -1804,10 +1808,9 @@ static void PerKeyStraight(){
   Wait(2500);
   Check(!eng->SlotHasRecording(0) && !FileExists("key_1.wav") && eng->TempWaiting() && BlueSoon(c), "the take waits on CHOMPI (blue), nothing saved");
   KeepOn(0);
-  bool blink=false; for(int i=0;i<1200;i++){ Wait(1); if(Blue(k0)) blink=true; }
-  Wait(1500);
-  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("key_1.wav") && blink, "CHOMPI, then a 1 s hold keeps it on the pad, and it stays on CHOMPI (controls-24)");
-  Check(eng->GetTempOrigin() == 0 && Blue(k0), "the pad is lit blue, the sound on CHOMPI");
+  Wait(2700);
+  Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("key_1.wav"), "CHOMPI, then a 1 s hold keeps it on the pad, and it stays on CHOMPI (controls-24)");
+  Check(eng->GetTempOrigin() == 0 && DimWhite(k0), "the pad is dim white like any key with a sound, the sound on CHOMPI (controls-82)");
   { Press(Key(3)); Wait(100); bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target>0.f) any=true; Release(Key(3)); Wait(400);
     Check(!any, "empty pads stay silent"); }
   Record(1300); Wait(2500); KeepOn(1); Wait(2500);
@@ -2565,7 +2568,7 @@ static void AutoBeat(){
   Wait(1000);
   printf("  first take: loop %.3f s, beat %.3f s, straightened %u\n", eng->loop_.Length() / sr, eng->loop_bf_ / sr, eng->GetAutoBeatCount() - c0);
   Check(eng->IsLoopPlaying() && eng->GetAutoBeatCount() == c0 + 1, "a wobbly first take is put on the beat when it closes");
-  Check(flash, "yellow flashes bright green when it does");
+  Check(!flash, "controls-82 (Steve: \"Drop 3\"): yellow doesn't flash when it does");
   { const int16_t* m = eng->loop_.mem;
     const int d0 = AbOnset(m, 0, 4800, 300);
     const int a = AbOnset(m, (size_t)(.55f * sr), (size_t)(.72f * sr), 300) - d0;
@@ -2767,7 +2770,7 @@ static void Controls40(){
   Wait(300);
   { float lo = 1.f; for(int i = 0; i < 1000; i++){ Wait(1); lo = fminf(lo, y[0]); }
     Turn(0, 1); Wait(20);
-    Check(lo < .1f && y[0] > .5f && y[2] > .5f, "turning knob 1 (resting) flashes yellow white"); }
+    Check(lo < .1f && y[0] < .1f, "controls-82 (Steve: \"Drop 7\"): turning knob 1 (resting) shows nothing on yellow"); }
   Wait(400);
   { Tap(CHOMPI); Tap(Key(20)); Wait(2000); // CHOMPI empty, the sample has nothing
     Wait(3500); }
@@ -2973,7 +2976,7 @@ static void LoopSend(){
     for(int i = 0; i < 1200; i++){ Wait(1); if(c[1] > .01f && c[1] < .99f) crisp = false; const bool on = c[1] > .5f; if(on != was) flips++; was = on;
       yr = fminf(yr, y[1]); ymax = fmaxf(ymax, y[1]); }
     Check(crisp && flips >= 2 && c[2] < .01f, "CHOMPI blinks green, crisp and quick");
-    printf("  yellow %.3f to %.3f\n", yr, ymax); Check(yr > .01f && ymax < .5f, "yellow keeps its loop light, no blink"); }
+    printf("  yellow %.3f to %.3f\n", yr, ymax); Check(yr > .01f && ymax < .75f, "yellow keeps its loop light, no blink"); }
   Wait(1200);
   Check(page->now_ < page->select_armed_until_ && page->send_loop_, "2.4 s after the tap, still open");
   Hold(Key(10), 1100);
@@ -4319,14 +4322,14 @@ static void Controls74(){
   Tap(KNOB5_SW); Wait(500);
   Check(fabsf(eng->GetLoopSpeedMagnitude() - 1.f) < 1e-3f, "(a purple tap: normal speed)");
   // The volume light under held blue: green, at the loop's volume.
-  Check(White(led_pth[KidPage::kPthVol]), "the volume light is white (master)");
+  Check(Dark(led_pth[KidPage::kPthVol]), "the volume light is dark at rest (controls-82)");
   Press(PLAY); Wait(100); Turn(5, -10); Wait(60);
   const float g1 = led_pth[KidPage::kPthVol][1];
   Check(GreenOnly(led_pth[KidPage::kPthVol]), "hold blue: the volume light turns green");
   Turn(5, 10); Wait(60);
   Check(GreenOnly(led_pth[KidPage::kPthVol]) && led_pth[KidPage::kPthVol][1] > g1 + .05f, "and it brightens as the loop gets louder");
   Release(PLAY); Wait(200);
-  Check(White(led_pth[KidPage::kPthVol]), "let go of blue: white again");
+  Check(Dark(led_pth[KidPage::kPthVol]), "let go of blue: dark again (controls-82)");
   // A held key keeps the layer open: the sound isn't cut a bar after the press.
   PowerOn(false);
   Turn(2, -100);
@@ -4880,6 +4883,44 @@ static void Controls82NoTrim(){
   const float s0 = page->enc_values_[1];
   Turn(1, 5); Wait(100);
   Check(page->enc_values_[1] > s0 && same(), "knob 2 trims the take, the layer untouched");
+}
+// controls-82 (Steve Dec 18, light audit): blue dark unless held, the
+// volume knob lit only while turned, and a restored loop's key blinking
+// green for a second.
+static bool GreenOnly(const float* c);
+static void Controls82Lights(){
+  printf("--- controls-82: lights only for a reason ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetLoopBars(2);
+  const float* b = led_pth[KidPage::kPthPlay];
+  const float* v = led_pth[KidPage::kPthVol];
+  const float* y = led_pth[KidPage::kPthLoop];
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying() && Dark(b), "a loop playing: blue is dark (\"dark too\")");
+  Press(PLAY); Wait(100);
+  Check(GreenOnly(b), "blue held: green");
+  Release(PLAY); Wait(200);
+  Check(Dark(b) && Dark(v), "let go: blue dark, the volume knob dark");
+  Turn(5, 1); Wait(50);
+  Check(White(v), "the volume knob turned: white for a moment");
+  Wait(1200);
+  Check(Dark(v), "then dark again");
+  KeepLoopOn(6); Wait(3000);
+  { float yl = 1.f, yh = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); yl = fminf(yl, y[1]); yh = fmaxf(yh, y[1]); }
+    Check(yh - yl < .02f && yh > .5f, "a kept loop: yellow one steady green"); }
+  Record(600);
+  { float yl = 1.f, yh = 0.f; for(int i = 0; i < 1000; i++){ Wait(1); yl = fminf(yl, y[1]); yh = fmaxf(yh, y[1]); }
+    Check(eng->TempWaiting() && yh - yl < .02f && yh > .5f, "a take on CHOMPI: yellow the same green (no dimmer level)"); }
+  Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(2000); // CHOMPI emptied
+  Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopEmpty(), "(the loop cleared)");
+  const float* k6 = led_smt[KidPage::led_map[Key(6)]];
+  Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6));
+  int on = 0, off = 0, last_on = -1;
+  for(int i = 0; i < 1600; i++){ Wait(1); if(GreenOnly(k6)){ on++; last_on = i; } else if(Dark(k6)) off++; }
+  printf("  key: green %d ms, dark %d ms, last green at %d ms\n", on, off, last_on);
+  Check(on > 300 && off > 200 && last_on > 600, "the restored loop's key blinks green for about a second (\"for a moment\")");
 }
 static std::vector<float> voice81, beat81;
 static uint32_t v81r = 12345;
@@ -5493,6 +5534,7 @@ int main(){
   if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81R")){ Controls81Repeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY82L")){ Controls82Lights(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82N")){ Controls82NoTrim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82H")){ Controls82SungHold(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81P")){ LoopPads(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5556,7 +5598,7 @@ int main(){
 #if KID_LAYER_TRIM
   Controls81Dark(); Controls81Jump(); Controls81Repeat();
 #endif
-  Controls81Sung(); Controls81Echo(); Controls81Save(); Controls82SungHold(); Controls82NoTrim();
+  Controls81Sung(); Controls81Echo(); Controls81Save(); Controls82SungHold(); Controls82NoTrim(); Controls82Lights();
   Layers45();
   Controls46();
   TrimLights();
