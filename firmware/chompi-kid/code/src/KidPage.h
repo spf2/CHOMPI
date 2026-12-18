@@ -4352,10 +4352,24 @@ namespace chompi
                 // loop's key is a sound, and a tap on it plays that sound.)
                 // The pad whose sound is on CHOMPI is blue, with CHOMPI
                 // (controls-24: blue means on the workbench).
-                // controls-82 (Steve Dec 18, light audit: "make it dark"; his
-                // "Save window only"): the key CHOMPI's sound came from is
-                // blue only in the save window, white like the others here.
+                // controls-83 (Steve Dec 18: "when i tap chompi and then a
+                // sample key ... it just blinks but doesn't seem to do
+                // anything. shouldn't it select that key for editing and turn
+                // it blue?"; his "the sample under edit should be blue"): the
+                // key whose sound is on CHOMPI stays blue as long as it's
+                // there, as CHOMPI shows it: steady and dim while it's as
+                // kept, breathing once it's changed. (This undoes controls-82's
+                // "blue only in the save window" at rest.)
                 DrawTakePad(UnsavedBreath()); // in step with CHOMPI
+                {
+                    const int eo = engine_->GetTempOrigin();
+                    if(TakePad() < 0 && engine_->TempWaiting() && eo >= 0 && eo < 25
+                       && slot_swid_[eo] != 0 && engine_->SlotHasRecording(eo))
+                    {
+                        const float lv = ChompiUnsaved() ? UnsavedBreath() : kChompiSaved;
+                        SetSmtLedFloat(led_map[slot_swid_[eo]], kSampleR * lv, kSampleG * lv, kSampleB * lv);
+                    }
+                }
             }
             if(!armed && !show_layers)
                 DrawTimingDisplay();

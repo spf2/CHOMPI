@@ -801,7 +801,7 @@ static void Knobs(){
   const float* glow = led_smt[KidPage::led_map[Key(12)]];
   const float* kept = led_smt[KidPage::led_map[Key(0)]];
   Check(glow[0] == 0.f && glow[1] == 0.f && glow[2] == 0.f, "per-key: an empty pad is dark");
-  Check(DimWhite(kept), "per-key: a pad with a sound is dim white, even the one CHOMPI's sound came from (controls-82)");
+  Check(DimBlue(kept), "per-key: the pad CHOMPI's sound came from is dim blue while it's there (controls-83)");
   Record(1300); Wait(2500); KeepOn(1); Wait(2500);
   Check(eng->SlotHasRecording(1) && eng->GetTempOrigin() == 1, "per-key: the next take kept on the next empty pad");
   Tap(CHOMPI); Wait(450);
@@ -1009,7 +1009,7 @@ static void KeepLights(){
   PowerOn(true);
   Record(1200); KeepOn(0); Wait(5000);
   const float* p = led_smt[KidPage::led_map[Key(0)]];
-  Check(eng->SlotHasRecording(0) && DimWhite(p), "per-key: afterwards the pad stays lit, dim white like any key with a sound (controls-82)");
+  Check(eng->SlotHasRecording(0) && DimBlue(p), "per-key: afterwards the pad stays lit, dim blue while its sound is on CHOMPI (controls-83)");
   // A failed write still flashes red.
   PowerOn(false);
   Record(1200);
@@ -1832,7 +1832,7 @@ static void PerKeyStraight(){
   KeepOn(0);
   Wait(2700);
   Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0 && FileExists("key_1.wav"), "CHOMPI, then a 1 s hold keeps it on the pad, and it stays on CHOMPI (controls-24)");
-  Check(eng->GetTempOrigin() == 0 && DimWhite(k0), "the pad is dim white like any key with a sound, the sound on CHOMPI (controls-82)");
+  Check(eng->GetTempOrigin() == 0 && DimBlue(k0), "the pad is dim blue: its sound is on CHOMPI (controls-83)");
   { Press(Key(3)); Wait(100); bool any=false; for(auto& v: eng->voices_) if(v.active && v.env_target>0.f) any=true; Release(Key(3)); Wait(400);
     Check(!any, "empty pads stay silent"); }
   Record(1300); Wait(2500); KeepOn(1); Wait(2500);
@@ -2141,6 +2141,32 @@ static void LoopPads(){
     Tap(Key(6)); Wait(600);
     Check(eng->GetLoopLayerCount() == n && eng->IsLoopPlaying() && eng->LoopUnkept() && eng->GetTempOrigin() == 5 && LoopOnKey(6),
           "a quick tap on a lit key in that window: nothing; the loop, CHOMPI and the key stay as they were"); }
+}
+
+// controls-83 (Steve Dec 18: "shouldn't it select that key for editing and
+// turn it blue?"): per-key, the key whose sound is on CHOMPI stays blue while
+// it's there: steady and dim as kept, breathing once changed.
+static void EditKeyBlue(){
+  printf("--- per-key: the key whose sound is on CHOMPI stays blue ---\n");
+  PowerOn(true);
+  Record(1200); KeepOn(3); Wait(3000);
+  Record(1200); KeepOn(7); Wait(3000);
+  ClearWaiting(); Wait(3000);
+  const float* k3 = led_smt[KidPage::led_map[Key(3)]];
+  const float* k7 = led_smt[KidPage::led_map[Key(7)]];
+  const float* c = led_pth[KidPage::kPthChompi];
+  Check(!eng->TempWaiting() && DimWhite(k3) && DimWhite(k7), "(CHOMPI empty: both keys dim white)");
+  Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(3500);
+  { float lo = 9.f, hi = 0.f; bool blue = true;
+    for(int i = 0; i < 2000; i++){ Wait(1); lo = fminf(lo, k3[2]); hi = fmaxf(hi, k3[2]); blue = blue && DimBlue(k3); }
+    Check(eng->GetTempOrigin() == 3 && blue && hi - lo < .02f, "CHOMPI, then key 3: key 3 stays steady dim blue (the sound under edit)");
+    Check(DimWhite(k7) && DimBlue(c), "the other key dim white; CHOMPI dim blue with it"); }
+  Turn(1, 10); Wait(200);
+  { float lo = 9.f, hi = 0.f; bool blue = true;
+    for(int i = 0; i < 2100; i++){ Wait(1); lo = fminf(lo, k3[2]); hi = fmaxf(hi, k3[2]); blue = blue && k3[0] == 0.f && k3[1] < k3[2]; }
+    Check(blue && hi - lo > .2f, "changed: key 3 breathes blue with CHOMPI"); }
+  ClearWaiting(); Wait(3000);
+  Check(!eng->TempWaiting() && DimWhite(k3), "CHOMPI emptied: key 3 white again");
 }
 
 // controls-83 (Steve Dec 18: "if you're playing a loop and hold down chompi
@@ -5702,6 +5728,7 @@ int main(){
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY83E")){ EditKeyBlue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83B")){ HoldBeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83")){ LongLoopKey(); LoopPads(); LoopKeys(); LoopSend(); Controls82Lights(); LayerFx(); LayerVol(); Layers45(); LoopFade(); Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5777,6 +5804,7 @@ int main(){
   NoUndo();
   PerKeyStraight();
   Controls32();
+  EditKeyBlue();
   HoldBeat();
   LongLoopKey();
   LoopPads();
