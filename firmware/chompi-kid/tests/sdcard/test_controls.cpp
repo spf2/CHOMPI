@@ -1235,8 +1235,10 @@ static void Autotune(){
   Tap(CHOMPI); Tap(Key(3)); Wait(200);
   Tap(CHOMPI); Tap(Key(5)); Wait(200);
   Check(fabsf(page->enc_values_[0] - turned) < 1e-4f, "a kept sound keeps where he turned it");
-  Tap(KNOB1_SW); Wait(20);
-  { const bool flash = White(led_pth[KidPage::kPthKnob1]); Wait(400);
+  Tap(KNOB1_SW);
+  // The flash blinks (80 ms white, 80 ms dark), so look across its start.
+  bool k1white = false; for(int i = 0; i < 40; i++){ Wait(1); if(White(led_pth[KidPage::kPthKnob1])) k1white = true; }
+  { const bool flash = k1white; Wait(380);
     Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f && !eng->GetReverse() && flash,
           "a tap on knob 1 puts it back in tune, with a short flash"); }
   Check(!White(led_pth[KidPage::kPthKnob1]), "(the flash is short)");
@@ -4333,14 +4335,14 @@ static void Controls74(){
   Tap(KNOB5_SW); Wait(500);
   Check(fabsf(eng->GetLoopSpeedMagnitude() - 1.f) < 1e-3f, "(a purple tap: normal speed)");
   // The volume light under held blue: green, at the loop's volume.
-  Check(Dark(led_pth[KidPage::kPthVol]), "the volume light is dark at rest (controls-82)");
+  Check(White(led_pth[KidPage::kPthVol]), "the volume light is white at rest (controls-82, Steve: \"volume should be white\")");
   Press(PLAY); Wait(100); Turn(5, -10); Wait(60);
   const float g1 = led_pth[KidPage::kPthVol][1];
   Check(GreenOnly(led_pth[KidPage::kPthVol]), "hold blue: the volume light turns green");
   Turn(5, 10); Wait(60);
   Check(GreenOnly(led_pth[KidPage::kPthVol]) && led_pth[KidPage::kPthVol][1] > g1 + .05f, "and it brightens as the loop gets louder");
   Release(PLAY); Wait(200);
-  Check(Dark(led_pth[KidPage::kPthVol]), "let go of blue: dark again (controls-82)");
+  Check(White(led_pth[KidPage::kPthVol]), "let go of blue: white again (controls-82)");
   // A held key keeps the layer open: the sound isn't cut a bar after the press.
   PowerOn(false);
   Turn(2, -100);
@@ -4978,11 +4980,21 @@ static void Controls82Lights(){
   Press(PLAY); Wait(100);
   Check(GreenOnly(b), "blue held: green");
   Release(PLAY); Wait(200);
-  Check(Dark(b) && Dark(v), "let go: blue dark, the volume knob dark");
+  Check(Dark(b) && White(v), "let go: blue dark, the volume knob white");
+  // controls-82 (Steve Dec 18: "volume should be white and vary brightness
+  // based on how strong volume is"): always white, brighter when louder,
+  // still clearly lit at the quietest step, dark only at zero.
+  const float mv0 = page->master_vol_;
+  { const float v0 = v[0]; Turn(5, -30); Wait(50); const float v1 = v[0]; Turn(5, 30); Wait(50);
+    (void)v0;
+    Check(White(v) && v[0] > v1 + .02f, "louder: the white is brighter"); }
+  Turn(5, -200); Wait(50);
+  Check(Dark(v), "volume at zero: dark");
   Turn(5, 1); Wait(50);
-  Check(White(v), "the volume knob turned: white for a moment");
-  Wait(1200);
-  Check(Dark(v), "then dark again");
+  Check(v[0] > .2f && v[0] < .4f && fabsf(v[0] - v[2]) < .01f, "the quietest step: still clearly lit white");
+  Turn(5, 200); Wait(50);
+  Check(White(v) && v[0] > .9f, "full volume: full white");
+  page->enc_values_[5] = mv0; page->ApplyKnob(5); Wait(50); // back where it was
   KeepLoopOn(6); Wait(3000);
   { float yl = 1.f, yh = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); yl = fminf(yl, y[1]); yh = fmaxf(yh, y[1]); }
     Check(yh - yl < .02f && yh > .5f, "a kept loop: yellow one steady green"); }

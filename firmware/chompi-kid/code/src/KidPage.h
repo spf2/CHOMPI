@@ -1338,7 +1338,6 @@ namespace chompi
                 enc_values_[5] = maxv > 1.f ? daisysp::fclamp(enc_values_[5] + (float)turns * .01f, 0.f, maxv)
                                             : VolStep(enc_values_[5], turns);
                 ApplyKnob(5);
-                vol_show_until_ = daisy::System::GetNow() + kVolShowMs; // controls-82
                 return true;
             }
             if(encoderID == 4)
@@ -5111,16 +5110,17 @@ namespace chompi
                 const float br = kRingFloor + (1.f - kRingFloor) * vol;
                 SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
             }
-            else if((int32_t)(vol_show_until_ - now_) > 0) // MASTER, just turned
+            else
             {
-                // controls-82 (Steve Dec 18, light audit: "make it dark"):
-                // master volume shows only while it's turned, white as loud
-                // as it is; otherwise the knob is dark.
-                const float br = kRingFloor + (1.f - kRingFloor) * vol;
+                // controls-82 (Steve Dec 18: "volume should be white and vary
+                // brightness based on how strong volume is"; this undoes
+                // the light audit's "make it dark"): master volume is white
+                // at all times, as bright as it is loud, still clearly lit
+                // at the quietest step; dark only at zero.
+                const float mv = daisysp::fclamp(master_vol_, 0.f, 1.f);
+                const float br = mv <= 0.f ? 0.f : kVolFloor + (1.f - kVolFloor) * mv;
                 SetPthLedFloat(kPthVol, br, br, br); // white = master
             }
-            else
-                SetPthLedFloat(kPthVol, 0.f, 0.f, 0.f);
 
             // controls-76: no knob resets on a hold now, so no reset fill.
 
@@ -5146,7 +5146,11 @@ namespace chompi
             {
                 if(now_ >= reset_flash_until_[k])
                     continue;
-                const uint32_t el = now_ + reset_flash_len_[k] - reset_flash_until_[k];
+                // A flash set from a press handler can start a moment after
+                // this frame's now_: count it from 0 then, not from a
+                // wrapped-round number (whose blink phase was a coin toss).
+                const uint32_t left = reset_flash_until_[k] - now_;
+                const uint32_t el = left >= reset_flash_len_[k] ? 0u : reset_flash_len_[k] - left;
                 const float w = (el / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
                 if(k == 4)
                 {
@@ -5231,6 +5235,7 @@ namespace chompi
         // CHOMPI, yellow, blue
         static constexpr float kBreathMin = .1f;     // an unsaved take breathing (CHOMPI and its pad): dimmest point
         static constexpr float kBreathMax = 1.f;     // ...and brightest point (2 s a breath)
+        static constexpr float kVolFloor = .25f;     // controls-82: the master volume's white at its quietest step
         static constexpr float kLiveFloor = .4f;     // controls-82: a live knob at rest (trims untrimmed, knob 4 dry): clearly lit
         static constexpr float kChompiSaved = .4f;   // controls-82: CHOMPI's steady blue with a saved sound on it
         static constexpr float kUnfocusedDim = .25f; // CHOMPI's blue while the loop has the knobs (controls-34)
@@ -5404,8 +5409,6 @@ namespace chompi
         bool sample_vol_dirty_ = false;
         uint32_t sample_vol_change_time_ = 0;
         KidLoopState prev_loop_state_ = KidLoopState::EMPTY;
-        uint32_t vol_show_until_ = 0;   // controls-82: master volume lit until then
-        static const uint32_t kVolShowMs = 1000; // ...this long after the last turn
         bool prev_temp_recording_ = false; // for the new-sample reset
         bool yellow_holding_ = false;     // yellow is down (controls-41: a 1 s hold records the song)
         bool yellow_song_hold_ = false;   // ...and the hold has started the song
