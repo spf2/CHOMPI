@@ -4681,10 +4681,12 @@ namespace chompi
                 // controls-52 (Steve Dec 14: CHOMPI blue "seems irrelevant
                 // while a loop plays"): off while the loop is heard, unless
                 // its sound is unsaved (then it still breathes).
-                // controls-82 (Steve Dec 18, light audit: "make it dark"):
-                // a saved sound on CHOMPI is dark; it breathes only while
-                // unsaved (10% to full, controls-80).
-                const float lv = ChompiUnsaved() ? UnsavedBreath() : 0.f;
+                // controls-82 (Steve Dec 18: "probably that was a mistake.
+                // we want chompi lit (but dimmer) if there's a sound there
+                // you can start editing."): a saved sound on CHOMPI is a
+                // steady dim blue, loop or no loop; it breathes while
+                // unsaved (10% to full, controls-80); empty is dark.
+                const float lv = ChompiUnsaved() ? UnsavedBreath() : kChompiSaved;
                 SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
             }
 
@@ -4925,8 +4927,11 @@ namespace chompi
                 }
                 else
                 {
-                    const float a = kRingFloor + (1.f - kRingFloor) * enc_values_[1];
-                    const float d = kRingFloor + (1.f - kRingFloor) * enc_values_[2];
+                    // controls-82 (Steve Dec 18: "the trim knobs should be
+                    // lit too if they're active"): live knobs never sit
+                    // near dark; brighter as the fade grows.
+                    const float a = kLiveFloor + (1.f - kLiveFloor) * enc_values_[1];
+                    const float d = kLiveFloor + (1.f - kLiveFloor) * enc_values_[2];
                     // controls-80 (Steve Dec 17: "Do that"): the fades act
                     // on CHOMPI's sound, so blue like its trims, not cyan.
                     SetPthLedFloat(2, kSampleR * a, kSampleG * a, kSampleB * a); // attack
@@ -4982,7 +4987,10 @@ namespace chompi
                     else
                     {
                         // controls-78: blue, CHOMPI's sound's colour.
-                        const float c = kRingFloor + (1.f - kRingFloor) * enc_values_[1];
+                        // controls-82 (Steve Dec 18: "being live so you can
+                        // edit a sound means something"): clearly lit when
+                        // untrimmed, brighter the more is cut.
+                        const float c = kLiveFloor + (1.f - kLiveFloor) * enc_values_[1];
                         SetPthLedFloat(2, kSampleR * c, kSampleG * c, kSampleB * c);
                     }
                     if(end_past)
@@ -4990,20 +4998,32 @@ namespace chompi
                     else
                     {
                         // Brightness = how much is cut from the end.
-                        const float c = kRingFloor + (1.f - kRingFloor) * (1.f - enc_values_[2]);
+                        const float c = kLiveFloor + (1.f - kLiveFloor) * (1.f - enc_values_[2]);
                         SetPthLedFloat(3, kSampleR * c, kSampleG * c, kSampleB * c); // blue, like knob 2
                     }
                 }
             }
 
             // Knob 4 (FX): the dial's effect colour, how far into it =
-            // brightness; dry is dark (controls-51).
+            // brightness (controls-51).
+            // controls-82 (Steve Dec 18: "lit = live"): at dry it shows
+            // what a turn would act on, steady: blue for CHOMPI's sound (or
+            // the theremin), green for a loop layer. Dark only when a turn
+            // does nothing (nothing on CHOMPI, no theremin, no loop picked).
             {
                 float a[kFxPages];
                 int seg = -1;
                 float frac = 0.f;
                 FxDialAmounts(enc_values_[3], a, &seg, &frac);
-                if(seg < 0) { r = g = b = 0.f; }
+                const bool on_loop = engine_->FxBuf() >= 0;
+                const bool live = on_loop || engine_->TempWaiting() || SynthPicked();
+                if(!live) { r = g = b = 0.f; }
+                else if(seg < 0)
+                {
+                    const float l = kLiveFloor;
+                    if(on_loop) { r = kLoopR * l; g = kLoopG * l; b = kLoopB * l; }
+                    else { r = kSampleR * l; g = kSampleG * l; b = kSampleB * l; }
+                }
                 else FxColor(FxDial(seg).page, frac, &r, &g, &b);
             }
             SetPthLedFloat(4, r, g, b);
@@ -5211,6 +5231,8 @@ namespace chompi
         // CHOMPI, yellow, blue
         static constexpr float kBreathMin = .1f;     // an unsaved take breathing (CHOMPI and its pad): dimmest point
         static constexpr float kBreathMax = 1.f;     // ...and brightest point (2 s a breath)
+        static constexpr float kLiveFloor = .4f;     // controls-82: a live knob at rest (trims untrimmed, knob 4 dry): clearly lit
+        static constexpr float kChompiSaved = .4f;   // controls-82: CHOMPI's steady blue with a saved sound on it
         static constexpr float kUnfocusedDim = .25f; // CHOMPI's blue while the loop has the knobs (controls-34)
         static constexpr float kFocusedLoop = .7f;   // yellow's green while the loop has the knobs, before the beat pulse
         static constexpr float kUnfocusedLoop = .2f; // yellow's green while the loop plays but CHOMPI has the knobs

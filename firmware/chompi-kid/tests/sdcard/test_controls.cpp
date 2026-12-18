@@ -82,6 +82,9 @@ static void Tap(uint16_t id){
   if((id == LOOP || id == PLAY) && FirstTake()){ WaitTakeClose(); return; }
   Press(id); Wait(60); Release(id); Wait(60); }
 static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
+// controls-82 (Steve Dec 18: "we want chompi lit (but dimmer) if there's a
+// sound there you can start editing"): steady dim blue, about .4.
+static bool DimBlue(const float* c);
 static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
 // controls-42: amber = your mistake, red alone = recording or a fault.
 static bool Amber(const float* c){ return c[0] > .9f && c[1] > .3f && c[1] < .6f && c[2] == 0.f; }
@@ -784,7 +787,7 @@ static void Knobs(){
   KeepOn(0); Wait(2500);
   Check(eng->SlotHasRecording(0) && eng->GetTempOrigin() == 0, "per-key: CHOMPI, then a 1 s hold keeps it on the pad (and it stays on CHOMPI)");
   { const float* ch = led_pth[KidPage::kPthChompi]; Wait(1200);
-    Check(Dark(ch), "per-key: once kept, CHOMPI goes dark: its sound is saved (controls-82)"); }
+    Check(DimBlue(ch), "per-key: once kept, CHOMPI dim steady blue: its sound is saved, still there to edit (controls-82)"); }
   Wait(6000);
   const float* glow = led_smt[KidPage::led_map[Key(12)]];
   const float* kept = led_smt[KidPage::led_map[Key(0)]];
@@ -936,7 +939,7 @@ static void PickBlink(){
                                                  : "its sound comes to CHOMPI, nothing runs along the keys");
   // controls-79 (Steve Dec 16: "when restoring, chompi should flash blue
   // for a sample"): it blinks blue for a second, then holds steady.
-  Check(Dark(c) && !Blue(k3), "then CHOMPI and the key settle: CHOMPI dark, its sound saved (controls-82)");
+  Check(DimBlue(c) && !Blue(k3), "then CHOMPI and the key settle: CHOMPI dim blue, its sound saved (controls-82)");
   }
 }
 
@@ -957,7 +960,7 @@ static void KeepLights(){
   Check(!passed, "no light runs along the keys");
   Check(offs >= 3 && ons >= 3, "controls-68: still held, the key blinks blue from the press (the save registers at once)");
   Release(Key(5)); Wait(1500);
-  Check(Dark(c) && eng->GetTempOrigin() == 5 && eng->SlotHasRecording(5) && !Blue(k), "once written, it looks like any key with a sound; CHOMPI dark (saved, controls-82), the sound still on it");
+  Check(DimBlue(c) && eng->GetTempOrigin() == 5 && eng->SlotHasRecording(5) && !Blue(k), "once written, it looks like any key with a sound; CHOMPI dim blue (saved, controls-82), the sound still on it");
   // Over a lit key: it drains over the 2 s hold; let go early and it
   // snaps back (controls-51).
   Record(1300); Wait(2500);
@@ -1702,6 +1705,11 @@ static void LoopOrSound(){
   printf("--- the knobs follow what you just made: CHOMPI's sound or the loop (controls-34) ---\n");
   PowerOn(false);
   Record(1300); KeepOn(3); Wait(2500);
+  // controls-82 (Steve Dec 18: "the trim knobs should be lit too if they're
+  // active"): a saved sound on CHOMPI, so knobs 2 to 4 are live: lit blue.
+  Check(DimBlue(led_pth[KidPage::kPthChompi]) && led_pth[2][2] >= .39f && led_pth[3][2] >= .39f
+        && led_pth[2][0] < .01f && led_pth[3][0] < .01f && DimBlue(led_pth[4]),
+        "a saved sound on CHOMPI: CHOMPI dim blue, knobs 2 and 3 lit blue, knob 4 dim blue (all live)");
   Tap(LOOP); Tap(Key(3)); Wait(1500); Tap(LOOP); Wait(2000);
   const float* c = led_pth[KidPage::kPthChompi];
   const float* y = led_pth[KidPage::kPthLoop];
@@ -1710,7 +1718,10 @@ static void LoopOrSound(){
   Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE,
         "a loop just recorded: the knobs are on it (no trim), the sound stays on CHOMPI");
   float yhi = 0.f; for(int i = 0; i < 2000; i++){ Wait(1); yhi = fmaxf(yhi, y[1]); } // controls-41: an unsaved loop breathes
-  Check(c[2] < .01f && c[1] < .01f && yhi > .6f, "yellow is lit; CHOMPI dark while the loop plays (controls-52)");
+  Check(DimBlue(c) && yhi > .6f, "yellow is lit; CHOMPI dim blue: its saved sound is still there to edit (controls-82)");
+  Check(Dark(led_pth[2]) && Dark(led_pth[3]), "the loop has the knobs: knobs 2 and 3 dark (a turn does nothing)");
+  Check(led_pth[4][1] > .3f && led_pth[4][1] < .5f && led_pth[4][0] < .01f && led_pth[4][2] < .01f,
+        "knob 4 dry on the loop's newest layer: dim steady green (live)");
   Record(1300);
   Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound recorded: CHOMPI blue, the knobs edit it");
   { float yh = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); yh = fmaxf(yh, y[1]); } (void)YellowLow;
@@ -2292,9 +2303,9 @@ static void FxStack(){
   PowerOn(false);
   Record(1300); Wait(2500);
   Check(!page->loop_picked_ && page->enc_values_[3] == .5f && !eng->FxIsOn(), "(a take on CHOMPI, knob 4 dry)");
-  Check(led_pth[4][0] + led_pth[4][1] + led_pth[4][2] < .01f, "dry: knob 4's light is off");
+  Check(DimBlue(led_pth[4]), "dry: knob 4 dim steady blue, live on CHOMPI's sound (controls-82)");
   Turn(3, 9); Wait(100); // three clicks (ui.h: 3 units a click)
-  Check(!eng->FxIsOn() && led_pth[4][0] + led_pth[4][1] + led_pth[4][2] < .01f, "three clicks still dry: a dry spot to land on");
+  Check(!eng->FxIsOn() && DimBlue(led_pth[4]), "three clicks still dry: a dry spot to land on");
   Turn(3, 15); Wait(300);
   printf("  knob 4 after 8 clicks right: %.3f, warble %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxWarble));
   Check(eng->GetFxAmount(kFxWarble) > .1f && eng->GetFxAmount(kFxEcho) == 0.f, "a turn right: the warble comes in (controls-58)");
@@ -5543,7 +5554,7 @@ static void Controls63(){
   Check(SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f && eng->FxIsOn() && !KnobDark(),
         "after the save CHOMPI still holds the dry take, knob 4 still on the echo");
   ClearWaiting(); Wait(300);
-  Check(!eng->FxIsOn() && page->enc_values_[3] == .5f && KnobDark(), "emptying CHOMPI to the theremin: knob 4 dry");
+  Check(!eng->FxIsOn() && page->enc_values_[3] == .5f && DimBlue(led_pth[4]), "emptying CHOMPI to the theremin: knob 4 dry, dim blue (live on the theremin)");
   Record(1300); Wait(300); KeepOn(5); Wait(2500);
   Check(FileExists("key_4.wav") && !FileExists("key_4.dry"), "kept dry: just key_4.wav, it's its own original");
   DialTo(0, .6f); Wait(300); // an echo on CHOMPI's copy of key 3 ...
@@ -5553,8 +5564,8 @@ static void Controls63(){
   Tap(KNOB4_SW); Wait(300);
   Check(!eng->FxIsOn() && SameAsTemp(dryA), "a tap on knob 4: the original take, dry");
   Send(); Tap(Key(5)); Wait(600);
-  Check(eng->GetTempOrigin() == 5 && !eng->FxIsOn() && page->enc_values_[3] == .5f && KnobDark(),
-        "bringing a key kept dry: knob 4 dry");
+  Check(eng->GetTempOrigin() == 5 && !eng->FxIsOn() && page->enc_values_[3] == .5f && DimBlue(led_pth[4]),
+        "bringing a key kept dry: knob 4 dry, dim blue");
   Reboot(false);
   Send(); Tap(Key(3)); Wait(600);
   Check(eng->GetTempOrigin() == 3 && SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f,
