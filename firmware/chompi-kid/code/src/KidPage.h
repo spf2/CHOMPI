@@ -109,6 +109,13 @@
 #include "hardware.h"
 #include "temp_led_stuff.h"
 
+// controls-82 (Steve Dec 18: "Drop it for now"): knobs 2 and 3 on a loop
+// layer (start beat, repeat rate) are parked for a later level. 1 brings
+// them back.
+#ifndef KID_LAYER_TRIM
+#define KID_LAYER_TRIM 0
+#endif
+
 #pragma GCC push_options
 #pragma GCC optimize("Os")
 namespace chompi
@@ -890,6 +897,8 @@ namespace chompi
                     const bool ktap = KnobRelease(k, now);
                     if(ktap && TrimOnLoop())
                     {
+                        if(loop_held_) loop_peeled_ = true; // controls-82: still a gesture under blue
+#if KID_LAYER_TRIM
                         // controls-79: a tap under blue puts the layer's
                         // start (knob 2) or length (knob 3) back as played.
                         const int L = TrimLayer();
@@ -903,6 +912,7 @@ namespace chompi
                                 reset_flash_len_[k] = kTapFlashMs;
                             }
                         }
+#endif
                     }
                     else if(ktap)
                     {
@@ -1102,6 +1112,13 @@ namespace chompi
             }
             if((encoderID == 1 || encoderID == 2) && TrimOnLoop())
             {
+                // controls-82 (Steve Dec 18: "Drop it for now"): layer trim
+                // is parked. On a loop, knobs 2 and 3 do nothing and stay
+                // dark; layers keep the auto beat from when they were played.
+                // Under held blue the turn is still a gesture, so letting go
+                // of blue doesn't pause the loop.
+                if(loop_held_) loop_peeled_ = true;
+#if KID_LAYER_TRIM
                 // controls-79 (Steve Dec 16: "i think we mostly just want to
                 // change what bar it starts on?", "knob3 could be length",
                 // "Queue it for 79"): under held blue, knob 2 moves where the
@@ -1157,6 +1174,7 @@ namespace chompi
                         hit_jump_layer_ = L;
                     }
                 }
+#endif
                 return true;
             }
             if(encoderID == 1 || encoderID == 2)
@@ -4879,9 +4897,13 @@ namespace chompi
                 // loop"): under blue they trim a layer, so green.
                 // controls-81 (Steve Dec 17: "if not active, they should be
                 // dark"): each lit only when it can move the layer.
+#if KID_LAYER_TRIM
                 const int L = TrimLayer();
                 const float g2 = L >= 0 && engine_->CanMoveLayerStart(L) ? 1.f : 0.f;
                 const float g3 = L >= 0 && engine_->CanStepLayerRepeat(L) ? 1.f : 0.f;
+#else
+                const float g2 = 0.f, g3 = 0.f; // controls-82: layer trim parked
+#endif
                 SetPthLedFloat(2, kLoopR * g2, kLoopG * g2, kLoopB * g2);
                 SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
             }

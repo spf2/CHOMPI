@@ -904,9 +904,14 @@ static void LoopTrimReset(){
     // bars, never trim the loop's window.
     const int lb = eng->GetLayerLenBars(0);
     Turn(2, 20); Wait(100);
+#if KID_LAYER_TRIM
     Check(eng->GetLoopStartFrame() == 0 && eng->GetLayerLenBars(0) == lb && eng->GetLayerRepBeats(0) > 0, "knob 3 repeats the layer (controls-81), no trim");
     Tap(KNOB3_SW); Wait(100);
     Check(eng->GetLayerRepBeats(0) == 0 && eng->GetLayerLenBars(0) == lb, "(a tap: dry again)");
+#else
+    // controls-82 (Steve Dec 18: "Drop it for now"): layer trim parked.
+    Check(eng->GetLoopStartFrame() == 0 && eng->GetLayerLenBars(0) == lb && eng->GetLayerRepBeats(0) == 0, "controls-82: knob 3 leaves the loop and its layer alone");
+#endif
   }
 }
 
@@ -3977,6 +3982,7 @@ static void Layers53(){
   eng->StepLayerLength(1, -1); Wait(100);
   Check(eng->GetLayerLenBars(1) == 1 && eng->GetLayerBars(1) == 1 && eng->GetLoopLengthBars() == 2 && eng->IsLoopPlaying(),
         "a 1-bar window: the layer plays 1 bar (the loop stays 2)");
+#if KID_LAYER_TRIM
   // controls-80 (Steve Dec 17: "i also like moving to beats btw"): a beat
   // every 2 clicks.
   // controls-81 (Steve: "Add the jump to 81"): a beat every click.
@@ -3998,6 +4004,15 @@ static void Layers53(){
     Check(eng->GetLayerRepBeats(1) == 1 && amber > 20, "past every beat: knob 3 blinks amber"); }
   Tap(KNOB3_SW); Wait(100);
   Check(eng->GetLayerRepBeats(1) == 0 && eng->GetLayerLenBars(1) == 1, "a tap on knob 3: dry again");
+#else
+  { // controls-82 (Steve Dec 18: "Drop it for now"): under blue, knobs 2
+    // and 3 leave the picked layer alone and stay dark.
+    auto dark = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[1] == 0.f && c[2] == 0.f; };
+    Turn(1, -3); Turn(2, 6); Wait(100); Tap(KNOB2_SW); Tap(KNOB3_SW); Wait(100);
+    Check(eng->GetLayerStartBeat(1) == 0 && eng->GetLayerStartBar(1) == 0 && eng->GetLayerRepBeats(1) == 0 && eng->GetLayerLenBars(1) == 1,
+          "controls-82: under blue, knobs 2 and 3 leave the picked layer alone");
+    Check(dark(2) && dark(3), "controls-82: and their lights are dark"); }
+#endif
   eng->ResetLayerLength(1); Wait(100);
   Check(eng->GetLayerLenBars(1) == 2 && eng->GetLoopLengthBars() == 2, "(the take's own 2 bars, the loop back to 2)");
   { // Knob 1 under blue: the layer's pitch, not the bar count.
@@ -4833,6 +4848,39 @@ static void Controls81Dark(){
 // song", "Do the sung fix"): a rough male voice singing a tune (formants,
 // jittered pulses, vibrato, breath, consonants), as a whole-take pitch
 // usually misses, and a beatbox that must stay tape.
+// controls-82 (Steve Dec 18: "Drop it for now"): layer trim is parked.
+// On a loop, knobs 2 and 3 do nothing and stay dark (playing, paused, blue
+// held or not); on CHOMPI's own sound they still trim, blue.
+static void Controls82NoTrim(){
+  printf("--- controls-82: knobs 2/3 dead and dark on a loop ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetLoopBars(2);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying() && !eng->TempWaiting(), "(a 2-bar loop playing, nothing on CHOMPI)");
+  auto dark = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[1] == 0.f && c[2] == 0.f; };
+  auto same = [&](){ return eng->GetLayerStartBeat(0) == 0 && eng->GetLayerStartBar(0) == 0 && eng->GetLayerRepBeats(0) == 0 && eng->GetLayerLenBars(0) == 2; };
+  Check(dark(2) && dark(3), "knobs 2 and 3 dark on the playing loop");
+  Turn(1, 2); Turn(2, 3); Wait(30);
+  Check(same() && dark(2) && dark(3), "turning them: the layer stays, no blink, still dark");
+  Tap(KNOB2_SW); Tap(KNOB3_SW); Wait(400);
+  Check(same() && dark(2) && dark(3), "tapping them: nothing");
+  Press(PLAY); Wait(100); Turn(1, 2); Turn(2, 3); Wait(30);
+  Check(same() && dark(2) && dark(3), "blue held: still nothing, still dark");
+  Release(PLAY); Wait(200);
+  Check(eng->IsLoopPlaying(), "letting go of blue after the dead turns: the loop keeps playing");
+  Wait(450); Tap(PLAY); Wait(1500);
+  Check(eng->IsLoopPaused() && dark(2) && dark(3), "paused: dark");
+  Turn(1, 2); Wait(30);
+  Check(same() && dark(2), "and a turn does nothing");
+  Record(600);
+  Check(eng->TempWaiting(), "(a take on CHOMPI)");
+  auto bluish = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[2] > 0.f && c[2] > 2.f * c[1]; };
+  Check(bluish(2) && bluish(3), "a sound on CHOMPI: knobs 2 and 3 blue, on the sound");
+  const float s0 = page->enc_values_[1];
+  Turn(1, 5); Wait(100);
+  Check(page->enc_values_[1] > s0 && same(), "knob 2 trims the take, the layer untouched");
+}
 static std::vector<float> voice81, beat81;
 static uint32_t v81r = 12345;
 static float V81Rand(){ v81r = v81r * 1664525u + 1013904223u; return (float)(v81r >> 8) / 16777216.f; }
@@ -5170,6 +5218,7 @@ static void Controls78Trim(){
   Check(eng->GetLoopMaxBars() == 4, "Steve Dec 16 (\"Cap at 4 bars\"): a layer is at most 4 bars");
   Press(PLAY); Wait(100);
   eng->StepLayerLength(0, -1); Wait(100); // controls-81: a 1-bar window (knob 3 is the repeat now)
+#if KID_LAYER_TRIM
   { // controls-80 (Steve Dec 17: "at least flash amber if sample has moved
     // off the loop"): the take is one key at its start; 1 bar of it plays.
     auto amberOn = [&](int dir){ Turn(1, -dir); int a = 0;
@@ -5183,6 +5232,11 @@ static void Controls78Trim(){
     Check(eng->GetLayerStartBeat(0) == 1 && a2 > 20 && eng->GetLayerShare(0) < .2f,
           "on a beat: the key is outside the bar that plays, so knob 2 blinks amber");
     Wait(400); amberOn(1); Wait(400); amberOn(1); Wait(400); amberOn(1); Wait(400); }
+#else
+  // controls-82: the knobs are parked; the engine still keeps a start
+  // (an older loop's) with the loop, so set it there.
+  { float sh = 1.f; eng->MoveLayerStart(0, -1, &sh); for(int i = 0; i < 6; i++) eng->MoveLayerStart(0, 1, &sh); Wait(100); }
+#endif
   Release(PLAY); Wait(200);
   Check(eng->GetLayerStartBar(0) == 1 && eng->GetLayerLenBars(0) == 1 && eng->GetLayerBars(0) == 1 && eng->loop_.Length() == bar,
         "bar 2 only: the layer plays 1 bar and the loop shrinks to it");
@@ -5439,6 +5493,7 @@ int main(){
   if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81R")){ Controls81Repeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY82N")){ Controls82NoTrim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82H")){ Controls82SungHold(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81P")){ LoopPads(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81E")){ Controls81Echo(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5493,7 +5548,15 @@ int main(){
   SpeedGreen();
   LongTake();
   Song();
-  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); Controls80TrimLoop(); Controls80Knob1(); Controls80Sung(); Controls80Smack(); Controls81Dark(); Controls81Sung(); Controls81Jump(); Controls81Echo(); Controls81Repeat(); Controls81Save(); Controls82SungHold();
+  Bars44(); Layers53(); RecordClean54(); Boot55(); Boomy57(); Pause57(); RevStatic57(); Blink57(); Tap57(); Reverse57(); Align59(); Controls63(); Controls64(); Controls65(); Controls67(); Controls68(); Controls71(); Controls73(); Controls74(); Controls76(); Controls77Unsaved(); Controls77Breath(); Controls77Held(); Controls78Trim(); Controls79Tune(); Controls80Fx(); Controls80ChordSus(); Controls80Purple(); Controls80Yellow(); 
+#if KID_LAYER_TRIM
+  Controls80TrimLoop();
+#endif
+  Controls80Knob1(); Controls80Sung(); Controls80Smack();
+#if KID_LAYER_TRIM
+  Controls81Dark(); Controls81Jump(); Controls81Repeat();
+#endif
+  Controls81Sung(); Controls81Echo(); Controls81Save(); Controls82SungHold(); Controls82NoTrim();
   Layers45();
   Controls46();
   TrimLights();
