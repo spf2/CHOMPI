@@ -3704,6 +3704,18 @@ public:
         *ph = (float)(beats - (double)(uint32_t)beats);
         return true;
     }
+    // controls-84: where the playing loop is in its bar (4 beats), 0..1
+    // from each bar line. False with no beat.
+    inline bool GetLoopBarPhase(float* ph) const
+    {
+        if((loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::OVERDUBBING) || loop_bf_ == 0) return false;
+        double rel = (double)loop_pos_ - (double)loop_start_frame_;
+        if(rel < 0.) rel = 0.;
+        const double bars = rel / (4. * (double)loop_bf_);
+        *ph = (float)(bars - (double)(uint32_t)bars);
+        return true;
+    }
+    inline uint32_t GetLoopBeatMs() const { return (uint32_t)(loop_bf_ * 1000.f / sr_); }
     // Playhead position inside the loop's trim window, 0..1.
     inline float GetLoopPosition() const
     {

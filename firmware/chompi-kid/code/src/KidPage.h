@@ -3281,7 +3281,8 @@ namespace chompi
             TrimFileToKnobs(target, a, b, ss, se);
             return has;
         }
-        static constexpr float kTrimLitGain = 3.f; // controls-84: a third of the take = full
+        static constexpr float kTrimLitGain = 3.f;
+        static const uint32_t kBarOffMs = 120; // controls-84: red dark at a bar line while recording a loop // controls-84: a third of the take = full
 
         // False when the target has no waveform to show.
         bool RefreshTimingPeaks()
@@ -3837,10 +3838,11 @@ namespace chompi
                 // controls-76 (Steve Dec 16): a layer turned all the way
                 // down shows the same steady amber, with no play blink.
                 // controls-84 (Steve Dec 18, "Go with these": white = there or live, brighter as a knob goes further; blue = the one sample in focus, CHOMPI and its key only; green = the loop; amber only a short blink for "can't" or "too far"; red = recording):
-                // a muted or silenced layer is there but quiet: dim white,
-                // no steady amber.
+                // Steve Dec 18 ("revert muted layers so we can see those"):
+                // steady amber again.
                 if(!engine_->GetLoopLayerOn(i) || engine_->GetLayerVol(i) <= 0.f)
-                    SetSmtLedFloat(led_map[sw], kLayerLvlFloor, kLayerLvlFloor, kLayerLvlFloor);
+                    SetSmtLedFloat(led_map[sw], kNopeR * kLayerMutedDim, kNopeG * kLayerMutedDim,
+                                   kNopeB * kLayerMutedDim);
                 // controls-81 (Steve Dec 17: "right green"): green is the
                 // layer the knobs act on, the picked one or else the newest,
                 // so the key matches the knobs' green; the others white.
@@ -4727,7 +4729,16 @@ namespace chompi
                 // on knob 1's LED now (see the knob 1 section below) —
                 // knob 1 is the tempo knob while recording, so the beat
                 // blinks next to the knob that sets it.
-                SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
+                // controls-84 (Steve Dec 18: "i should be able to stare at
+                // the red light and play until it does something to indicte
+                // i'm at the end of the measure"): it goes dark for a moment
+                // at each bar line after the first, at the take's beat.
+                const uint32_t beat_ms = engine_->GetRecordBeatMs();
+                const uint32_t from = engine_->GetLoopRecordStartMs();
+                const uint32_t el = now_ >= from ? now_ - from : 0u;
+                const uint32_t bar_ms = 4u * beat_ms;
+                const bool bar_line = bar_ms > 0 && el >= bar_ms && el % bar_ms < kBarOffMs;
+                SetPthLedFloat(kPthLoop, bar_line ? 0.f : 1.f, 0.f, 0.f);
             }
             else if(engine_->IsLoopArmed() || engine_->IsLayerArmed())
             {
@@ -4745,7 +4756,16 @@ namespace chompi
                 // blink, Steve Dec 14). controls-53: armed, it blinks
                 // (above); from the first key it is solid until the layer
                 // closes itself a bar after the last key.
-                SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
+                // controls-84: dark for a moment at each of the loop's bar
+                // lines, as on the first take.
+                float bph = 0.f;
+                bool bar_line = false;
+                if(engine_->GetLoopBarPhase(&bph))
+                {
+                    const uint32_t beat_ms = engine_->GetLoopBeatMs();
+                    bar_line = beat_ms > 0 && bph * 4.f * (float)beat_ms < (float)kBarOffMs;
+                }
+                SetPthLedFloat(kPthLoop, bar_line ? 0.f : 1.f, 0.f, 0.f);
             }
             else if(reopening)
             {
@@ -4960,6 +4980,7 @@ namespace chompi
             // what a turn would act on, steady: blue for CHOMPI's sound (or
             // the theremin), green for a loop layer. Dark only when a turn
             // does nothing (nothing on CHOMPI, no theremin, no loop picked).
+            // controls-84: dark at dry too; lit only with an effect on.
             {
                 float a[kFxPages];
                 int seg = -1;
@@ -4968,18 +4989,16 @@ namespace chompi
                 const bool on_loop = engine_->FxBuf() >= 0;
                 const bool live = on_loop || engine_->TempWaiting() || SynthPicked();
                 if(!live) { r = g = b = 0.f; }
+                else if(seg < 0)
+                {
+                    // Steve Dec 18: "it shouldn't have blue in the trough in
+                    // thd middle with no fx - that should be dark."
+                    r = g = b = 0.f;
+                }
                 else
                 {
-                    // controls-84 (the colour rule; echo was blue and warble
-                    // green, which say sample and loop): white on CHOMPI's
-                    // sound, green on a layer, dim at dry, brighter the
-                    // further the dial goes either way.
-                    (void)frac;
-                    const float x = std::min(1.f, std::max(0.f,
-                        (fabsf(enc_values_[3] - .5f) - kFxDryHalf) / (.5f - kFxDryHalf)));
-                    const float l = seg < 0 ? kLiveFloor : kLiveFloor + (1.f - kLiveFloor) * x;
-                    if(on_loop) { r = kLoopR * l; g = kLoopG * l; b = kLoopB * l; }
-                    else { r = g = b = l; }
+                    // Steve Dec 18: "knob 4 should vary color for fx again."
+                    FxColor(FxDial(seg).page, frac, &r, &g, &b);
                 }
             }
             SetPthLedFloat(4, r, g, b);
@@ -5108,10 +5127,9 @@ namespace chompi
                 // wrapped-round number (whose blink phase was a coin toss).
                 const uint32_t left = reset_flash_until_[k] - now_;
                 const uint32_t el = left >= reset_flash_len_[k] ? 0u : reset_flash_len_[k] - left;
+                // Steve Dec 18 ("fix knob reset flash"): bright first, then
+                // dark, by turns (no dark dip to start).
                 float w = (el / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
-                // controls-84: knobs 1 to 4 and volume rest white now, so
-                // their flash starts dark (a dip reads on a white light).
-                if(k != 4) w = 1.f - w;
                 if(k == 4)
                 {
                     SetPthLedFloat(5, w, w, w);

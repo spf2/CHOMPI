@@ -616,7 +616,7 @@ static void Layers(){
     Check(eng->GetLoopLayersOn() == 3 && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(3), "a long press on layer 2's key mutes just that layer");
     Check(page->enc_values_[4] == before, "and plays nothing"); }
   { int dim=0; const int g = GreenKeys(&dim);
-    Check(g == 4 && dim == 0, "controls-84: a muted layer's key is dim white (no steady amber)"); }
+    Check(g == 3 && dim == 1, "a muted layer's key goes steady amber, so it can be found again (back, Steve Dec 18)"); }
   Turn(4, -10); Wait(40);
   Check(eng->GetLoopLayersOn() == 3, "the big knob no longer peels layers (it rests under blue, controls-48)");
   Turn(4, 10); Wait(40);
@@ -1741,8 +1741,8 @@ static void LoopOrSound(){
   // controls-82 (Steve Dec 18: "the trim knobs should be lit too if they're
   // active"): a saved sound on CHOMPI, so knobs 2 to 4 are live: lit blue.
   Check(DimBlue(led_pth[KidPage::kPthChompi]) && led_pth[2][2] >= .39f && led_pth[3][2] >= .39f
-        && WhiteL(led_pth[2]) && WhiteL(led_pth[3]) && DimWhite(led_pth[4]),
-        "a saved sound on CHOMPI: CHOMPI dim blue, knobs 2 and 3 lit white, knob 4 dim white (all live, controls-84)");
+        && WhiteL(led_pth[2]) && WhiteL(led_pth[3]) && Dark(led_pth[4]),
+        "a saved sound on CHOMPI: CHOMPI dim blue, knobs 2 and 3 lit white, knob 4 dark at dry (controls-84)");
   Tap(LOOP); Tap(Key(3)); Wait(1500); Tap(LOOP); Wait(2000);
   const float* c = led_pth[KidPage::kPthChompi];
   const float* y = led_pth[KidPage::kPthLoop];
@@ -1753,8 +1753,7 @@ static void LoopOrSound(){
   float yhi = 0.f; for(int i = 0; i < 2000; i++){ Wait(1); yhi = fmaxf(yhi, y[1]); } // controls-41: an unsaved loop breathes
   Check(DimBlue(c) && yhi > .6f, "yellow is lit; CHOMPI dim blue: its saved sound is still there to edit (controls-82)");
   Check(Dark(led_pth[2]) && Dark(led_pth[3]), "the loop has the knobs: knobs 2 and 3 dark (a turn does nothing)");
-  Check(led_pth[4][1] > .3f && led_pth[4][1] < .5f && led_pth[4][0] < .01f && led_pth[4][2] < .01f,
-        "knob 4 dry on the loop's newest layer: dim steady green (live)");
+  Check(Dark(led_pth[4]), "knob 4 dry on the loop's newest layer: dark (Steve Dec 18: no light at dry)");
   RecordPaused(1300);
   Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound recorded: CHOMPI blue, the knobs edit it");
   { float yh = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); yh = fmaxf(yh, y[1]); } (void)YellowLow;
@@ -2313,7 +2312,7 @@ static void LayerVol(){
   Check(eng->GetLayerVol(1) == 0.f && eng->GetLoopLayerGain(1) == 0.f, "a layer can go silent (the bottom click)");
   { const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]]; bool steady = true; float a0 = c1[0];
     for(int i = 0; i < 400; i++){ Wait(1); if(fabsf(c1[0] - a0) > 1e-4f) steady = false; }
-    Check(DimWhiteAny(c1) && steady, "controls-84: its key is steady dim white (no steady amber)"); }
+    Check(c1[0] > c1[1] && c1[1] > 0.f && c1[2] == 0.f && steady, "controls-76: its key is steady amber"); }
   // controls-76: a tap on knob 6 puts every level back where it was
   // recorded (each at its age step), the loop and keys to their start;
   // master stays.
@@ -2407,9 +2406,9 @@ static void FxStack(){
   PowerOn(false);
   Record(1300); Wait(2500);
   Check(!page->loop_picked_ && page->enc_values_[3] == .5f && !eng->FxIsOn(), "(a take on CHOMPI, knob 4 dry)");
-  Check(DimWhite(led_pth[4]), "dry: knob 4 dim steady white, live on CHOMPI's sound (controls-82)");
+  Check(Dark(led_pth[4]), "dry: knob 4 dark (Steve Dec 18: no light in the middle with no fx)");
   Turn(3, 9); Wait(100); // three clicks (ui.h: 3 units a click)
-  Check(!eng->FxIsOn() && DimWhite(led_pth[4]), "three clicks still dry: a dry spot to land on");
+  Check(!eng->FxIsOn() && Dark(led_pth[4]), "three clicks still dry: a dry spot to land on");
   Turn(3, 15); Wait(300);
   printf("  knob 4 after 8 clicks right: %.3f, warble %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxWarble));
   Check(eng->GetFxAmount(kFxWarble) > .1f && eng->GetFxAmount(kFxEcho) == 0.f, "a turn right: the warble comes in (controls-58)");
@@ -5387,7 +5386,7 @@ static void Controls81Echo(){
   for(int i = 0; i < 140; i++)
   {
     Turn(3, 1); Wait(5);
-    { const float* q = led_pth[4]; if(q[0]+q[1]+q[2] < .01f) blinks++; } (void)white; // controls-84: a dark dip
+    if(white()) blinks++;
     Wait(90);
     const float e = eng->GetFxAmount(kFxEcho);
     if(e > .001f){ const float t = eng->GetChompiEchoSec(); if(secs.empty() || fabsf(secs.back() - t) > .001f) secs.push_back(t); }
@@ -5397,7 +5396,7 @@ static void Controls81Echo(){
   for(size_t i = 1; i < secs.size(); i++) if(secs[i] <= secs[i - 1]) up = false;
   Check(up, "Steve Dec 17 (\"stretch the echo the more you turn\"): 4 times, each longer, as the echo turns up (100 BPM: 2 beats don't fit)");
   Check(secs.size() == 4 && fabsf(secs[0] - .15f) < .002f && fabsf(secs[3] - .6f) < .002f, "a 16th to a beat of 100 BPM (0.15 to 0.6 s)");
-  Check(blinks == 3, "a blink (a dark dip) on each step (3), none in between");
+  Check(blinks == 3, "a white blink on each step (3), none in between");
   Check(fabsf(eng->GetChompiEchoSec() - .6f) < .002f, "(the end of the dial: a beat)");
   // At 130 BPM two beats fit: 5 steps.
   eng->SetTempoBpm(130.f); Wait(50);
@@ -5704,7 +5703,7 @@ static void Controls63(){
   Check(SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f && eng->FxIsOn() && !KnobDark(),
         "after the save CHOMPI still holds the dry take, knob 4 still on the echo");
   ClearWaiting(); Wait(300);
-  Check(!eng->FxIsOn() && page->enc_values_[3] == .5f && DimWhite(led_pth[4]), "emptying CHOMPI to the theremin: knob 4 dry, dim white (live on the theremin)");
+  Check(!eng->FxIsOn() && page->enc_values_[3] == .5f && Dark(led_pth[4]), "emptying CHOMPI to the theremin: knob 4 dry, dark");
   Record(1300); Wait(300); KeepOn(5); Wait(2500);
   Check(FileExists("key_4.wav") && !FileExists("key_4.dry"), "kept dry: just key_4.wav, it's its own original");
   DialTo(0, .6f); Wait(300); // an echo on CHOMPI's copy of key 3 ...
@@ -5714,8 +5713,8 @@ static void Controls63(){
   Tap(KNOB4_SW); Wait(300);
   Check(!eng->FxIsOn() && SameAsTemp(dryA), "a tap on knob 4: the original take, dry");
   Send(); Tap(Key(5)); Wait(600);
-  Check(eng->GetTempOrigin() == 5 && !eng->FxIsOn() && page->enc_values_[3] == .5f && DimWhite(led_pth[4]),
-        "bringing a key kept dry: knob 4 dry, dim white");
+  Check(eng->GetTempOrigin() == 5 && !eng->FxIsOn() && page->enc_values_[3] == .5f && Dark(led_pth[4]),
+        "bringing a key kept dry: knob 4 dry, dark");
   Reboot(false);
   Send(); Tap(Key(3)); Wait(600);
   Check(eng->GetTempOrigin() == 3 && SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f,
@@ -5815,6 +5814,43 @@ static void Controls83Fixes(){
   printf("  %d ms loading, %d ms with the keys on a sound\n", loading, on_sound);
   Check(eng->SlotHasRecording(0) && on_sound == 0, "power on: the keys play the synth from the start, not key 1 as it loads");
 }
+// controls-84 (Steve Dec 18: "when recording a loop, i should be able to
+// stare at the red light and play until it does something to indicte i'm at
+// the end of the measure"): the red goes dark for a moment at each bar line.
+static void BarLineRed(){
+  printf("--- controls-84: the red loop light marks each bar line while recording ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  const float* y = led_pth[KidPage::kPthLoop];
+  Tap(LOOP); Wait(200);
+  Press(Key(7)); Wait(1);
+  Check(eng->GetLoopState() == KidLoopState::RECORDING, "first key: the first take records");
+  const uint32_t t0 = eng->GetLoopRecordStartMs(), bar = 4 * eng->GetRecordBeatMs();
+  int at_line = 0, elsewhere = 0, red = 0;
+  for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::RECORDING; i++){
+    Wait(1); if(i == 200) Release(Key(7));
+    const uint32_t el = page->now_ - t0;
+    if(Dark(y)){ if(el >= bar && el % bar < 150) at_line++; else if(i >= 20) elsewhere++; } // the first frames still show the armed blink
+    else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++; }
+  printf("  first take, bar %u ms: red %d, dark at a bar line %d, dark elsewhere %d\n", (unsigned)bar, red, at_line, elsewhere);
+  Check(red > (int)bar && at_line >= 100 && elsewhere == 0,
+        "recording the first take: steady red, dark for a moment at each bar line, not at the start");
+  for(int i = 0; i < 3000 && !eng->IsLoopPlaying(); i++) Wait(1);
+  Wait(300); Tap(LOOP); Wait(200);
+  Press(Key(9)); Wait(1);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && !eng->IsLayerArmed(), "a layer records from its first key");
+  const uint32_t lbar = 4 * eng->GetLoopBeatMs();
+  at_line = 0; elsewhere = 0; red = 0;
+  for(int i = 0; i < (int)(lbar + lbar / 2); i++){
+    Wait(1); float ph = 0.f; eng->GetLoopBarPhase(&ph);
+    if(Dark(y)){ if(ph * (float)lbar < 150.f) at_line++; else if(i >= 20) elsewhere++; } // the first frames still show the armed blink
+    else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++; }
+  Release(Key(9));
+  printf("  layer, bar %u ms: red %d, dark at a bar line %d, dark elsewhere %d\n", (unsigned)lbar, red, at_line, elsewhere);
+  Check(red > (int)lbar && at_line >= 100 && elsewhere == 0, "recording a layer: steady red, dark for a moment at the loop's bar line");
+  Wait(3000); Tap(LOOP); Wait(300);
+}
+
 int main(){
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5833,6 +5869,7 @@ int main(){
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83F")){ Controls83Fixes(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83T")){ Controls83Strum(); Controls81Sung(); Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY84B")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83E")){ EditKeyBlue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83")){ LongLoopKey(); LoopPads(); LoopKeys(); LoopSend(); Controls82Lights(); LayerFx(); LayerVol(); Layers45(); LoopFade(); Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5909,6 +5946,7 @@ int main(){
   PerKeyStraight();
   Controls32();
   EditKeyBlue();
+  BarLineRed();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
