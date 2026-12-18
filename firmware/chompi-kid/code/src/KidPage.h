@@ -4995,8 +4995,24 @@ namespace chompi
                 }
                 else
                 {
-                    // Steve Dec 18: "knob 4 should vary color for fx again."
-                    FxColor(FxDial(seg).page, frac, &r, &g, &b);
+                    // Steve Dec 18: "knob 4 should vary color for fx again";
+                    // "fx knob should always gradually fade in colors, and
+                    // colors should map to an effect." Each effect's colour
+                    // at its own depth, added: fades in from dark at dry,
+                    // and where two effects overlap their colours cross-fade
+                    // (no jump at the hand-over).
+                    const bool right = enc_values_[3] > .5f;
+                    float x = (fabsf(enc_values_[3] - .5f) - kFxDryHalf) / (.5f - kFxDryHalf);
+                    x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
+                    const int ii = right ? 0 : 2;
+                    float ri, gi, bi, ro, go, bo;
+                    FxColor(FxDial(ii).page, 1.f, &ri, &gi, &bi);
+                    FxColor(FxDial(ii + 1).page, 1.f, &ro, &go, &bo);
+                    const float ci = FxInnerCurve(x), co = FxOuterCurve(x);
+                    r = std::min(1.f, ci * ri + co * ro);
+                    g = std::min(1.f, ci * gi + co * go);
+                    b = std::min(1.f, ci * bi + co * bo);
+                    (void)frac;
                 }
             }
             SetPthLedFloat(4, r, g, b);

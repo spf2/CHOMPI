@@ -5818,6 +5818,39 @@ static void Controls83Fixes(){
   printf("  %d ms loading, %d ms with the keys on a sound\n", loading, on_sound);
   Check(eng->SlotHasRecording(0) && on_sound == 0, "power on: the keys play the synth from the start, not key 1 as it loads");
 }
+// controls-84 (Steve Dec 18: "fx knob should always gradually fade in
+// colors, and colors should map to an effect."): knob 4's light fades in from
+// dark at dry, cross-fades where two effects overlap, each in its own colour.
+static void Knob4Fade(){
+  printf("--- controls-84: knob 4 fades each effect's colour in, no jumps ---\n");
+  PowerOn(false);
+  Record(1300); Wait(2500);
+  const float* q = led_pth[4];
+  for(int side = 1; side >= -1; side -= 2){
+    Tap(KNOB4_SW); Wait(300);
+    Check(page->enc_values_[3] == .5f && Dark(q), side > 0 ? "dry: dark (right side next)" : "dry: dark (left side next)");
+    float pr = 0, pg = 0, pb = 0, jump = 0; bool lit = false, first_dim = true; int clicks = 0;
+    float first[3] = {0,0,0}; bool got_first = false;
+    for(; clicks < 200 && page->enc_values_[3] > 0.f && page->enc_values_[3] < 1.f; clicks++){
+      Turn(3, 3 * side); Wait(30);
+      if(page->now_ < page->reset_flash_until_[3]) Wait(100); // an echo time step's white blink (controls-81)
+      jump = fmaxf(jump, fmaxf(fabsf(q[0]-pr), fmaxf(fabsf(q[1]-pg), fabsf(q[2]-pb))));
+      if(!lit && q[0]+q[1]+q[2] > 0.f){ lit = true; first_dim = q[0] < .2f && q[1] < .2f && q[2] < .2f; }
+      if(!got_first && eng->FxIsOn() && fmaxf(q[0], fmaxf(q[1], q[2])) > .5f){ got_first = true; first[0]=q[0]; first[1]=q[1]; first[2]=q[2]; }
+      pr = q[0]; pg = q[1]; pb = q[2]; }
+    printf("  %s: %d clicks, biggest step %.3f, first lit %.2f %.2f %.2f, end %.2f %.2f %.2f\n", side > 0 ? "right" : "left",
+           clicks, jump, first[0], first[1], first[2], q[0], q[1], q[2]);
+    Check(lit && first_dim && jump < .2f, "turning from dry: the colour fades in from dark, no jump on any click");
+    if(side > 0){
+      Check(first[1] > .5f && first[0] < .05f && first[2] < .05f, "right, near dry: warble, green");
+      Check(q[2] > .9f && q[0] < .05f && q[1] < .05f, "right, all the way: echo, blue"); }
+    else {
+      Check(first[0] > .3f && first[2] > .5f && first[1] < .05f, "left, near dry: filter, purple");
+      Check(q[0] > .9f && q[1] > .9f && q[2] > .9f, "left, all the way: reverb, white"); }
+  }
+  Tap(KNOB4_SW); Wait(300);
+}
+
 // controls-84 (Steve Dec 18: "when recording a loop, i should be able to
 // stare at the red light and play until it does something to indicte i'm at
 // the end of the measure"): the red goes dark for a moment at each bar line.
@@ -5873,6 +5906,7 @@ int main(){
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83F")){ Controls83Fixes(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83T")){ Controls83Strum(); Controls81Sung(); Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY84K")){ Knob4Fade(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84B")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83E")){ EditKeyBlue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5951,6 +5985,7 @@ int main(){
   Controls32();
   EditKeyBlue();
   BarLineRed();
+  Knob4Fade();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
