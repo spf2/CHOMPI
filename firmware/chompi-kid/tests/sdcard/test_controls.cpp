@@ -4892,6 +4892,34 @@ static bool GreenOnly(const float* c);
 // take or song stops it, the next tap starts it again; short samples
 // still restart.
 static int SoundingVoices(){ int n=0; for(size_t v=0;v<kKidMaxPoly;v++) if(eng->voices_[v].active && eng->voices_[v].env_target!=0.f) n++; return n; }
+// controls-82 (Steve Dec 18: "it shows the lowest matching notes on the
+// keyboard"): a tune sung low still lights the keys around the key pressed.
+static float SungLowAt(uint64_t n){
+  const float t = (float)n / 48000.f;
+  const float f = t < .45f ? 110.f : (t < .9f ? 130.8128f : 164.8138f);
+  static double ph = 0.0; if(n == 0) ph = 0.0;
+  ph += 2.0 * M_PI * f / 48000.0; if(ph > 2.0 * M_PI) ph -= 2.0 * M_PI;
+  float x = 0.f; for(int k = 1; k <= 6; k++) x += sinf((float)(k * ph)) / (float)k;
+  return .18f * x; }
+static void Controls82SungKeys(){
+  printf("--- controls-82: a sung take lights the keys around the key pressed ---\n");
+  PowerOn(false);
+  RecordWith(SungLowAt, 1400); Wait(4000);
+  Check(eng->TempSung(), "a tune sung an octave lower: sung");
+  for(int key : {12, 19}){
+    std::vector<int> seen;
+    Press(Key(key)); Wait(100); Release(Key(key));
+    for(int t = 0; t < 1500; t += 20){ Wait(20); int midi = 0; float lv = 0.f;
+      if(!eng->SungNoteNow(&midi, &lv)) continue;
+      if(seen.empty() || seen.back() != midi) seen.push_back(midi); }
+    Wait(600);
+    const int km = KidPage::key_map[Key(key)];
+    printf("  key %d (midi %d) lights:", key, km); for(int m : seen) printf(" %d", m); printf("\n");
+    Check(seen.size() == 3 && seen[2] == km && seen[0] == km - 7 && seen[1] == km - 4,
+          key == 12 ? "its last (most held) note on the key pressed, the lower ones just to its left"
+                    : "the same on a key a fifth up");
+  }
+}
 static void Controls82LongStop(){
   printf("--- controls-82: a second tap stops a long take ---\n");
   // Chromatic: the long take on CHOMPI.
@@ -5572,6 +5600,7 @@ int main(){
   if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81R")){ Controls81Repeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY82K")){ Controls82SungKeys(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82S")){ Controls82LongStop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82L")){ Controls82Lights(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82N")){ Controls82NoTrim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5637,7 +5666,7 @@ int main(){
 #if KID_LAYER_TRIM
   Controls81Dark(); Controls81Jump(); Controls81Repeat();
 #endif
-  Controls81Sung(); Controls81Echo(); Controls81Save(); Controls82SungHold(); Controls82NoTrim(); Controls82Lights(); Controls82LongStop();
+  Controls81Sung(); Controls81Echo(); Controls81Save(); Controls82SungHold(); Controls82NoTrim(); Controls82Lights(); Controls82LongStop(); Controls82SungKeys();
   Layers45();
   Controls46();
   TrimLights();

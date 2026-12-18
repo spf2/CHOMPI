@@ -2758,7 +2758,35 @@ public:
         if(n < 0) return false;
         float r = fabsf(best->speed);
         r = r < .25f ? .25f : (r > 3.f ? 3.f : r);
-        *midi = n + (int)lroundf(12.f * log2f(r));
+        const int shift = (int)lroundf(12.f * log2f(r));
+        // controls-82 (Steve Dec 18: "it shows the lowest matching notes on
+        // the keyboard. if i start at c (key 8) it plays all other notes on
+        // the left side"): the take's home note (its most held one, the
+        // note the autotune puts on the key) shows on the key pressed,
+        // whole octaves moved, so the tune sits around that key: notes
+        // above it light to its right, notes below to its left. The note
+        // names stay what's heard.
+        int oct = 0;
+        if(best->ratio > 0.f)
+        {
+            uint16_t cnt[128] = {};
+            const size_t j0 = best->start_frame <= 0.f ? 0 : (size_t)best->start_frame / kKidTuneFrames;
+            size_t j1 = (size_t)best->end_frame / kKidTuneFrames + 1;
+            if(j1 > kKidTuneSteps) j1 = kKidTuneSteps;
+            int home = -1;
+            for(size_t j = j0; j < j1; j++)
+            {
+                const int q = best->src->note[j];
+                if(q < 0 || q > 127) continue;
+                if(++cnt[q] > (home < 0 ? 0 : cnt[home])) home = q;
+            }
+            if(home >= 0)
+            {
+                const int key_midi = 60 + (int)lroundf(12.f * log2f(best->ratio));
+                oct = 12 * (int)floorf((float)(key_midi - (home + shift)) / 12.f + .5f);
+            }
+        }
+        *midi = n + shift + oct;
         *level = best->lvl;
         return true;
     }
