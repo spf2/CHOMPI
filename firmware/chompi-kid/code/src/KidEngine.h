@@ -5955,6 +5955,22 @@ public:
         *first = bi == 0;
         return true;
     }
+    // controls-83: the loop's beat clock as it plays now: one beat's length
+    // in ms at its speed, where in the beat it is (0..1, as heard), which
+    // beat, how many beats the loop has, and whether it runs backwards.
+    // False if no loop plays or it has no beat.
+    KID_SMALL bool GetLoopBeatClock(float* beat_ms, float* ph, uint32_t* bi, uint32_t* beats, bool* rev) const
+    {
+        bool first = false;
+        if(!GetPurpleBeat(-1, ph, &first, rev) || loop_speed_ <= 0.f) return false;
+        const double w = (double)(loop_end_frame_ - loop_start_frame_);
+        const double b = (double)GetLoopPosition() * w / (double)loop_bf_;
+        *bi = (uint32_t)b;
+        *beats = (uint32_t)(w / (double)loop_bf_ + .5);
+        if(*beats < 1) *beats = 1;
+        *beat_ms = (float)loop_bf_ * 1000.f / (sr_ * loop_speed_);
+        return *beat_ms > 0.f;
+    }
     // How loud the layer is playing right now, 0..1 (its key's light). The
     // ISR keeps each layer's peak; each read lets it fall back.
     float GetLayerLevel(int i)

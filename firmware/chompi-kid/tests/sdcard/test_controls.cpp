@@ -2143,6 +2143,43 @@ static void LoopPads(){
           "a quick tap on a lit key in that window: nothing; the loop, CHOMPI and the key stay as they were"); }
 }
 
+// controls-83 (Steve Dec 18: "if you're playing a loop and hold down chompi
+// to record a sample, you lose the beat that you might be singing over. we
+// should at least keep showing the metronome."): purple keeps the stopped
+// loop's beat, in step, while CHOMPI records.
+static void HoldBeat(){
+  printf("--- a CHOMPI hold over a loop: purple keeps its beat ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetTempoBpm(100.f); eng->SetLoopBars(2);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying(), "(a loop playing)");
+  const float* L = led_pth[5];
+  const float bms = 1000.f * eng->loop_bf_ / 48000.f;
+  // The last beat start before the hold (the left light's rise).
+  std::vector<uint32_t> ups; float prev = 0.f; uint32_t t = 0;
+  auto watch = [&](int ms){ for(int i = 0; i < ms; i++){ Wait(1); t++; if(L[0] > .95f && prev < .5f) ups.push_back(t); prev = L[0]; } };
+  watch(2000);
+  Check(ups.size() >= 2, "(purple shows the loop's beat)");
+  const uint32_t ref = ups.back(); const size_t n0 = ups.size();
+  in_amp = .3f; Press(CHOMPI); watch(1100);
+  Check(eng->IsRecording() && !eng->IsLoopPlaying(), "(the hold stopped the loop and records)");
+  watch(2400);
+  in_amp = 0.f;
+  int in_step = 0, beats = 0;
+  for(size_t i = n0; i < ups.size(); i++){ if(ups[i] < ref + 1300) continue; beats++;
+    const float k = (ups[i] - ref) / bms; if(fabsf(k - roundf(k)) * bms < 25.f) in_step++; }
+  printf("  beat %.0f ms: %d beats while recording, %d in step\n", bms, beats, in_step);
+  Check(beats >= 3 && in_step == beats, "while CHOMPI records, purple keeps the loop's beat, in step with where it was");
+  Release(CHOMPI); Wait(600);
+  Check(eng->IsLoopPlaying(), "let go: the loop comes back (controls-46)");
+  // No loop: a hold shows no beat.
+  Wait(450); Tap(PLAY); Wait(1500); Tap(LOOP); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopEmpty(), "(the loop cleared)");
+  { int lit = 0; in_amp = .3f; Press(CHOMPI); for(int i = 0; i < 2500; i++){ Wait(1); if(L[0] > .05f || led_pth[6][0] > .05f) lit++; } in_amp = 0.f; Release(CHOMPI); Wait(300);
+    Check(lit == 0, "with no loop, a hold leaves purple dark"); }
+}
+
 // controls-83: a loop longer than a key's 7 s of RAM is kept as a long
 // sound (RAM keeps its start, the rest plays from the card), and comes to
 // CHOMPI the same way.
@@ -5665,6 +5702,7 @@ int main(){
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY83B")){ HoldBeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY83")){ LongLoopKey(); LoopPads(); LoopKeys(); LoopSend(); Controls82Lights(); LayerFx(); LayerVol(); Layers45(); LoopFade(); Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80S")){ Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5739,6 +5777,7 @@ int main(){
   NoUndo();
   PerKeyStraight();
   Controls32();
+  HoldBeat();
   LongLoopKey();
   LoopPads();
   LayerVol();

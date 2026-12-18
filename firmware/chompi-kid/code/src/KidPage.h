@@ -2298,6 +2298,23 @@ namespace chompi
                 // Song record on yellow still captures the output.
                 if(chompi_over_loop_ || LoopHeard())
                 {
+                    // controls-83 (Steve Dec 18: "if you're playing a loop and
+                    // hold down chompi to record a sample, you lose the beat
+                    // that you might be singing over. we should at least keep
+                    // showing the metronome."): the purple lights keep its
+                    // beat, in step with where it was, until the take ends.
+                    {
+                        float bms = 0.f, ph = 0.f; uint32_t bi = 0, nb = 1; bool rev = false;
+                        hold_beat_on_ = engine_->GetLoopBeatClock(&bms, &ph, &bi, &nb, &rev);
+                        if(hold_beat_on_)
+                        {
+                            hold_beat_ms_ = bms;
+                            hold_beat_t0_ = now - (uint32_t)(ph * bms); // the start of this beat (as heard)
+                            hold_beat_bi_ = bi;
+                            hold_beat_n_ = nb;
+                            hold_beat_rev_ = rev;
+                        }
+                    }
                     engine_->QuickPauseLoop();
                     resume_loop_ = true; // controls-46: back on the release
                     engine_->StartTempRecord(hw_->jack_detect.Read()
@@ -4756,6 +4773,7 @@ namespace chompi
             // shown on the purple knob's lights, below).
             float metro_ph = -1.f;
             metro_first_ = false;
+            metro_rev_ = false;
             {
                 const KidLoopState ls = engine_->GetLoopState();
                 if(ls == KidLoopState::ARMED || ls == KidLoopState::RECORDING)
@@ -4771,6 +4789,21 @@ namespace chompi
                         metro_first_ = ls == KidLoopState::RECORDING
                                        && bi % (uint32_t)(4 * engine_->GetLoopBars()) == 0;
                     }
+                }
+                // controls-83: a hold that stopped the loop to record keeps
+                // its beat going on purple until the take ends.
+                if(hold_beat_on_ && !engine_->IsRecording()) hold_beat_on_ = false;
+                if(hold_beat_on_ && metro_ph < 0.f && !LoopHeard())
+                {
+                    const float el = (float)(now_ - hold_beat_t0_);
+                    const float nb = el > 0.f ? floorf(el / hold_beat_ms_) : 0.f;
+                    const float f = el > 0.f ? (el - nb * hold_beat_ms_) / hold_beat_ms_ : 0.f;
+                    const uint32_t beat = hold_beat_rev_
+                        ? (hold_beat_bi_ + hold_beat_n_ - ((uint32_t)nb % hold_beat_n_)) % hold_beat_n_
+                        : (hold_beat_bi_ + (uint32_t)nb) % hold_beat_n_;
+                    metro_ph = f; // as heard: backwards too, the phase runs on
+                    metro_first_ = beat == 0;
+                    metro_rev_ = hold_beat_rev_;
                 }
             }
             // controls-78: the beat moved to the purple knob's lights;
@@ -4986,6 +5019,7 @@ namespace chompi
                 {
                     ph = metro_ph;
                     first = metro_first_;
+                    rev = metro_rev_;
                 }
                 else if(LoopHeard()
                         && !engine_->GetPurpleBeat(LayerPicked() ? sel_layer_ : -1, &ph, &first, &rev))
@@ -5307,6 +5341,12 @@ namespace chompi
 
         float enc_values_[6] = {.5f, 0.f, 0.f, 0.f, .5f, .7f};
         bool metro_first_ = false; // controls-78: the take's first beat
+        bool metro_rev_ = false;   // controls-83: the held beat runs backwards
+        // controls-83: the stopped loop's beat, kept while CHOMPI records.
+        bool hold_beat_on_ = false, hold_beat_rev_ = false;
+        float hold_beat_ms_ = 0.f;
+        uint32_t hold_beat_t0_ = 0;
+        uint32_t hold_beat_bi_ = 0, hold_beat_n_ = 1;
         float tempo_pos_ = .5f; // 0..1 -> 60..140 BPM (knob 1, recording)
         int fx_page_ = 0;
         float fx_amount_pos_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f}; // per-page amounts
