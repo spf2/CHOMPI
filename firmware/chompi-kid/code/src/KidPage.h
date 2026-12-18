@@ -1206,6 +1206,10 @@ namespace chompi
                     // (The loop used to move in whole beats; Steve Dec 3:
                     // "same fix for the tape loop".)
                     const float step = (float)turns * kTrimStep;
+                    float ss = 0.f, se = 1.f;
+                    const bool has = TrimSoundEdges(target, slot, &ss, &se);
+                    const bool was_in = encoderID == 1 ? enc_values_[1] > ss + .001f
+                                                       : enc_values_[2] < se - .001f;
                     if(encoderID == 1)
                         enc_values_[1] = daisysp::fclamp(
                             enc_values_[1] + step, 0.f,
@@ -1215,6 +1219,13 @@ namespace chompi
                             enc_values_[2] + step,
                             enc_values_[1] + kKidMinTrimWindow, 1.f);
                     ApplyKnob((int)encoderID);
+                    // controls-84 (Steve Dec 18: "if you go too far, it
+                    // transiently blinks amber"): the turn that first cuts
+                    // into the sound blinks amber once; nothing stays amber.
+                    const bool is_in = encoderID == 1 ? enc_values_[1] > ss + .001f
+                                                      : enc_values_[2] < se - .001f;
+                    if(has && target != TrimTarget::LOOP && is_in && !was_in)
+                        Nope((int)encoderID + 1, true);
                 }
                 RecallTimingDisplay();
                 return true;
@@ -3251,6 +3262,27 @@ namespace chompi
             timing_last_playhead_ = (ph >= 0.f) ? ph : 0.f;
         }
 
+        // The trim target's detected sound edges, in knob order (temp or
+        // slot only; false for the loop, none, or no sound found).
+        bool TrimSoundEdges(TrimTarget target, int slot, float* ss, float* se) const
+        {
+            bool has = false;
+            float a = 0.f, b = 1.f;
+            if(target == TrimTarget::TEMP)
+            {
+                const KidSlotMeta& m = engine_->GetTempMeta();
+                has = m.has_sound; a = m.sound_start; b = m.sound_end;
+            }
+            else if(target == TrimTarget::SLOT)
+            {
+                const KidSlotMeta& m = engine_->GetSlotMeta(slot);
+                has = m.has_sound; a = m.sound_start; b = m.sound_end;
+            }
+            TrimFileToKnobs(target, a, b, ss, se);
+            return has;
+        }
+        static constexpr float kTrimLitGain = 3.f; // controls-84: a third of the take = full
+
         // False when the target has no waveform to show.
         bool RefreshTimingPeaks()
         {
@@ -3804,9 +3836,11 @@ namespace chompi
                 // the picked layer shows.
                 // controls-76 (Steve Dec 16): a layer turned all the way
                 // down shows the same steady amber, with no play blink.
+                // controls-84 (Steve Dec 18, "Go with these": white = there or live, brighter as a knob goes further; blue = the one sample in focus, CHOMPI and its key only; green = the loop; amber only a short blink for "can't" or "too far"; red = recording):
+                // a muted or silenced layer is there but quiet: dim white,
+                // no steady amber.
                 if(!engine_->GetLoopLayerOn(i) || engine_->GetLayerVol(i) <= 0.f)
-                    SetSmtLedFloat(led_map[sw], kNopeR * kLayerMutedDim, kNopeG * kLayerMutedDim,
-                                   kNopeB * kLayerMutedDim);
+                    SetSmtLedFloat(led_map[sw], kLayerLvlFloor, kLayerLvlFloor, kLayerLvlFloor);
                 // controls-81 (Steve Dec 17: "right green"): green is the
                 // layer the knobs act on, the picked one or else the newest,
                 // so the key matches the knobs' green; the others white.
@@ -4832,10 +4866,12 @@ namespace chompi
                 else
                 {
                     const float l = Knob1Pulse(semis);
+                    // controls-84 (the colour rule): white on CHOMPI's sound,
+                    // green on a layer.
                     if(layer)
                         SetPthLedFloat(1, kLoopR * l, kLoopG * l, kLoopB * l);
                     else
-                        SetPthLedFloat(1, kSampleR * l, kSampleG * l, kSampleB * l);
+                        SetPthLedFloat(1, l, l, l);
                 }
             }
 
@@ -4884,8 +4920,9 @@ namespace chompi
                     const float d = kLiveFloor + (1.f - kLiveFloor) * enc_values_[2];
                     // controls-80 (Steve Dec 17: "Do that"): the fades act
                     // on CHOMPI's sound, so blue like its trims, not cyan.
-                    SetPthLedFloat(2, kSampleR * a, kSampleG * a, kSampleB * a); // attack
-                    SetPthLedFloat(3, kSampleR * d, kSampleG * d, kSampleB * d); // decay
+                    // controls-84 (the colour rule): white.
+                    SetPthLedFloat(2, a, a, a); // attack
+                    SetPthLedFloat(3, d, d, d); // decay
                 }
             }
             else
@@ -4895,32 +4932,12 @@ namespace chompi
             {
                 int slot = -1;
                 const TrimTarget target = GetTrimTarget(&slot);
-                // Detected sound boundaries of the trim target (temp/slot
-                // only — the loop window never shows red-ring feedback).
-                float sound_start = 0.f, sound_end = 1.f;
-                bool has_sound = false;
-                if(target == TrimTarget::TEMP)
-                {
-                    const KidSlotMeta& m = engine_->GetTempMeta();
-                    has_sound = m.has_sound;
-                    sound_start = m.sound_start;
-                    sound_end = m.sound_end;
-                }
-                else if(target == TrimTarget::SLOT)
-                {
-                    const KidSlotMeta& m = engine_->GetSlotMeta(slot);
-                    has_sound = m.has_sound;
-                    sound_start = m.sound_start;
-                    sound_end = m.sound_end;
-                }
-                // In playing order, like the knobs.
-                TrimFileToKnobs(target, sound_start, sound_end,
-                                &sound_start, &sound_end);
-                const bool start_past = has_sound
-                                        && (enc_values_[1] > sound_start + 0.001f);
-                // Knob 3 is the end point: past = left of the sound's end.
-                const bool end_past = has_sound
-                                      && (enc_values_[2] < sound_end - 0.001f);
+                // controls-84 (Steve Dec 18, "Go with these": white = there or live, brighter as a knob goes further; blue = the one sample in focus, CHOMPI and its key only; green = the loop; amber only a short blink for "can't" or "too far"; red = recording): white, as
+                // bright as how far each point is from where the sound's
+                // own edge put it (so an untouched sound sits at the floor);
+                // going into the sound blinks amber once, on the turn.
+                float ss = 0.f, se = 1.f;
+                const bool has_sound = TrimSoundEdges(target, slot, &ss, &se);
                 if(target == TrimTarget::NONE)
                 {
                     // controls-81: nothing to act on: dark.
@@ -4929,28 +4946,11 @@ namespace chompi
                 }
                 else
                 {
-                    // controls-80 (Steve Dec 17: "Do that"): past the
-                    // sound's edge is amber, as knob 2's warning on a layer;
-                    // red is recording only.
-                    if(start_past)
-                        SetPthLedFloat(2, kNopeR, kNopeG, kNopeB);
-                    else
-                    {
-                        // controls-78: blue, CHOMPI's sound's colour.
-                        // controls-82 (Steve Dec 18: "being live so you can
-                        // edit a sound means something"): clearly lit when
-                        // untrimmed, brighter the more is cut.
-                        const float c = kLiveFloor + (1.f - kLiveFloor) * enc_values_[1];
-                        SetPthLedFloat(2, kSampleR * c, kSampleG * c, kSampleB * c);
-                    }
-                    if(end_past)
-                        SetPthLedFloat(3, kNopeR, kNopeG, kNopeB);
-                    else
-                    {
-                        // Brightness = how much is cut from the end.
-                        const float c = kLiveFloor + (1.f - kLiveFloor) * (1.f - enc_values_[2]);
-                        SetPthLedFloat(3, kSampleR * c, kSampleG * c, kSampleB * c); // blue, like knob 2
-                    }
+                    const float h2 = has_sound ? ss : 0.f, h3 = has_sound ? se : 1.f;
+                    const float c2 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * fabsf(enc_values_[1] - h2));
+                    const float c3 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * fabsf(enc_values_[2] - h3));
+                    SetPthLedFloat(2, c2, c2, c2);
+                    SetPthLedFloat(3, c3, c3, c3);
                 }
             }
 
@@ -4968,13 +4968,19 @@ namespace chompi
                 const bool on_loop = engine_->FxBuf() >= 0;
                 const bool live = on_loop || engine_->TempWaiting() || SynthPicked();
                 if(!live) { r = g = b = 0.f; }
-                else if(seg < 0)
+                else
                 {
-                    const float l = kLiveFloor;
+                    // controls-84 (the colour rule; echo was blue and warble
+                    // green, which say sample and loop): white on CHOMPI's
+                    // sound, green on a layer, dim at dry, brighter the
+                    // further the dial goes either way.
+                    (void)frac;
+                    const float x = std::min(1.f, std::max(0.f,
+                        (fabsf(enc_values_[3] - .5f) - kFxDryHalf) / (.5f - kFxDryHalf)));
+                    const float l = seg < 0 ? kLiveFloor : kLiveFloor + (1.f - kLiveFloor) * x;
                     if(on_loop) { r = kLoopR * l; g = kLoopG * l; b = kLoopB * l; }
-                    else { r = kSampleR * l; g = kSampleG * l; b = kSampleB * l; }
+                    else { r = g = b = l; }
                 }
-                else FxColor(FxDial(seg).page, frac, &r, &g, &b);
             }
             SetPthLedFloat(4, r, g, b);
 
@@ -5059,7 +5065,7 @@ namespace chompi
                || vol_target == VolTarget::PLAY)
             {
                 const float br = kRingFloor + (1.f - kRingFloor) * vol;
-                SetPthLedFloat(kPthVol, 0.f, 0.f, br); // blue = sample
+                SetPthLedFloat(kPthVol, br, br, br); // controls-84: white
             }
             else
             {
@@ -5102,7 +5108,10 @@ namespace chompi
                 // wrapped-round number (whose blink phase was a coin toss).
                 const uint32_t left = reset_flash_until_[k] - now_;
                 const uint32_t el = left >= reset_flash_len_[k] ? 0u : reset_flash_len_[k] - left;
-                const float w = (el / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
+                float w = (el / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
+                // controls-84: knobs 1 to 4 and volume rest white now, so
+                // their flash starts dark (a dip reads on a white light).
+                if(k != 4) w = 1.f - w;
                 if(k == 4)
                 {
                     SetPthLedFloat(5, w, w, w);

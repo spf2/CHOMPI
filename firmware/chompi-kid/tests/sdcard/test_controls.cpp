@@ -86,6 +86,7 @@ static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
 // sound there you can start editing"): steady dim blue, about .4.
 static bool DimBlue(const float* c); static bool BrightBlue(const float* c);
 static bool White(const float* c){ return c[0] > .5f && c[1] > .5f && c[2] > .5f; }
+static bool WhiteL(const float* c);
 // controls-42: amber = your mistake, red alone = recording or a fault.
 static bool Amber(const float* c){ return c[0] > .9f && c[1] > .3f && c[1] < .6f && c[2] == 0.f; }
 static bool RedOnly(const float* c){ return c[0] > .5f && c[1] == 0.f && c[2] == 0.f; }
@@ -615,7 +616,7 @@ static void Layers(){
     Check(eng->GetLoopLayersOn() == 3 && !eng->GetLoopLayerOn(1) && eng->GetLoopLayerOn(3), "a long press on layer 2's key mutes just that layer");
     Check(page->enc_values_[4] == before, "and plays nothing"); }
   { int dim=0; const int g = GreenKeys(&dim);
-    Check(g == 3 && dim == 1, "a muted layer's key goes steady amber, so it can be found again"); }
+    Check(g == 4 && dim == 0, "controls-84: a muted layer's key is dim white (no steady amber)"); }
   Turn(4, -10); Wait(40);
   Check(eng->GetLoopLayersOn() == 3, "the big knob no longer peels layers (it rests under blue, controls-48)");
   Turn(4, 10); Wait(40);
@@ -745,15 +746,21 @@ static void Knobs(){
     Press(KNOB2_SW); Wait(100); Turn(1, 20);
     Check(page->trim_is_envelope_ && eng->GetTempAttack() > a0 + .001f, "press and turn knob 2: a longer fade in");
     const float* r2 = led_pth[2];
-    Check(r2[0] < .05f && r2[2] > .2f && r2[2] > 2.f * r2[1], "its ring is blue while pressed (controls-80: not cyan)");
+    Check(WhiteL(r2) && r2[2] > .2f, "its ring is white while pressed (controls-84)");
     Release(KNOB2_SW); Wait(100);
     Check(!page->trim_is_envelope_ && fabsf(page->enc_values_[1] - st0) < 1e-4f, "let go: back to the start point, unmoved");
-    Turn(1, 3); Wait(100);
+    Turn(1, 3); Wait(20);
     Check(page->enc_values_[1] > st0, "a plain turn trims again");
     { // controls-80: past the sound's start, amber, not red.
-      Turn(1, 40); Wait(100); const float* c = led_pth[2];
-      Check(c[0] > .5f && c[1] > .2f && c[1] < .7f * c[0] && c[2] == 0.f, "trimmed into the sound: knob 2 amber, not red");
-      Turn(1, -40); Wait(100); }
+      // controls-84 (Steve Dec 18: "if you go too far, it transiently
+      // blinks amber"): the turn into the sound blinks amber once; then white.
+      // This take starts right away, so those three clicks already went in.
+      Check(page->nope_.led == 2 && page->nope_.pth, "trimmed into the sound: knob 2 blinks amber, once");
+      Wait(600); const float* c = led_pth[2];
+      Check(WhiteL(c), "then knob 2 is white again (no steady amber)");
+      Turn(1, 2); Wait(20);
+      Check(page->nope_.led != 2 || page->now_ - page->nope_.start > 300, "a further turn already in the sound: no new blink");
+      Turn(1, -2); Wait(100); }
     Turn(1, -3); Wait(100);
     const uint16_t K3 = (uint16_t)Hardware::SwId::ENC_2_SW;
     Press(K3); Wait(100); Turn(2, 10); Release(K3); Wait(100);
@@ -881,6 +888,7 @@ extern int g_fail_next_writes;
 static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
 static bool BlueSoon(const float* c){ for(int i = 0; i < 2100; i++){ if(Blue(c)) return true; Wait(1); } return false; }
 static bool DimWhite(const float* c){ return c[0] > .2f && c[0] < .5f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; }
+static bool DimWhiteAny(const float* c){ return c[0] > .02f && c[0] < .5f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; } // controls-84
 static bool DimGreen(const float* c){ return c[0] == 0.f && c[1] > .2f && c[1] < .5f && c[2] < c[1]; }
 static bool DimBlue(const float* c){ return c[0] == 0.f && c[2] > .2f && c[2] < .5f && c[1] < c[2]; }
 static bool BrightBlue(const float* c){ return c[0] == 0.f && c[2] > .95f && c[1] < c[2]; } // controls-84
@@ -1257,11 +1265,13 @@ static void Autotune(){
   Check(fabsf(page->enc_values_[0] - turned) < 1e-4f, "a kept sound keeps where he turned it");
   Tap(KNOB1_SW);
   // The flash blinks (80 ms white, 80 ms dark), so look across its start.
-  bool k1white = false; for(int i = 0; i < 40; i++){ Wait(1); if(White(led_pth[KidPage::kPthKnob1])) k1white = true; }
+  // controls-84: knob 1 rests white, so the flash starts with a dark dip.
+  bool k1white = false; for(int i = 0; i < 40; i++){ Wait(1); const float* q = led_pth[KidPage::kPthKnob1]; if(q[0]+q[1]+q[2] < .01f) k1white = true; }
   { const bool flash = k1white; Wait(380);
     Check(PcErr(MiddleCPitch()) < .05f && fabsf(page->enc_values_[0]-turned) > 1e-4f && !eng->GetReverse() && flash,
           "a tap on knob 1 puts it back in tune, with a short flash"); }
-  Check(!White(led_pth[KidPage::kPthKnob1]), "(the flash is short)");
+  { bool dip = false; for(int i = 0; i < 300; i++){ Wait(1); const float* q = led_pth[KidPage::kPthKnob1]; if(q[0]+q[1]+q[2] < .01f) dip = true; }
+    Check(!dip, "(the flash is short)"); }
   // the note guide: one key, on every turn
   { auto Col=[](int midi){ for(int sw=7; sw<=31; sw++) if(KidPage::key_map[sw]==midi) return (const float*)led_smt[KidPage::led_map[sw]]; return (const float*)nullptr; };
     auto IsWhite=[](const float* c){ return GuideWhite(c); };
@@ -1447,7 +1457,8 @@ static void TrimLights(){
   int yel, blue; float y0[2]={0,0}, y1[2]={0,0}; scan(&yel,&blue,y0,y1);
   printf("  brackets: %d yellow keys, start %.2f/%.2f, end %.2f/%.2f\n", yel, y0[0], y0[1], y1[0], y1[1]);
   Check(yel==2 && fabsf(y0[1]/y0[0]-y1[1]/y1[0])<.02f, "the start and end brackets are the same colour, yellow");
-  Check(fabsf(led_pth[2][1]/led_pth[2][0] - led_pth[3][1]/led_pth[3][0]) < .05f || led_pth[3][0]<.2f, "knob 2's and knob 3's rings match too");
+  Wait(450); // that click went into the sound: its amber blink first
+  Check(WhiteL(led_pth[2]) && WhiteL(led_pth[3]), "knob 2's and knob 3's rings match too (white, controls-84)");
   Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>0) seen++; } Release(Key(7)); Wait(2000);
   Check(seen>100, "a long sound shows the tape head, clean blue");
   // A short sound (0.6 s): no tape head.
@@ -1595,7 +1606,7 @@ static void Controls16(){
   { Wait(1500); const float* k1=led_pth[1];
     Turn(0, 3); Wait(1200);
     page->OnButton(KNOB1_SW, 1, false); bool white=false;
-    for(int i=0;i<3300;i++){ Wait(1); if(White(k1)) white=true; }
+    for(int i=0;i<3300;i++){ Wait(1); if(k1[0]+k1[1]+k1[2] < .01f) white=true; } // controls-84: a flash would dip dark
     Check(!white && fabsf(page->enc_values_[0]-page->TunedKeysKnob())>1e-4f, "knob 1 held 3 s: no fill, no reset");
     Release(KNOB1_SW); Wait(100);
     Check(fabsf(page->enc_values_[0]-page->TunedKeysKnob())<1e-4f, "letting go with no turn is a tap: back in tune"); }
@@ -1730,8 +1741,8 @@ static void LoopOrSound(){
   // controls-82 (Steve Dec 18: "the trim knobs should be lit too if they're
   // active"): a saved sound on CHOMPI, so knobs 2 to 4 are live: lit blue.
   Check(DimBlue(led_pth[KidPage::kPthChompi]) && led_pth[2][2] >= .39f && led_pth[3][2] >= .39f
-        && led_pth[2][0] < .01f && led_pth[3][0] < .01f && DimBlue(led_pth[4]),
-        "a saved sound on CHOMPI: CHOMPI dim blue, knobs 2 and 3 lit blue, knob 4 dim blue (all live)");
+        && WhiteL(led_pth[2]) && WhiteL(led_pth[3]) && DimWhite(led_pth[4]),
+        "a saved sound on CHOMPI: CHOMPI dim blue, knobs 2 and 3 lit white, knob 4 dim white (all live, controls-84)");
   Tap(LOOP); Tap(Key(3)); Wait(1500); Tap(LOOP); Wait(2000);
   const float* c = led_pth[KidPage::kPthChompi];
   const float* y = led_pth[KidPage::kPthLoop];
@@ -2302,7 +2313,7 @@ static void LayerVol(){
   Check(eng->GetLayerVol(1) == 0.f && eng->GetLoopLayerGain(1) == 0.f, "a layer can go silent (the bottom click)");
   { const float* c1 = led_smt[KidPage::led_map[LayerKey(1)]]; bool steady = true; float a0 = c1[0];
     for(int i = 0; i < 400; i++){ Wait(1); if(fabsf(c1[0] - a0) > 1e-4f) steady = false; }
-    Check(c1[0] > c1[1] && c1[1] > 0.f && c1[2] == 0.f && steady, "controls-76: its key is steady amber"); }
+    Check(DimWhiteAny(c1) && steady, "controls-84: its key is steady dim white (no steady amber)"); }
   // controls-76: a tap on knob 6 puts every level back where it was
   // recorded (each at its age step), the loop and keys to their start;
   // master stays.
@@ -2396,9 +2407,9 @@ static void FxStack(){
   PowerOn(false);
   Record(1300); Wait(2500);
   Check(!page->loop_picked_ && page->enc_values_[3] == .5f && !eng->FxIsOn(), "(a take on CHOMPI, knob 4 dry)");
-  Check(DimBlue(led_pth[4]), "dry: knob 4 dim steady blue, live on CHOMPI's sound (controls-82)");
+  Check(DimWhite(led_pth[4]), "dry: knob 4 dim steady white, live on CHOMPI's sound (controls-82)");
   Turn(3, 9); Wait(100); // three clicks (ui.h: 3 units a click)
-  Check(!eng->FxIsOn() && DimBlue(led_pth[4]), "three clicks still dry: a dry spot to land on");
+  Check(!eng->FxIsOn() && DimWhite(led_pth[4]), "three clicks still dry: a dry spot to land on");
   Turn(3, 15); Wait(300);
   printf("  knob 4 after 8 clicks right: %.3f, warble %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxWarble));
   Check(eng->GetFxAmount(kFxWarble) > .1f && eng->GetFxAmount(kFxEcho) == 0.f, "a turn right: the warble comes in (controls-58)");
@@ -3035,7 +3046,7 @@ static void Controls32(){
     Release(CHOMPI); in_amp=0; Wait(300);
     printf("  recording red: quiet %.2f, loud %.2f\n", quiet, loud);
     Check(quiet > .99f && loud > .99f, "controls-68: recording, CHOMPI is steady full red, quiet or loud");
-    Check(k1 == 0.f && fabsf(vr - vg) < .01f, "controls-68: no other light is red while CHOMPI records");
+    Check(fabsf(k1 - led_pth[KidPage::kPthKnob1][1]) < .02f && fabsf(vr - vg) < .01f, "controls-68: no other light is red while CHOMPI records");
     printf("  hold: red %.2f at 0.8 s\n", mid);
     Check(top == 0.f, "a CHOMPI hold: no red before 0.6 s");
     Check(mid > .3f && mid < .7f && full, "then half red at 0.8 s, bright red and recording at 1 s");
@@ -3471,12 +3482,13 @@ static K1Seen WatchK1(int ms){
   K1Seen r{1.f, 0.f, 0, false}; bool low = false;
   for(int i = 0; i < ms; i++){ Wait(1); const float* c = led_pth[KidPage::kPthKnob1];
     const float m = std::max(c[0], std::max(c[1], c[2]));
-    if(c[0] > .05f) r.red = true;
+    if(c[0] > .05f && c[1] < .5f * c[0]) r.red = true;
     r.lo = std::min(r.lo, m); r.hi = std::max(r.hi, m);
     if(m < .85f) low = true;
     else if(m > .97f && low){ r.peaks++; low = false; } }
   return r; }
 static bool BlueOnly(const float* c){ return c[2] > .5f && c[0] < .05f && c[1] < .5f * c[2]; }
+static bool WhiteL(const float* c){ return c[0] > .05f && fabsf(c[0]-c[1]) < .02f && fabsf(c[0]-c[2]) < .02f; } // controls-84: knobs white on CHOMPI's sound
 static bool SteadyFull(int ms){ const K1Seen k = WatchK1(ms); return k.lo > .95f && !k.red; }
 static bool Pulsing(int ms){ const K1Seen k = WatchK1(ms); return k.lo < .7f && k.hi > .95f && !k.red; }
 static void Octaves43(){
@@ -3491,7 +3503,7 @@ static void Octaves43(){
     Turn(0, 1); Wait(100);
     Check(fabsf(eng->GetSpeedMagnitude() - 4.f) < .001f, "and stays at 4x");
     const float* k1 = led_pth[KidPage::kPthKnob1]; Wait(600);
-    Check(BlueOnly(k1) && Pulsing(600), "controls-80: up there knob 1 pulses blue, fast (no red)"); }
+    Check(WhiteL(k1) && Pulsing(600), "controls-80: up there knob 1 pulses white, fast (no red)"); }
   // kept at 3x: it plays at 3x after a power cycle
   page->SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(3.f)); Wait(100);
   KeepOn(6); Wait(2500);
@@ -3836,11 +3848,11 @@ static void SpeedGreen(){
   hz = 224.f; RecordWith(ToneAt, 1300); hz = 220.f; Wait(1500);
   const float* k1 = led_pth[1];
   printf("  knob %.4f, tuned %.4f, light %.2f %.2f %.2f\n", page->enc_values_[0], page->TunedKeysKnob(), k1[0], k1[1], k1[2]);
-  Check(page->enc_values_[0] != .5f && BlueOnly(k1) && SteadyFull(1500), "a take nudged in tune: knob 1 steady blue (controls-80)");
+  Check(page->enc_values_[0] != .5f && WhiteL(k1) && SteadyFull(1500), "a take nudged in tune: knob 1 steady white (controls-80)");
   Turn(0, 2); Wait(100);
-  Check(BlueOnly(k1) && Pulsing(1500), "turned off the note: it pulses");
+  Check(WhiteL(k1) && Pulsing(1500), "turned off the note: it pulses");
   Tap(KNOB1_SW); Wait(1500);
-  Check(BlueOnly(k1) && SteadyFull(1500), "a tap back in tune: steady again");
+  Check(WhiteL(k1) && SteadyFull(1500), "a tap back in tune: steady again");
 }
 // controls-54 (Steve Dec 14: a new layer with one note "sounds like
 // butthole", fine live, about 6 layers playing). The record tap is before
@@ -4300,14 +4312,14 @@ static void Controls64(){
     Wait(60);
     const float spun = Note();
     Wait(600);
-    const float landed = Note(); const bool green = BlueOnly(k1) && k1[2] > .95f;
+    const float landed = Note(); const bool green = WhiteL(k1) && k1[2] > .95f;
     printf("  %s: from %.3f, spun to %.3f, landed %.3f\n", mode ? "per-key" : "chromatic", n0, spun, landed);
     Check(fabsf(spun - n0 - 1.25f) < .1f, mode ? "per-key: while turning it bends freely" : "while turning it bends freely");
     Check(OnNote() && fabsf(landed - roundf(n0 + 1.25f)) < .05f && green, mode ? "per-key: once it stops it slides to the nearest note, knob 1 steady" : "once it stops it slides to the nearest note, knob 1 steady");
     Wait(500);
     Check(Pulsing(1500) && fabsf(Note() - landed) < .01f, "steady for about a second, then it pulses (off home); the note stays");
     Turn(0, -1); Wait(700);
-    Check(fabsf(Note() - (landed - 1.f)) < .05f && BlueOnly(k1) && k1[2] > .95f, "one slow click down: the next note down, steady");
+    Check(fabsf(Note() - (landed - 1.f)) < .05f && WhiteL(k1) && k1[2] > .95f, "one slow click down: the next note down, steady");
   }
   PowerOn(false);
   hz = 220.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300);
@@ -4321,7 +4333,7 @@ static void Controls64(){
   for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .8f; i++) Turn(0, -1);
   Turn(0, -1); Turn(0, -1); Wait(700);
   { const float n = MiddleCPitch();
-    Check(eng->GetReverse() && fabsf(n - roundf(n)) < .03f && BlueOnly(led_pth[KidPage::kPthKnob1]) && led_pth[KidPage::kPthKnob1][2] > .95f, "backwards too: it lands on a note, steady"); }
+    Check(eng->GetReverse() && fabsf(n - roundf(n)) < .03f && WhiteL(led_pth[KidPage::kPthKnob1]) && led_pth[KidPage::kPthKnob1][2] > .95f, "backwards too: it lands on a note, steady"); }
   PowerOn(false);
   RecordWith(Noise, 1300); Wait(300);
   { float b; const bool pitched = eng->GetGuideBaseMidi(&b);
@@ -4722,16 +4734,16 @@ static void Controls80Knob1(){
   { const K1Seen k = WatchK1(300);
     Check(k.hi == 0.f && k1[0] == 0.f && k1[2] == 0.f, "per-key, nothing picked: knob 1 dark (nothing to turn; controls-81)"); }
   PowerOn(false); Wait(300);
-  Check(BlueOnly(k1) && SteadyFull(500), "the tape synth on CHOMPI: steady blue (knob 1 bends it)");
+  Check(WhiteL(k1) && SteadyFull(500), "the tape synth on CHOMPI: steady white (knob 1 bends it)");
   hz = 220.f; RecordWith(ToneAt, 1300); Wait(1500);
-  Check(BlueOnly(k1) && SteadyFull(1500), "a sound on CHOMPI, in tune: steady blue");
+  Check(WhiteL(k1) && SteadyFull(1500), "a sound on CHOMPI, in tune: steady white");
   Turn(0, 1); Wait(300); Turn(0, 1); Wait(1500);
   const K1Seen up = WatchK1(3000);
   Tap(KNOB1_SW); Wait(1500);
   Turn(0, -1); Wait(300); Turn(0, -1); Wait(1500);
   const K1Seen dn = WatchK1(6000);
   printf("  a note up: %d peaks in 3 s; a note down: %d peaks in 6 s (lows %.2f, %.2f)\n", up.peaks, dn.peaks, up.lo, dn.lo);
-  Check(!up.red && !dn.red && BlueOnly(k1), "no red, either way: blue");
+  Check(!up.red && !dn.red && WhiteL(k1), "no red, either way: white (controls-84)");
   Check(up.lo > .45f && up.lo < .6f && dn.lo > .45f && dn.lo < .6f, "a soft pulse: half to full, never dark");
   Check(up.peaks >= 4 && dn.peaks >= 3 && (float)up.peaks / 3.f > 1.6f * (float)dn.peaks / 6.f,
         "up it pulses faster than down");
@@ -4741,11 +4753,11 @@ static void Controls80Knob1(){
   for(int i = 0; i < 300 && !eng->GetReverse(); i++) Turn(0, -1);
   for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < .8f; i++) Turn(0, -1);
   Wait(1500);
-  Check(eng->GetReverse() && BlueOnly(k1), "backwards: still blue, no purple");
+  Check(eng->GetReverse() && WhiteL(k1), "backwards: still white, no purple");
   Tap(KNOB1_SW); Wait(1500);
   // Recording: steady blue, not green.
   Press(CHOMPI); Wait(1500);
-  Check(eng->IsRecording() && BlueOnly(k1) && SteadyFull(300), "CHOMPI recording: knob 1 steady blue");
+  Check(eng->IsRecording() && WhiteL(k1) && SteadyFull(300), "CHOMPI recording: knob 1 steady white");
   Release(CHOMPI); Wait(1500);
   // A loop and a layer: green under held blue.
   Turn(2, -100);
@@ -4984,7 +4996,7 @@ static void Controls82NoTrim(){
   Record(600);
   Check(eng->TempWaiting(), "(a take on CHOMPI)");
   auto bluish = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[2] > 0.f && c[2] > 2.f * c[1]; };
-  Check(bluish(2) && bluish(3), "a sound on CHOMPI: knobs 2 and 3 blue, on the sound");
+  (void)bluish; Check(WhiteL(led_pth[2]) && WhiteL(led_pth[3]), "a sound on CHOMPI: knobs 2 and 3 white, on the sound (controls-84)");
   const float s0 = page->enc_values_[1];
   Turn(1, 5); Wait(100);
   Check(page->enc_values_[1] > s0 && same(), "knob 2 trims the take, the layer untouched");
@@ -5375,7 +5387,7 @@ static void Controls81Echo(){
   for(int i = 0; i < 140; i++)
   {
     Turn(3, 1); Wait(5);
-    if(white()) blinks++;
+    { const float* q = led_pth[4]; if(q[0]+q[1]+q[2] < .01f) blinks++; } (void)white; // controls-84: a dark dip
     Wait(90);
     const float e = eng->GetFxAmount(kFxEcho);
     if(e > .001f){ const float t = eng->GetChompiEchoSec(); if(secs.empty() || fabsf(secs.back() - t) > .001f) secs.push_back(t); }
@@ -5385,7 +5397,7 @@ static void Controls81Echo(){
   for(size_t i = 1; i < secs.size(); i++) if(secs[i] <= secs[i - 1]) up = false;
   Check(up, "Steve Dec 17 (\"stretch the echo the more you turn\"): 4 times, each longer, as the echo turns up (100 BPM: 2 beats don't fit)");
   Check(secs.size() == 4 && fabsf(secs[0] - .15f) < .002f && fabsf(secs[3] - .6f) < .002f, "a 16th to a beat of 100 BPM (0.15 to 0.6 s)");
-  Check(blinks == 3, "a white blink on each step (3), none in between");
+  Check(blinks == 3, "a blink (a dark dip) on each step (3), none in between");
   Check(fabsf(eng->GetChompiEchoSec() - .6f) < .002f, "(the end of the dial: a beat)");
   // At 130 BPM two beats fit: 5 steps.
   eng->SetTempoBpm(130.f); Wait(50);
@@ -5692,7 +5704,7 @@ static void Controls63(){
   Check(SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f && eng->FxIsOn() && !KnobDark(),
         "after the save CHOMPI still holds the dry take, knob 4 still on the echo");
   ClearWaiting(); Wait(300);
-  Check(!eng->FxIsOn() && page->enc_values_[3] == .5f && DimBlue(led_pth[4]), "emptying CHOMPI to the theremin: knob 4 dry, dim blue (live on the theremin)");
+  Check(!eng->FxIsOn() && page->enc_values_[3] == .5f && DimWhite(led_pth[4]), "emptying CHOMPI to the theremin: knob 4 dry, dim white (live on the theremin)");
   Record(1300); Wait(300); KeepOn(5); Wait(2500);
   Check(FileExists("key_4.wav") && !FileExists("key_4.dry"), "kept dry: just key_4.wav, it's its own original");
   DialTo(0, .6f); Wait(300); // an echo on CHOMPI's copy of key 3 ...
@@ -5702,8 +5714,8 @@ static void Controls63(){
   Tap(KNOB4_SW); Wait(300);
   Check(!eng->FxIsOn() && SameAsTemp(dryA), "a tap on knob 4: the original take, dry");
   Send(); Tap(Key(5)); Wait(600);
-  Check(eng->GetTempOrigin() == 5 && !eng->FxIsOn() && page->enc_values_[3] == .5f && DimBlue(led_pth[4]),
-        "bringing a key kept dry: knob 4 dry, dim blue");
+  Check(eng->GetTempOrigin() == 5 && !eng->FxIsOn() && page->enc_values_[3] == .5f && DimWhite(led_pth[4]),
+        "bringing a key kept dry: knob 4 dry, dim white");
   Reboot(false);
   Send(); Tap(Key(3)); Wait(600);
   Check(eng->GetTempOrigin() == 3 && SameAsTemp(dryA) && fabsf(page->enc_values_[3] - dialA) < 1e-5f,
