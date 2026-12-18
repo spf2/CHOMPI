@@ -117,8 +117,11 @@ static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
 // controls-81 (Steve Dec 17): a CHOMPI tap never brings a changed loop's
 // own key back over the edit, so going back to what's kept is: stop, clear
 // (yellow twice), then CHOMPI and the key.
+// controls-83: no key reopens a saved loop's layers; the engine still can
+// (for a later level), so the layers file's round trip is checked from here.
+static void ReopenLayers(int slot){ eng->beat_orig_ = nullptr; eng->reopen_request_slot_ = slot; Wait(1500); }
 static void ReopenKept(int slot){ Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800);
-  Tap(CHOMPI); Press(Key(slot)); Wait(60); Release(Key(slot)); Wait(1500); if(!eng->IsLoopPlaying()){ Tap(PLAY); Wait(300); } }
+  ReopenLayers(slot); if(!eng->IsLoopPlaying()){ Tap(PLAY); Wait(300); } }
 static void Record(int ms){ in_amp=.3f; Hold(CHOMPI, ms); in_amp=0; Wait(300); }
 // controls-41: two CHOMPI taps empty it (after the third tap's window).
 static void ClearWaiting(){ Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(450); }
@@ -154,6 +157,12 @@ static void Reboot(bool perkey){
   Wait(11000);
 }
 static bool FileExists(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK; }
+// controls-83: a saved loop is a sound on its key (its mix, flattened), with
+// its layers kept dry on the card beside it.
+static bool LoopOnKey(int slot){
+  char n[16]; KidEngine::SlotFile(slot, "lay", n, sizeof(n));
+  return eng->GetSlotSource(slot) == KidSlotSource::MIC && eng->SlotHasRecording(slot) && FileExists(n);
+}
 
 static void Keeping(){
   printf("--- record, keep, pick, clear ---\n");
@@ -393,7 +402,7 @@ static void Loops(){
   Turn(1, 10);
   Check(eng->GetLoopTrimStartFrac() == s0, "knob 2 leaves a loop alone: its bars are its length (controls-51)");
   KeepLoopOn(6); Wait(3000);
-  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && eng->GetLoopLayerCount() == 1, "CHOMPI, yellow, then an empty key, keeps the loop there (no layer left behind)");
+  Check(LoopOnKey(6) && eng->GetLoopLayerCount() == 1, "CHOMPI, yellow, then an empty key, keeps the loop there (no layer left behind)");
   { Press(Key(6)); Wait(300); Release(Key(6)); Wait(300); // stream the loop from its file
     Record(1300); KeepOver(6); Wait(3000);
     int rs=-1; uint32_t ru=0; const auto res = eng->GetStoreResult(&rs, &ru);
@@ -654,7 +663,7 @@ static void Layers(){
   ToggleLayers({1, 2, 3, 4});
   Check(eng->GetLoopLayersOn() == 1 && eng->GetLoopLayerOn(0), "muted to the first loop");
   KeepLoopOn(5); Wait(3000);
-  { bool same = eng->GetSlotSource(5) == KidSlotSource::LOOP && eng->store_src_ == &eng->loop_store_view_;
+  { bool same = LoopOnKey(5) && eng->store_src_ == &eng->loop_store_view_;
     const int16_t* m0 = eng->GetLoopLevelMem(0); const int16_t* mx = eng->loop_store_view_.mem;
     float g[10]; eng->LayerTargets(g);
     for(size_t f = 0; f < eng->loop_.Length() * 2 && same; f += 97) same = abs((int)mx[f] - (int)lrintf(g[0] * m0[f])) <= 1;
@@ -1978,8 +1987,8 @@ static void LoopFade(){
   eng->SetLayerVol(9, .4f); eng->SetLayerVol(0, 1.5f);
   eng->SetLayerBend(9, 2.f); eng->SnapLayerBend(9); Wait(100);
   KeepLoopOn(5); Wait(4000);
-  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && FileExists("key_4.lay"), "the loop kept on a key");
-  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(1500);
+  Check(LoopOnKey(5) && FileExists("key_4.lay"), "the loop kept on a key");
+  ReopenLayers(5);
   { float g[10]; eng->LayerTargets(g);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 10 && fabsf(eng->GetLayerVol(9) - .4f) < .02f
           && fabsf(eng->GetLayerVol(0) - 1.5f) < .02f && eng->GetLayerBend(9) == 2.f && fabsf(g[9] - .4f) < .02f,
@@ -2000,7 +2009,7 @@ static void LoopFade(){
          && f_write(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
     f_close(&f);
     Check(ok, "(the key's layers file rewritten as a version 2 file)"); }
-  Tap(CHOMPI); Press(Key(5)); Wait(60); Release(Key(5)); Wait(1500);
+  ReopenLayers(5);
   { float g[10]; eng->LayerTargets(g);
     Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 9 && fabsf(eng->GetLayerVol(3) - 1.5f) < .01f
           && fabsf(g[0] - .3981f) < 1e-3f && fabsf(g[8] - 1.f) < 1e-4f && fabsf(g[3] - std::min(1.f, 1.5f * .5623f)) < 1e-3f,
@@ -2028,7 +2037,7 @@ static void LoopKeys(){
     page->ToggleLoopRecord();
     Check(eng->GetLoopLayerCount() == n && eng->GetLoopState() == KidLoopState::PLAYING, "yellow does nothing until the layers are on the card"); }
   Release(Key(6)); Wait(3000);
-  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP && FileExists("key_4_5.wav") && FileExists("key_4_5.lay")
+  Check(LoopOnKey(6) && FileExists("key_4_5.wav") && FileExists("key_4_5.lay")
         && !FileExists("key_4_5.lyt"), "CHOMPI, yellow, then a dark key, keeps the loop with a layers file");
   Check(FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
   Check(!eng->LoopLocked(), "and the looper is free again");
@@ -2038,50 +2047,48 @@ static void LoopKeys(){
   MuteAll(); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(600); Tap(LOOP); Wait(800);
   Check(eng->GetLoopLayerCount() == 1, "a new one-level loop in the looper");
   Record(1300); // a sound on CHOMPI: the reopened loop drops it
-  // Reopen.
+  // controls-83 (Steve Dec 18): CHOMPI, then the loop's key puts its mix on
+  // CHOMPI as a sound. The looper isn't touched.
   { const uint32_t c0 = eng->LoopReopenCount();
-    Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(2);
-    Check(eng->IsLoopReopening() && page->reopen_key_ == (int)Key(6), "CHOMPI, then the loop key, starts reading it back (the blink travels to yellow)");
-    Wait(300);
-    Check(eng->LoopReopenCount() == c0 + 1, "and it lands in the looper"); }
-  Check(!eng->IsLoopReopening() && eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 3
-        && eng->GetLoopLayersOn() == 2 && !eng->GetLoopLayerOn(1), "the loop is back with its 3 levels, the middle one still muted");
-  { bool same = eng->loop_.Length() == len;
-    for(int i = 0; i < 3 && same; i++){ const int16_t* m = eng->GetLoopLevelMem(i);
-      for(size_t f = 0; f < len * 2 && same; f += 31) same = m[f] == lv[i][f]; }
-    Check(same, "every level comes back exactly as kept");
-    bool bars = true; for(int i = 0; i < 3; i++) bars = bars && eng->GetLayerBars(i) == bars0[i];
-    Check(bars, "each layer keeps its own length in bars (controls-53)"); }
-  Check(eng->GetLoopStartFrame() == sf && eng->loop_end_frame_ == ef, "with its trim");
-  Check(page->loop_picked_ && eng->TempWaiting(), "the knobs are on the loop; the sound on CHOMPI stays (controls-34)");
-  ToggleLayers({1});
-  Check(eng->GetLoopLayersOn() == 3, "a muted layer can be brought back");
-  Tap(LOOP); Press(Key(13)); Wait(200); Release(Key(13)); Wait(1200); Tap(LOOP); Wait(300);
-  Check(eng->GetLoopLayerCount() == 4, "and a new layer goes on top");
-  // Save back over the key (2 s).
-  KeepLoopOver(6); Wait(3000);
-  Check(FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)4 * len * 4 && !FileExists("kid_undo.lay"), "saving it back keeps 4 levels; the old ones are gone (no undo)");
-  // A plain tap on the key plays the mix (it doesn't reopen).
+    const int n0 = eng->GetLoopLayerCount(); const bool play0 = eng->IsLoopPlaying();
+    const size_t mlen = ef - sf;
+    Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(600);
+    Check(eng->LoopReopenCount() == c0 && !eng->IsLoopReopening() && eng->GetLoopLayerCount() == n0
+          && eng->IsLoopPlaying() == play0 && play0, "CHOMPI, then the loop's key: the loop playing now plays on, untouched");
+    Check(eng->TempWaiting() && eng->GetTempOrigin() == 6 && eng->temp_.Length() == (mlen < eng->temp_.capacity_frames ? mlen : eng->temp_.capacity_frames),
+          "the saved loop's mix lands on CHOMPI as a sound");
+    Check(!page->loop_picked_, "the knobs are on CHOMPI's sound, not the loop");
+    Check(FileExists("key_4_5.lay"), "its layers stay on the card"); }
+  // A plain tap on the key plays the mix as a sound.
   { const int n = eng->GetLoopLayerCount(); Tap(Key(6)); Wait(300);
-    Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == n, "a plain tap on a loop key just plays it"); }
-  // A loop key from before controls-26 (no layers file) reopens as one level.
-  f_unlink("key_4_5.lay");
-  const size_t mix = eng->GetSlotMeta(6).file_frames;
-  Tap(CHOMPI); Tap(Key(5)); Wait(100); // pick something else first
-  Tap(CHOMPI); Tap(Key(6)); Wait(800);
-  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1 && eng->loop_.Length() == mix,
-        "an old loop key (no layers file) reopens as its mix, one level");
+    Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == n && eng->IsLoopPlaying(), "a plain tap on a loop's key just plays it; the looper plays on"); }
+  // Saving the loop over its key again (2 s) keeps the new layers.
+  ToggleLayers({1});
+  Tap(LOOP); Press(Key(13)); Wait(200); Release(Key(13)); Wait(1200); Tap(LOOP); Wait(300);
+  { const int n = eng->GetLoopLayerCount(); const size_t L = eng->loop_.Length();
+    KeepLoopOver(6); Wait(3000);
+    Check(LoopOnKey(6) && FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)n * L * 4 && !FileExists("kid_undo.lay"),
+          "saving a loop back over the key keeps its new layers; the old ones are gone (no undo)");
+    Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == n, "and the loop plays on while it's saved"); }
+  // A loop key kept before controls-83 comes back at power on as a sound.
+  { KidSlotMeta& m = eng->slot_meta_[6]; m.source = KidSlotSource::LOOP; eng->RequestSaveSlotMeta("test"); Wait(300);
+    Reboot(false);
+    Check(eng->GetSlotSource(6) == KidSlotSource::MIC && eng->SlotHasRecording(6) && !eng->slots_[6].Empty(),
+          "an older loop key loads as a sound (its mix), nothing lost");
+    Check(FileExists("key_4_5.lay"), "and its layers file stays");
+    Tap(CHOMPI); Tap(Key(6)); Wait(600);
+    Check(eng->TempWaiting() && eng->GetTempOrigin() == 6 && !eng->IsLoopReopening(), "CHOMPI, then that key, puts it on CHOMPI as a sound"); }
   // A sound kept over a loop key deletes its layers file.
   ClearWaiting(); Record(1300); KeepOver(6); Wait(2500);
   Check(eng->GetSlotSource(6) == KidSlotSource::MIC && !FileExists("key_4_5.lay"), "a sound kept over a loop key leaves no layers file");
   Check(!FileExists("kid_log.txt"), "no kid_log.txt is written (logging off since the PR 6 merge)");
 }
 
-// controls-35 (Dec 5, Steve: "ok"): per-key, a green pad is the loop that
-// plays, at the next bar; a second tap stops it. Keys are dim blue (a
-// sound) or dim green (a loop), not white.
+// controls-83 (Steve Dec 18: "the urgent issue is how you can accidentally
+// pick a loop and get totally surprising behavior today"): a loop's key is a
+// sound. No tap on it, in any mode, stops or swaps the loop that plays.
 static void LoopPads(){
-  printf("--- per-key: a green pad is the loop that plays ---\n");
+  printf("--- a loop's key is a sound; no tap touches the looper ---\n");
   PowerOn(true);
   Record(1300); KeepOn(0); Wait(2500); ClearWaiting(); Wait(300);
   const float* p0 = led_smt[KidPage::led_map[Key(0)]];
@@ -2090,61 +2097,80 @@ static void LoopPads(){
   Check(DimWhite(p0), "per-key at rest: a pad with a sound is dim white (controls-51)");
   Tap(LOOP); Press(Key(0)); Wait(200); Release(Key(0)); Wait(1500); Tap(LOOP); Wait(800);
   KeepLoopOn(5); Wait(3000);
-  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && eng->GetLoopPad() == 5, "the kept loop is pad 6's");
+  Check(LoopOnKey(5) && eng->GetLoopPad() == 5 && eng->IsLoopPlaying(), "the loop is kept on pad 6 and plays on");
   Wait(20);
-  Check(FullGreen(p5), "its pad is bright green while it plays");
-  // A new loop, not on a pad yet (controls-80: a green pad would swap it
-  // out; that is checked below, with a layer added).
+  Check(DimWhite(p5), "its pad is dim white like any sound (no green: a tap plays a sound)");
+  // A second loop, kept on pad 7.
   MuteAll(); Wait(450); Tap(LOOP); Press(Key(0)); Wait(150); Release(Key(0)); Wait(900); Tap(LOOP); Wait(800);
-  Check(eng->LoopUnkept() && eng->GetLoopPad() < 0, "(a new loop, not on a pad)");
   KeepLoopOn(6); Wait(3000);
-  Check(eng->GetLoopPad() == 6, "kept on pad 7, it's that pad's loop");
-  Wait(20);
-  Check(DimWhite(p5) && FullGreen(p6), "the other loop pad is dim white, the playing one bright green");
-  // Swap at the next bar.
-  { // Just after a bar starts, so the wait is long enough to see.
-    { const int32_t b0 = eng->LoopBar(); for(int i = 0; i < 6000 && eng->LoopBar() == b0; i++) Wait(1); Wait(50); }
-    const int32_t bar = eng->LoopBar();
-    Tap(Key(5)); Wait(5);
-    Check(eng->GetLoopSwitchSlot() == 5 && eng->IsLoopPlaying() && eng->GetLoopPad() == 6, "a tap on pad 6: it waits, the loop plays on");
-    int on = 0, off = 0, t = 0; bool same_bar = true;
-    while(eng->GetLoopSwitchSlot() == 5 && t++ < 5000){ Wait(1); if(!(t % 50)){ if(FullGreen(p5)) on++; else if(p5[1] == 0.f) off++; } if(eng->GetLoopSwitchSlot() == 5 && eng->LoopBar() != bar) same_bar = false; }
-    Check(on > 0 && off > 0, "the waiting pad blinks green");
-    Check(same_bar && t > 20, "the swap waits for the next bar"); }
-  Wait(800);
-  Check(eng->GetLoopPad() == 5 && eng->IsLoopPlaying() && page->loop_picked_, "then pad 6's loop plays (and the knobs are on it)");
-  Wait(20);
-  Check(FullGreen(p5) && DimWhite(p6), "pad 6 bright, pad 7 dim");
-  // The same pad again: stop, and again: play.
-  Tap(Key(5)); Wait(800);
-  Check(eng->GetLoopPad() == 5 && !eng->IsLoopPlaying(), "a tap on the playing pad stops it");
-  Check(DimWhite(p5), "and its pad goes dim");
-  Tap(Key(5)); Wait(100);
-  Check(eng->IsLoopPlaying() && eng->GetLoopPad() == 5, "another tap plays it again");
-  // A tap on the waiting pad calls the swap off.
-  Tap(Key(6)); Tap(Key(6)); Wait(3000);
-  Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 5, "a second tap on the waiting pad calls the swap off");
-  // A layer: the loop isn't the pad's any more, so it isn't swapped out.
-  Wait(450); Tap(LOOP); Wait(450); Tap(Key(6)); Wait(50);
-  Check(eng->GetLoopSwitchSlot() < 0, "while a layer records, a green pad just plays its mix");
-  Press(Key(0)); Wait(150); Release(Key(0)); Wait(600); Tap(LOOP); Wait(500);
-  Check(eng->LoopUnkept(), "(a layer added: the loop isn't pad 6's as it is)");
-  Tap(Key(6)); Wait(4000);
-  Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 6 && !eng->IsLoopReopening() && !eng->LoopUnkept() && eng->IsLoopPlaying(),
-        "controls-80 (Steve: \"swap\"): with a layer added, pad 7 still swaps in; the unkept loop is dropped");
-  Tap(Key(6)); Wait(800);
-  Check(!eng->IsLoopPlaying(), "its own pad still stops it");
-  // After a CHOMPI tap: dim blue and dim green, not white.
+  Check(eng->GetLoopPad() == 6 && eng->IsLoopPlaying(), "(a second loop, kept on pad 7)");
+  // A tap on the other loop's pad plays its mix; the looper is untouched.
+  { const int n = eng->GetLoopLayerCount(); const uint32_t c0 = eng->LoopReopenCount();
+    Tap(Key(5)); Wait(3000);
+    Check(eng->GetLoopPad() == 6 && eng->IsLoopPlaying() && eng->GetLoopLayerCount() == n && eng->LoopReopenCount() == c0,
+          "a tap on pad 6 plays its loop's mix as a sound; the loop that plays goes on");
+    Tap(Key(6)); Wait(800);
+    Check(eng->IsLoopPlaying() && eng->GetLoopPad() == 6, "a tap on the playing loop's own pad doesn't stop it"); }
+  // With a layer added (the loop not kept as it is), still nothing.
+  Wait(450); Tap(LOOP); Press(Key(0)); Wait(150); Release(Key(0)); Wait(600); Tap(LOOP); Wait(500);
+  Check(eng->LoopUnkept(), "(a layer added: the loop isn't kept as it is)");
+  { const int n = eng->GetLoopLayerCount();
+    Tap(Key(6)); Wait(3000);
+    Check(eng->LoopUnkept() && eng->GetLoopLayerCount() == n && eng->IsLoopPlaying() && !eng->IsLoopReopening(),
+          "a tap on a loop pad never drops the unsaved loop"); }
+  // After a CHOMPI tap: sound keys white, the loop's own key green.
   Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(p6[1] > .9f && p6[0] < .05f) g++; if(DimWhite(p0)) b++; } }
-    Check(g > 0 && b > 0, "after a CHOMPI tap, sound keys show dim white (controls-51), the loop's own key green (controls-81, Steve: \"Save window only\")"); }
+    Check(b > 0, "after a CHOMPI tap, sound keys show dim white (controls-51)");
+    Check(g > 0, "the loop's own key green, where it was kept (controls-81, Steve: \"Save window only\")"); }
   Wait(3000);
-  // Chromatic: a green key plays the loop's mix, as before.
+  // CHOMPI, then a loop's key: its mix on CHOMPI, the looper untouched.
+  { const int n = eng->GetLoopLayerCount();
+    Tap(CHOMPI); Tap(Key(5)); Wait(600);
+    Check(eng->TempWaiting() && eng->GetTempOrigin() == 5 && eng->GetLoopLayerCount() == n && eng->IsLoopPlaying() && eng->LoopUnkept(),
+          "per-key, CHOMPI then a loop's key: its mix on CHOMPI; the unsaved loop plays on"); }
+  // Chromatic: the same.
   hw.toggle = false; Wait(200);
   Check(!eng->GetPerKeyMode(), "(chromatic)");
-  Tap(Key(5)); Wait(2500);
-  Check(eng->GetLoopSwitchSlot() < 0 && eng->GetLoopPad() == 6 && !eng->IsLoopReopening(), "chromatic: a loop key doesn't swap the loop");
-  Tap(CHOMPI); { int g = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20) && p6[1] > .9f && p6[0] < .05f) g++; }
-    Check(g > 0, "chromatic, after a CHOMPI tap: the loop's own key green too"); }
+  { const int n = eng->GetLoopLayerCount();
+    Tap(Key(5)); Wait(2500);
+    Check(eng->GetLoopLayerCount() == n && eng->IsLoopPlaying() && !eng->IsLoopReopening(), "chromatic: a key never touches the loop");
+    // The loop isn't kept as it is, so CHOMPI's tap offers it for saving;
+    // a quick tap on a lit key then does nothing at all.
+    Tap(CHOMPI); Wait(10);
+    Check(page->send_loop_, "(chromatic: CHOMPI's tap offers the unsaved loop)");
+    Tap(Key(6)); Wait(600);
+    Check(eng->GetLoopLayerCount() == n && eng->IsLoopPlaying() && eng->LoopUnkept() && eng->GetTempOrigin() == 5 && LoopOnKey(6),
+          "a quick tap on a lit key in that window: nothing; the loop, CHOMPI and the key stay as they were"); }
+}
+
+// controls-83: a loop longer than a key's 7 s of RAM is kept as a long
+// sound (RAM keeps its start, the rest plays from the card), and comes to
+// CHOMPI the same way.
+static void LongLoopKey(){
+  printf("--- a long loop kept on a key is a long sound ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetTempoBpm(60.f); eng->SetLoopBars(4);
+  Tap(LOOP); Wait(200);
+  for(int i = 0; i < 3; i++){ Press(Key(7)); Wait(80); Release(Key(7)); Wait(920); }
+  WaitTakeClose(); Wait(500);
+  const size_t w = eng->loop_end_frame_ - eng->loop_start_frame_;
+  printf("  loop window %.2f s\n", w / 48000.f);
+  Check(eng->IsLoopPlaying() && w > kKidSlotFrames, "(a loop longer than 7 s)");
+  KeepLoopOn(5); Wait(9000);
+  Check(LoopOnKey(5) && eng->SlotLong(5) && eng->GetSlotMeta(5).file_frames == w && eng->slots_[5].Length() == kKidSlotFrames,
+        "kept on a key as a long sound: its first 7 s in RAM, the whole loop on the card");
+  Check(eng->IsLoopPlaying(), "the loop plays on while and after it's kept");
+  Tap(Key(5)); Wait(300);
+  Check(eng->IsLoopPlaying() && !eng->IsLoopReopening(), "a tap on its key plays the sound; the loop plays on");
+  Wait(3000);
+  Tap(CHOMPI); Tap(Key(5)); Wait(800);
+  Check(eng->TempWaiting() && eng->GetTempOrigin() == 5 && eng->TempLong() && fabsf(eng->TempTotalSeconds() - w / 48000.f) < .05f,
+        "CHOMPI, then its key: the whole loop on CHOMPI, played from the card");
+  Check(eng->IsLoopPlaying(), "and the loop still plays");
+  Reboot(false);
+  Check(eng->SlotLong(5) && eng->GetSlotMeta(5).file_frames == w, "after a power cycle it's still the whole long sound");
+  eng->SetTempoBpm(100.f);
 }
 
 // controls-35, controls-76 (Steve Dec 16): under held blue a tap on a
@@ -2199,7 +2225,7 @@ static void LayerVol(){
     Turn(5, 9); Wait(50); Release(PLAY); Wait(100); }
   // Kept and reopened: the layer keeps its volume.
   KeepLoopOn(4); Wait(3000);
-  Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "(kept on a key)");
+  Check(LoopOnKey(4), "(kept on a key)");
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
   Check(page->sel_layer_ < 0, "a new layer ends the pick: knob 6 is the whole loop's again");
   ReopenKept(4);
@@ -2277,7 +2303,7 @@ static void LayerFx(){
         "letting go of blue: knob 4 is back on the newest layer");
   // Kept: the key plays the loop as heard, effects and all.
   KeepLoopOn(4); Wait(3000);
-  Check(eng->GetSlotSource(4) == KidSlotSource::LOOP && !eng->mix_job_, "(kept on a key)");
+  Check(LoopOnKey(4) && !eng->mix_job_, "(kept on a key)");
   { const size_t len = eng->loop_.Length(), a = eng->loop_start_frame_, b = eng->loop_end_frame_;
     std::vector<int16_t> dry(len * 2); eng->MixdownLoop(dry.data());
     static FIL f; UINT br = 0; std::vector<int16_t> w((b - a) * 2);
@@ -2388,7 +2414,7 @@ static void LoopReverb(){
   ToggleLayers({1}); Wait(300);
   // Kept: the mixdown borrows the loop's reverb, and the key plays it.
   KeepLoopOn(4); Wait(3000);
-  Check(eng->GetSlotSource(4) == KidSlotSource::LOOP && !eng->mix_job_, "(kept on a key)");
+  Check(LoopOnKey(4) && !eng->mix_job_, "(kept on a key)");
   { const size_t len = eng->loop_.Length(), a = eng->loop_start_frame_, b = eng->loop_end_frame_;
     std::vector<int16_t> dry(len * 2); eng->MixdownLoop(dry.data());
     static FIL f; UINT br = 0; std::vector<int16_t> w((b - a) * 2);
@@ -2996,7 +3022,7 @@ static void LoopSend(){
   { bool green = false; for(int i = 0; i < 1500; i++){ Wait(1); const float* k = led_smt[KidPage::led_map[Key(10)]]; if(k[1] > .9f && k[0] == 0.f && k[2] < .5f) green = true; }
     Check(green, "a dark key held 1 s: it fills green"); }
   Wait(1500);
-  Check(eng->GetSlotSource(10) == KidSlotSource::LOOP && eng->TempWaiting() && eng->IsLoopPlaying(), "the loop is kept there; the take stays on CHOMPI");
+  Check(LoopOnKey(10) && eng->TempWaiting() && eng->IsLoopPlaying(), "the loop is kept there; the take stays on CHOMPI");
   KeepOn(12); Wait(2500);
   Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "the loop kept: CHOMPI, then a key, sends CHOMPI's take");
   // A muted layer goes out with the loop, and stays muted under a new layer (controls-45).
@@ -3009,7 +3035,7 @@ static void LoopSend(){
   Hold(Key(12), 1500); Wait(1500);
   Check(eng->GetSlotSource(12) == KidSlotSource::MIC, "1.5 s on a lit key: nothing moves");
   KeepLoopOver(12); Wait(3000);
-  Check(eng->GetSlotSource(12) == KidSlotSource::LOOP && eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "a 2 s hold writes the loop over it, the layer still muted");
+  Check(LoopOnKey(12) && eng->GetLoopLayerCount() == 2 && !eng->GetLoopLayerOn(1), "a 2 s hold writes the loop over it, the layer still muted");
   Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(1200); Tap(LOOP); Wait(450);
   SendLoop(); Wait(200); Tap(LOOP); Wait(100);
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 3 && page->now_ >= page->select_armed_until_,
@@ -3022,18 +3048,22 @@ static void LoopSend(){
   Check(eng->IsLoopPaused() && eng->GetLoopLayerCount() == 3 && page->send_loop_ && page->now_ < page->select_armed_until_,
         "stopped: CHOMPI's tap opens the send and keeps the loop");
   Hold(Key(16), 1100); Wait(3000);
-  Check(eng->GetSlotSource(16) == KidSlotSource::LOOP, "and a dark key held 1 s takes it");
-  // A loop key comes back to yellow.
+  Check(LoopOnKey(16), "and a dark key held 1 s takes it");
+  // controls-83: a loop's key brings its mix to CHOMPI as a sound; the
+  // looper isn't touched.
   Tap(PLAY); Wait(500);
   Record(1300);
   Check(!page->loop_picked_, "a new take: the knobs on CHOMPI");
   Tap(CHOMPI); Wait(10);
   Check(!page->send_loop_, "the loop kept: CHOMPI's tap is for its take");
-  Press(Key(10)); Wait(60); Release(Key(10)); Wait(20);
-  { float top = 0.f, cg = 0.f; for(int i = 0; i < 700; i++){ Wait(1); top = fmaxf(top, y[1]); cg = fmaxf(cg, c[1]); }
-    Check(top > .9f && cg < .1f, "CHOMPI, then a loop key: yellow blinks green while it loads, not CHOMPI (controls-51: at once)"); }
-  Wait(1500);
-  Check(!eng->IsLoopReopening() && page->loop_picked_ && eng->TempWaiting(), "back in the looper with the knobs on it; the take stays on CHOMPI");
+  { const int n0 = eng->GetLoopLayerCount(); const uint32_t c0 = eng->LoopReopenCount();
+    const KidLoopState st0 = eng->GetLoopState();
+    Press(Key(10)); Wait(60); Release(Key(10)); Wait(20);
+    float top = 0.f; for(int i = 0; i < 700; i++){ Wait(1); top = fmaxf(top, y[1] > y[2] ? y[1] : 0.f); }
+    Check(top < .9f, "CHOMPI, then a loop's key: yellow doesn't blink green (nothing goes to the looper)");
+    Wait(1500);
+    Check(eng->LoopReopenCount() == c0 && eng->GetLoopLayerCount() == n0 && eng->GetLoopState() == st0 && st0 == KidLoopState::PLAYING
+          && !page->loop_picked_ && eng->TempWaiting() && eng->GetTempOrigin() == 10, "its mix is on CHOMPI; the loop plays on as it was"); }
   // While a layer records, CHOMPI's tap doesn't offer the loop; yellow ends the layer.
   Wait(450); Tap(LOOP); Wait(600);
   Check(eng->GetLoopState() == KidLoopState::OVERDUBBING, "a layer recording");
@@ -3116,10 +3146,10 @@ static void YellowClear(){
   // Kept on a key, stopped, then cleared: the key keeps it.
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   KeepLoopOn(4); Wait(3000);
-  Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "kept on a key");
+  Check(LoopOnKey(4), "kept on a key");
   Tap(PLAY); Wait(1500);
   Wait(450); Tap(LOOP); Tap(LOOP); Wait(20);
-  Check(eng->IsLoopEmpty() && eng->GetSlotSource(4) == KidSlotSource::LOOP, "cleared: the key still has it");
+  Check(eng->IsLoopEmpty() && LoopOnKey(4), "cleared: the key still has it");
   // Winding down after blue counts as stopped.
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Tap(PLAY); Wait(100); Tap(LOOP); Tap(LOOP); Wait(20);
@@ -3617,7 +3647,7 @@ static void Layers45(){
     Check(ok, "the key's mix has the 0.5x layer as heard on the first pass");
     ToggleLayers({0}); }
   KeepLoopOn(4); Wait(3000);
-  Check(eng->GetSlotSource(4) == KidSlotSource::LOOP, "(kept on a key)");
+  Check(LoopOnKey(4), "(kept on a key)");
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 3 && !eng->LayerBent(2) && eng->GetLayerBend(1) == .5f, "a new layer starts unbent");
   ReopenKept(4);
@@ -5004,12 +5034,14 @@ static void Controls82Lights(){
   Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(2000); // CHOMPI emptied
   Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800);
   Check(eng->IsLoopEmpty(), "(the loop cleared)");
+  // controls-83: a saved loop's key is a sound: brought back, it blinks
+  // blue with CHOMPI like any sound, and lands on CHOMPI.
   const float* k6 = led_smt[KidPage::led_map[Key(6)]];
   Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6));
-  int on = 0, off = 0, last_on = -1;
-  for(int i = 0; i < 1600; i++){ Wait(1); if(GreenOnly(k6)){ on++; last_on = i; } else if(Dark(k6)) off++; }
-  printf("  key: green %d ms, dark %d ms, last green at %d ms\n", on, off, last_on);
-  Check(on > 300 && off > 200 && last_on > 600, "the restored loop's key blinks green for about a second (\"for a moment\")");
+  int blue = 0, off = 0, green = 0;
+  for(int i = 0; i < 900; i++){ Wait(1); if(Blue(k6)) blue++; else if(Dark(k6)) off++; if(GreenOnly(k6)) green++; }
+  Check(blue > 100 && off > 100 && green == 0, "a saved loop's key, brought back: it blinks blue like a sound, never green");
+  Check(eng->TempWaiting() && eng->GetTempOrigin() == 6 && eng->IsLoopEmpty(), "its mix is on CHOMPI; the looper stays empty");
 }
 static std::vector<float> voice81, beat81;
 static uint32_t v81r = 12345;
@@ -5215,7 +5247,7 @@ static void Controls81Repeat(){
   Release(PLAY); Wait(300);
   // Kept with the loop.
   KeepLoopOn(9); Wait(3000);
-  Check(eng->GetSlotSource(9) == KidSlotSource::LOOP, "(kept on a key)");
+  Check(LoopOnKey(9), "(kept on a key)");
   { const uint32_t c0 = eng->LoopReopenCount();
     Wait(450); Tap(CHOMPI); Press(Key(9)); Wait(60); Release(Key(9)); Wait(1500);
     const int top = eng->GetLoopLayerCount() - 1;
@@ -5240,7 +5272,7 @@ static void Controls81Save(){
   Wait(450); Tap(CHOMPI);
   Check(chompi(2), "Steve Dec 17: an unkept loop: CHOMPI's tap blinks green");
   Hold(Key(5), 1100); Wait(3000);
-  Check(eng->GetSlotSource(5) == KidSlotSource::LOOP && !eng->LoopUnkept(), "a dark key takes the loop (no yellow)");
+  Check(LoopOnKey(5) && !eng->LoopUnkept(), "a dark key takes the loop (no yellow)");
   // An edit, then the trap: the loop's own key.
   Tap(LOOP); Wait(1200); Press(Key(14)); Wait(150); Release(Key(14)); Wait(6000);
   Check(eng->GetLoopLayerCount() == 2 && eng->LoopUnkept(), "(a layer added: the loop changed)");
@@ -5253,7 +5285,7 @@ static void Controls81Save(){
     Check(eng->LoopReopenCount() == c0 && eng->GetLoopLayerCount() == 2, "a quick tap on its own key: nothing (never restored over the edit)"); }
   { const uint32_t c0 = eng->LoopReopenCount();
     Wait(3500); Wait(450); Tap(CHOMPI); Hold(Key(5), 2200); Wait(3000);
-    Check(eng->LoopReopenCount() == c0 && eng->GetLoopLayerCount() == 2 && !eng->LoopUnkept() && eng->GetSlotSource(5) == KidSlotSource::LOOP,
+    Check(eng->LoopReopenCount() == c0 && eng->GetLoopLayerCount() == 2 && !eng->LoopUnkept() && LoopOnKey(5),
           "held 2 s, its own key: the edited loop is kept over it, the edit stays"); }
   // A sound too: the newest one is offered.
   Record(1300);
@@ -5371,9 +5403,9 @@ static void Controls78Trim(){
   Check(eng->GetLayerStartBar(0) == 1 && eng->GetLayerLenBars(0) == 1 && eng->GetLayerBars(0) == 1 && eng->loop_.Length() == bar,
         "bar 2 only: the layer plays 1 bar and the loop shrinks to it");
   KeepLoopOn(6); Wait(3000);
-  Check(eng->GetSlotSource(6) == KidSlotSource::LOOP, "(kept on a key)");
+  Check(LoopOnKey(6), "(kept on a key)");
   { const uint32_t c0 = eng->LoopReopenCount();
-    Wait(450); Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(1500);
+    ReopenLayers(6);
     Check(eng->LoopReopenCount() == c0 + 1 && eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 1, "(reopened)"); }
   Check(eng->GetLayerStartBar(0) == 1 && eng->GetLayerLenBars(0) == 1 && eng->GetLayerTakeBars(0) == 2,
         "the start and length come back with the loop, the whole take kept");
@@ -5386,7 +5418,7 @@ static void Controls78Trim(){
   Check(eng->GetLayerShift(0) == -2 && eng->LayerShiftReady(0), "(down 2 semitones, ready)");
   KeepLoopOn(8); Wait(3000);
   { const uint32_t c0 = eng->LoopReopenCount();
-    Wait(450); Tap(CHOMPI); Press(Key(8)); Wait(60); Release(Key(8)); Wait(2500);
+    ReopenLayers(8); Wait(1000);
     Check(eng->LoopReopenCount() == c0 + 1 && eng->GetLayerShift(0) == -2 && eng->LayerShiftReady(0),
           "the pitch shift comes back with the loop"); }
 }
@@ -5633,6 +5665,8 @@ int main(){
   if(getenv("ONLY81S")){ Controls81Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81D")){ Controls81Dark(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80M")){ Controls80Smack(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY83L")){ LongLoopKey(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY83")){ LongLoopKey(); LoopPads(); LoopKeys(); LoopSend(); Controls82Lights(); LayerFx(); LayerVol(); Layers45(); LoopFade(); Controls78Trim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80S")){ Controls80Sung(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80T")){ Controls80TrimLoop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80Y")){ Controls80Yellow(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5705,6 +5739,7 @@ int main(){
   NoUndo();
   PerKeyStraight();
   Controls32();
+  LongLoopKey();
   LoopPads();
   LayerVol();
   FxStack();

@@ -614,30 +614,10 @@ namespace chompi
                     // loop file I/O — the ISR must never open a file).
                     // Per-key: a pad with a sound plays its own even while
                     // a new one waits.
-                    // controls-35: per-key, a green pad is the loop that
-                    // plays (next bar), and a second tap stops it.
-                    // controls-78: when it can't swap (the loop that plays
-                    // is changed or not on a key, or recording), amber: no.
-                    if(engine_->GetPerKeyMode())
-                    {
-                        const int ps = engine_->GetSlotForKey(midi);
-                        const bool was_heard = engine_->IsLoopPlaying() && !engine_->IsLoopStopping();
-                        const int lt = engine_->LoopPadTap(ps);
-                        if(lt > 0)
-                        {
-                            // Stopped from its pad: the pads stay in view
-                            // (no trim display over them).
-                            pad_paused_ = was_heard && ps == engine_->GetLoopPad();
-                            return true;
-                        }
-                        if(lt < 0)
-                        {
-                            Nope((int)led_map[buttonID], false);
-                            return true;
-                        }
-                    }
-                    // A kept loop, a long take on a key or on CHOMPI
-                    // (controls-38) plays from the card.
+                    // A long sound on a key (a long take, or a saved loop
+                    // past 7 s) or on CHOMPI (controls-38) plays from the
+                    // card. controls-83: a loop's key is a sound; a tap
+                    // never touches the looper.
                     const int stream_ch = engine_->ClaimNoteStream(midi);
                     // controls-42: a long sound or loop on this key whose
                     // file won't open is a fault (slow red); an empty pad
@@ -2445,20 +2425,7 @@ namespace chompi
                 seen_reopen_count_ = engine_->LoopReopenCount();
                 ResetLoopSpeed(); // loop speed 1x, as for a new loop
                 loop_vol_ = engine_->GetLoopVolTarget();
-                // controls-35: a green pad's swap keeps the pads in view
-                // (no trim display over them); the knobs are on it all
-                // the same.
-                if(engine_->ReopenWasPadSwitch())
-                {
-                    if(!engine_->IsLoopSilent())
-                    {
-                        FocusLoop();
-                        ResetCommonPageState();
-                    }
-                    if(timing_on_)
-                        StartTimingFade();
-                }
-                else if(!engine_->ReopenWasKept()) // controls-72: back at power on, not picked
+                if(!engine_->ReopenWasKept()) // controls-72: back at power on, not picked
                     PickLoop(); // yellow lit: the knobs edit it
             }
         }
@@ -2560,26 +2527,6 @@ namespace chompi
             {
                 ApplySoundSettings(engine_->GetSlotSettings(slot));
                 bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
-            }
-            else if(engine_->GetSlotSource(slot) == KidSlotSource::LOOP)
-            {
-                // controls-26 (Dec 5, Steve: "Build it"): a kept loop goes
-                // back in the looper with its layers, replacing the loop
-                // playing now. The key and CHOMPI blink green while it's
-                // read from the card; then CHOMPI is green (the loop
-                // picked), holding blue shows its layers and the knobs
-                // trim it. A plain tap on the key still plays the mix.
-                // controls-51 (Dec 14, Steve: the bring travel "should
-                // go"): no blink runs along the keys; the key and yellow
-                // blink green at once.
-                if(engine_->RequestLoopReopen(slot))
-                {
-                    reopen_key_ = key;
-                    reopen_blink_start_ = now_;
-                    reopen_blink_until_ = reopen_blink_start_ + kReopenBlinkMinMs;
-                }
-                ResetCommonPageState();
-                return;
             }
             else
             {
@@ -4384,18 +4331,8 @@ namespace chompi
                     else
                         SetKeyRest(slot, 1.f);
                 }
-                // controls-35: the pad whose loop plays is bright green;
-                // one waiting for the next bar blinks.
-                const int lp = engine_->GetLoopPad();
-                if(lp >= 0 && lp < 25 && slot_swid_[lp] != 0 && engine_->IsLoopPlaying()
-                   && !engine_->IsLoopStopping())
-                    SetSmtLedFloat(led_map[slot_swid_[lp]], kLoopR, kLoopG, kLoopB);
-                const int sp = engine_->GetLoopSwitchSlot();
-                if(sp >= 0 && sp < 25 && slot_swid_[sp] != 0)
-                {
-                    const float b = (now_ / kCrispBlinkMs) % 2 == 0 ? 1.f : 0.f;
-                    SetSmtLedFloat(led_map[slot_swid_[sp]], kLoopR * b, kLoopG * b, kLoopB * b);
-                }
+                // (controls-83: no pad is green for the loop that plays; a
+                // loop's key is a sound, and a tap on it plays that sound.)
                 // The pad whose sound is on CHOMPI is blue, with CHOMPI
                 // (controls-24: blue means on the workbench).
                 // controls-82 (Steve Dec 18, light audit: "make it dark"; his
@@ -4428,7 +4365,7 @@ namespace chompi
                 // blue key of CHOMPI's sound. A new loop has no key: nothing.
                 const int lpk = engine_->GetLoopPad();
                 const int loop_src = (lpk >= 0 && lpk < 25 && engine_->LoopSendable()
-                                      && engine_->GetSlotSource(lpk) == KidSlotSource::LOOP) ? lpk : -1;
+                                      && engine_->SlotHasRecording(lpk)) ? lpk : -1;
                 const float lv = 1.f;
                 for(int slot = 0; slot < 25; slot++)
                 {

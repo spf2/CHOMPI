@@ -6751,15 +6751,10 @@ public:
                 load_slot_++;
                 return false;
             }
+            // controls-83: a loop key kept before is a sound now (its
+            // mix, flattened, as it always played); its layers file stays.
             if(meta.source == KidSlotSource::LOOP)
-            {
-                // Streamed slot: register the file length, don't load audio.
-                meta.file_frames = load_data_bytes_ / 4;
-                slot.Clear();
-                f_close(&load_file_);
-                load_slot_++;
-                return false;
-            }
+                meta.source = KidSlotSource::MIC;
             // Mic slot (or a v1 card with no meta file): load into RAM.
             if(meta.source == KidSlotSource::EMPTY)
                 meta.source = KidSlotSource::MIC; // backward compat: v1 slots
@@ -6957,7 +6952,13 @@ public:
                 StopOverdub();
             dst.Clear();
             meta = KidSlotMeta();
-            meta.source = KidSlotSource::LOOP;
+            // controls-83 (Steve Dec 18: "so we could use the chompi to
+            // save the loop as a sample, and then later add the chord to
+            // save the loop as an editable object", then "yes that seems
+            // right"): the key keeps the loop as one sound, flattened with
+            // its effects, like any sample. Its layers still go to the
+            // card dry beside it (kid_NN.lay), for a later level.
+            meta.source = KidSlotSource::MIC;
             meta.has_sound = true;
             meta.sound_start = 0.f;
             meta.sound_end = 1.f;
@@ -6984,6 +6985,17 @@ public:
             store_src_ = &loop_store_view_;
             store_src_offset_ = loop_start_frame_;
             store_total_frames_ = loop_end_frame_ - loop_start_frame_;
+            // RAM keeps the first 7 s for the key, as for any sound; a
+            // longer loop plays the rest from the card (a long sound).
+            {
+                const size_t n = store_total_frames_ < dst.capacity_frames
+                                     ? store_total_frames_ : dst.capacity_frames;
+                std::copy(&loop_mix_mem_[loop_start_frame_ * 2],
+                          &loop_mix_mem_[(loop_start_frame_ + n) * 2], &dst.mem[0]);
+                dst.length_frames = n;
+                meta.file_frames = store_total_frames_ > dst.capacity_frames
+                                       ? (uint32_t)store_total_frames_ : 0;
+            }
             // controls-26: then every kept level, muted ones too, the
             // whole loop each, so the key can go back in the looper.
             lay_store_ = true;
@@ -7679,99 +7691,25 @@ public:
     inline bool IsLoopReopening() const { return reopen_active_ || reopen_request_slot_ >= 0; }
     inline int GetReopenSlot() const { return reopen_active_ ? reopen_slot_ : reopen_request_slot_; }
     inline uint32_t LoopReopenCount() const { return reopen_count_; }
-    // controls-26: CHOMPI, then a kept loop's key: put it back in the
-    // looper (any context; the main loop reads it). The loop playing now
-    // is replaced. False if the key holds no loop or the card is busy.
-    bool RequestLoopReopen(int slot)
-    {
-        if(slot < 0 || slot >= (int)kKidNumSlots
-           || slot_meta_[slot].source != KidSlotSource::LOOP
-           || store_active_ || store_request_slot_ >= 0 || IsLoadingSlots()
-           || IsLoopReopening())
-            return false;
-        beat_orig_ = nullptr; // controls-40: the load may write its buffer
-        reopen_request_slot_ = slot;
-        reopen_switch_ = false;
-        return true;
-    }
+    // controls-83 (Steve Dec 18: "the urgent issue is how you can
+    // accidentally pick a loop and get totally surprising behavior today"):
+    // no key puts a loop back in the looper any more. A saved loop is a
+    // sound on its key; only the loop kept at power off comes back (below).
     inline bool LoopUnkept() const
     {
         return !loop_.Empty() && lvl_count_ > 0 && !IsLoopSilent()
             && (loop_pad_ < 0 || loop_changed_);
     }
     inline bool LoopChanged() const { return loop_changed_; }
-    inline bool ReopenWasPadSwitch() const { return reopen_switch_; }
-    // ---- controls-35: per-key, a green pad is the loop that plays ----
-    // (Dec 5, Steve: "ok".) A tap on a green pad swaps its loop in at
-    // the next bar of the loop playing now (at once if none plays); a tap
-    // on the pad whose loop is in the looper stops it (or starts it
-    // again); a tap on the pad waiting to swap in calls the swap off.
-    // A loop that isn't on a key as it is (new, or a layer or an effect
-    // since) is swapped out too (controls-80). False while the looper
-    // records or is busy.
+    // controls-35's per-key green pads (a tap swapped their loop in) are
+    // gone with controls-83: a loop's key is a sound like any other.
     inline int GetLoopPad() const { return loop_pad_; }
-    inline int GetLoopSwitchSlot() const { return switch_slot_; }
-    // 1 = done, 0 = not a loop key (play it as a sound), -1 = refused.
-    // controls-78 (Steve Dec 16: "simplify or disable playing multiple loops
-    // at once", "refuse is fine here"): one loop at a time. A loop key never
-    // plays its mix over the looper. controls-80: refused (amber) only
-    // while a loop is armed or recording or a save or load runs.
-    int LoopPadTap(int slot)
-    {
-        if(slot < 0 || slot >= (int)kKidNumSlots
-           || slot_meta_[slot].source != KidSlotSource::LOOP)
-            return 0;
-        if(loop_state_ == KidLoopState::ARMED || IsLoopRecording()
-           || LoopLocked() || store_active_ || store_request_slot_ >= 0 || IsLoadingSlots())
-            return -1;
-        if(slot == switch_slot_)
-        {
-            switch_slot_ = -1;
-            return 1;
-        }
-        if(slot == loop_pad_ && !loop_.Empty())
-        {
-            switch_slot_ = -1;
-            ToggleLoopPlay();
-            return 1;
-        }
-        // controls-80 (Steve Dec 17, "swap"): a loop that isn't kept as it
-        // is goes too. Losing unsaved work is fine (it teaches saving);
-        // yellow's breathing already said it wasn't kept.
-        switch_slot_ = slot;
-        switch_bar_ = LoopBar();
-        switch_pos_ = loop_pos_;
-        return 1;
-    }
-    // Which bar (4 beats, or the whole loop if shorter) the playhead is in.
-    int32_t LoopBar() const
-    {
-        const size_t win = loop_end_frame_ > loop_start_frame_ ? loop_end_frame_ - loop_start_frame_ : 0;
-        size_t bar = loop_bf_ * 4;
-        if(bar == 0 || bar > win) bar = win;
-        if(bar == 0) return 0;
-        const size_t pos = (size_t)loop_pos_;
-        return pos < loop_start_frame_ ? -1 : (int32_t)((pos - loop_start_frame_) / bar);
-    }
-    void PollLoopSwitch()
-    {
-        if(switch_slot_ < 0) return;
-        const bool heard = loop_state_ == KidLoopState::PLAYING && !loop_pause_pending_
-                           && !IsLoopSilent();
-        // A new bar, or the loop came round (one bar or shorter).
-        const double pos = loop_pos_;
-        const bool wrapped = pos < switch_pos_;
-        switch_pos_ = pos;
-        if(heard && !wrapped && LoopBar() == switch_bar_) return;
-        if(RequestLoopReopen(switch_slot_))
-        {
-            switch_slot_ = -1;
-            reopen_switch_ = true;
-        }
-    }
+    // Reading a loop's layers back from the card (kid_NN.lay) into the
+    // looper. controls-83: nothing asks for it now (no key reopens a loop,
+    // and controls-77 dropped the power-off keep); it stays for the later
+    // level that brings a saved loop's layers back on purpose.
     void PollLoopReopen()
     {
-        PollLoopSwitch();
         if(reopen_request_slot_ >= 0 && !reopen_active_)
             BeginLoopReopen();
         else if(reopen_active_)
@@ -11918,10 +11856,6 @@ private:
     float& LvlVol(int i) const { return BufVol(lvl_mem_[i]); }
     int       loop_pad_ = -1;        // controls-35: the key the loop is on, as kept
     bool      loop_changed_ = false; // a layer or an effect since it was kept
-    int       switch_slot_ = -1;     // a green pad waiting for the next bar
-    int32_t   switch_bar_ = 0;
-    double    switch_pos_ = 0.;
-    bool      reopen_switch_ = false; // the reopen is a green pad's swap
     bool      store_keep_loop_ = false; // controls-34: the keep is the loop's
     int       store_slot_ = 0;
     const KidBuffer* store_src_ = nullptr;
