@@ -9778,6 +9778,21 @@ private:
                     MarkStreamClosing(stream_ch);
                 return;
             }
+            // controls-82 (Steve: "ok let's try it"): a long take or a
+            // song (a one-shot streamed from the card) pressed again while
+            // it plays stops, like a loop key; the next press starts it
+            // from the top. Short samples still restart (below). Detached
+            // from the key, so the release never touches the fade.
+            if(voices_[i].active && voices_[i].key == key && voices_[i].oneshot
+               && voices_[i].stream_ch >= 0 && voices_[i].env_target != 0.f)
+            {
+                voices_[i].key = -1;
+                voices_[i].held = false;
+                voices_[i].env_target = 0.f;
+                if(stream_ch >= 0)
+                    MarkStreamClosing(stream_ch);
+                return;
+            }
         }
         // Per-key: an empty pad is silent and dark (Dec 4, Steve:
         // "Silent", "Lit means full"); the theremin plays only in

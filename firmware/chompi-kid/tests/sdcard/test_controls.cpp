@@ -4888,6 +4888,44 @@ static void Controls82NoTrim(){
 // volume knob lit only while turned, and a restored loop's key blinking
 // green for a second.
 static bool GreenOnly(const float* c);
+// controls-82 (Steve: "ok let's try it"): a second tap on a playing long
+// take or song stops it, the next tap starts it again; short samples
+// still restart.
+static int SoundingVoices(){ int n=0; for(size_t v=0;v<kKidMaxPoly;v++) if(eng->voices_[v].active && eng->voices_[v].env_target!=0.f) n++; return n; }
+static void Controls82LongStop(){
+  printf("--- controls-82: a second tap stops a long take ---\n");
+  // Chromatic: the long take on CHOMPI.
+  PowerOn(false);
+  ArmHF(); Wait(500); in_amp=.3f; Wait(11000); Tap(CHOMPI); in_amp=0; Wait(800);
+  Check(eng->TempWaiting() && eng->TempLong(), "a long take waits on CHOMPI");
+  Press(Key(5)); Wait(300); Release(Key(5)); Wait(300);
+  Check(StreamVoices()==1, "a tap plays it from the card, and it plays on after the key is let go");
+  Press(Key(5)); Wait(30); Release(Key(5)); Wait(700);
+  Check(StreamVoices()==0, "a second tap stops it");
+  out_peak=0; Press(Key(5)); Wait(300); Release(Key(5)); Wait(100);
+  Check(StreamVoices()==1 && out_peak > .05f, "a third tap starts it again");
+  Press(Key(5)); Wait(30); Release(Key(5)); Wait(400);
+  // Per-key: a long key and a short key.
+  PowerOn(true);
+  ArmHF(); Wait(500); in_amp=.3f; Wait(11000); Tap(CHOMPI); in_amp=0; Wait(800);
+  KeepOn(3); Wait(2000);
+  Record(1500); KeepOn(0); Wait(5000);
+  ClearWaiting(); Wait(300);
+  Check(eng->SlotLong(3) && eng->SlotHasRecording(0) && !eng->SlotLong(0), "per-key: a long key and a short key");
+  const float* k3 = led_smt[KidPage::led_map[Key(3)]];
+  Press(Key(3)); Wait(300); Release(Key(3)); Wait(300);
+  Check(StreamVoices()==1, "the long key plays");
+  Press(Key(3)); Wait(30); Release(Key(3)); Wait(600);
+  Check(StreamVoices()==0 && DimWhite(k3), "a second tap stops it: the key back to dim white");
+  Press(Key(3)); Wait(300); Release(Key(3)); Wait(200);
+  Check(StreamVoices()==1, "and the next tap plays it again");
+  Press(Key(3)); Wait(30); Release(Key(3)); Wait(400);
+  Press(Key(0)); Wait(100); Release(Key(0)); Wait(100);
+  const uint32_t seq = eng->voice_seq_;
+  Press(Key(0)); Wait(100);
+  Check(eng->voice_seq_ == seq + 1 && SoundingVoices() == 1, "a second tap on a short key starts it again");
+  Release(Key(0)); Wait(300);
+}
 static void Controls82Lights(){
   printf("--- controls-82: lights only for a reason ---\n");
   PowerOn(false);
@@ -5534,6 +5572,7 @@ int main(){
   if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81R")){ Controls81Repeat(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81S")){ Controls81Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY82S")){ Controls82LongStop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82L")){ Controls82Lights(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82N")){ Controls82NoTrim(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY82H")){ Controls82SungHold(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -5598,7 +5637,7 @@ int main(){
 #if KID_LAYER_TRIM
   Controls81Dark(); Controls81Jump(); Controls81Repeat();
 #endif
-  Controls81Sung(); Controls81Echo(); Controls81Save(); Controls82SungHold(); Controls82NoTrim(); Controls82Lights();
+  Controls81Sung(); Controls81Echo(); Controls81Save(); Controls82SungHold(); Controls82NoTrim(); Controls82Lights(); Controls82LongStop();
   Layers45();
   Controls46();
   TrimLights();
