@@ -5736,11 +5736,16 @@ static void Controls83Fixes(){
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(1500); Tap(LOOP); Wait(800);
   Check(eng->IsLoopPlaying() && eng->LoopUnkept(), "(an unsaved loop plays)");
   // A hold over a playing loop: amber, no take, the loop plays on.
-  { in_amp = .3f; Press(CHOMPI); bool rec = false, amber = false;
-    for(int i = 0; i < 1500; i++){ Wait(1); rec = rec || eng->IsRecording() || eng->IsPrerolling(); amber = amber || (page->nope_.led == 0 && page->nope_.pth); }
+  { auto lit = [](int sw){ const float* c = led_smt[KidPage::led_map[Key(sw)]]; return c[0]+c[1]+c[2]; };
+    const float b0 = lit(0), b4 = lit(4); bool keys = false;
+    in_amp = .3f; Press(CHOMPI); bool rec = false, amber = false;
+    for(int i = 0; i < 1500; i++){ Wait(1); rec = rec || eng->IsRecording() || eng->IsPrerolling(); amber = amber || (page->nope_.led == 0 && page->nope_.pth);
+      keys = keys || lit(0) > b0 + .01f || lit(4) > b4 + .01f; }
     Release(CHOMPI); in_amp = 0.f; Wait(800);
     Check(!rec && amber && eng->IsLoopPlaying() && !eng->TempWaiting(),
-          "CHOMPI held over a playing loop: amber, nothing recorded, the loop plays on"); }
+          "CHOMPI held over a playing loop: amber, nothing recorded, the loop plays on");
+    // controls-84 (Steve Dec 18: "it should only do the amber flash").
+    Check(!keys, "CHOMPI held over a playing loop: the sample keys don't light, only the amber"); }
   { const uint32_t hf0 = eng->IsHandsFreeArmed();
     Wait(450); Tap(CHOMPI); Tap(CHOMPI); Tap(CHOMPI); Wait(800);
     Check(!hf0 && !eng->IsHandsFreeArmed() && eng->IsLoopPlaying(), "three taps over a playing loop: no hands-free take, the loop plays on");

@@ -4250,7 +4250,12 @@ namespace chompi
             // hit the chompi key"), and stay after a tap. A hold that
             // turns into a recording takes them away at 1 s; two taps arm
             // hands-free and put them out.
-            const bool chompi_press_lights = chompi_held_
+            // controls-84 (Steve Dec 18: "5 is weird. first all of the keys
+            // with samples light up, then after a second we get the burst
+            // of amber flash. it should only do the amber flash."): over a
+            // playing loop a hold records nothing, so the keys stay as they
+            // are while CHOMPI is down; a tap lights them on release.
+            const bool chompi_press_lights = chompi_held_ && !chompi_over_loop_
                 && !engine_->IsRecording() && !engine_->IsHandsFreeArmed()
                 && now_ - chompi_press_time_ < kChompiHoldMs;
             const bool armed = ((now_ < select_armed_until_) && now_ >= select_shown_at_)

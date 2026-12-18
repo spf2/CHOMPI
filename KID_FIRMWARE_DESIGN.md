@@ -53,7 +53,7 @@ CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or n
 ### Recording
 - **Hold CHOMPI = record**, walkie-talkie style, up to 7 s. Capture starts at the press (pre-roll), so nothing is lost; for the first 0.6 s the hold shows the pick lights, then CHOMPI fades to red and at 1 s the hold counts as a recording. Letting go stops it. A tap never shows red.
 - **A short loud press keeps a take.** A CHOMPI press of 0.4 to 1 s that caught a loud sound (a clap, a shout) keeps what the pre-roll heard, without the last 0.1 s (the button's own click), as a take. A quiet press of that length, or a quicker tap, stays a tap.
-- **No take over a playing loop** (controls-83, Steve Dec 18: "only allow recording samples when loop is off or paused"; "drop recording"). A CHOMPI hold, or three taps, while the loop plays records nothing: CHOMPI blinks amber and the loop plays on. Stop it with blue first; with the loop stopped or paused a hold records as ever and the loop stays where it was. (Before, the hold stopped the loop and lost the take's first 0.44 s, which the mic had heard with the loop in it.)
+- **No take over a playing loop** (controls-83, Steve Dec 18: "only allow recording samples when loop is off or paused"; "drop recording"). A CHOMPI hold, or three taps, while the loop plays records nothing: CHOMPI blinks amber and the loop plays on, and nothing else lights: the sample keys wait for the tap's release (controls-84, Steve Dec 18: "it should only do the amber flash"). Stop it with blue first; with the loop stopped or paused a hold records as ever and the loop stays where it was. (Before, the hold stopped the loop and lost the take's first 0.44 s, which the mic had heard with the loop in it.)
 - **Three quick taps = hands-free.** CHOMPI blinks red; recording starts at the first loud sound (keeping about 40 ms before it) and stops on a CHOMPI tap, or at 60 s. Ten seconds of quiet disarms it.
 - **Long takes (hands-free only):** a take that ends by 7 s is an ordinary sound in RAM. Past 7 s it carries on seamlessly onto the card, up to 60 s. RAM keeps its first 7 s (for auto-trim, pitch and a quick start); the whole take lands on CHOMPI and plays streamed from the card, on CHOMPI and on any key it's kept on, through power cycles. Keeping it renames its file (nothing copied); a long key brought to CHOMPI and sent elsewhere is copied on the card; with effects on, they're baked in as it's written (the trimmed window plus up to 3 s of tail). Holding CHOMPI still stops at 7 s.
 - **Source is automatic:** line-in if a cable is plugged in, otherwise the mic. No setting. Song record on yellow still captures the device's own output, loop and all.
@@ -239,6 +239,10 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 # History
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
+
+### controls-84, only amber on a hold over a playing loop
+
+- Pressing CHOMPI lit the keys with a sound at once (Dec 4), so a hold over a playing loop showed them for a second before the amber. Over a playing loop they now wait for the tap's release; a hold shows only the amber ("first all of the keys with samples light up, then after a second we get the burst of amber flash. it should only do the amber flash.").
 
 ### controls-83, delete, power on, no take over a playing loop
 
