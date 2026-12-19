@@ -1,3 +1,5 @@
+#include <vector>
+#include <algorithm>
 #include <chrono>
 // The Dec 4 controls ("CHOMPI kid controls, from scratch"), driven through
 // the real KidPage and engine, with the real FatFS on a RAM card. Buttons
@@ -6227,6 +6229,70 @@ static void Controls88NoLoopSave(){
   Check(!KidLoopSaveOn(), "(loop saving stays parked)");
 }
 
+// controls-90 (Steve Dec 19: "Copy on first turn"): per-key, a pad played
+// comes to CHOMPI without a copy; the first knob turn copies it.
+static bool SameAudio(int slot, const std::vector<int16_t>& a){
+  const KidBuffer& b = eng->slots_[slot];
+  return b.Length() * 2 == a.size() && std::equal(a.begin(), a.end(), b.mem);
+}
+static std::vector<int16_t> AudioOf(int slot){
+  const KidBuffer& b = eng->slots_[slot];
+  return std::vector<int16_t>(b.mem, b.mem + b.Length() * 2);
+}
+static bool TempRinging(){ for(auto& v: eng->voices_) if(v.active && v.is_temp && v.env_target > 0.f && v.env > .3f) return true; return false; }
+static void Controls90LazyCopy(){
+  printf("--- controls-90: per-key, a pad's sound is copied on the first turn ---\n");
+  PowerOn(true);
+  Record(1300); KeepOn(0); Wait(2500);
+  Record(1300); KeepOn(1); Wait(2500);
+  Record(1300); KeepOn(2); Wait(2500);
+  ClearWaiting(); Wait(300);
+  const std::vector<int16_t> a0 = AudioOf(0), a1 = AudioOf(1), a2 = AudioOf(2);
+  const uint32_t c0 = eng->TempCopyCount();
+  for(int r = 0; r < 3; r++) for(int k = 0; k < 3; k++){ Press(Key(k)); Wait(40); Release(Key(k)); Wait(150); }
+  Wait(300);
+  Check(eng->GetTempOrigin() == 2 && eng->TempAliased() && eng->TempCopyCount() == c0,
+        "nine taps across three pads: the last one is on CHOMPI, nothing copied");
+  Check(eng->temp_.mem == eng->slots_[2].mem && eng->temp_.Length() == eng->slots_[2].Length(),
+        "CHOMPI reads pad 3's own sound");
+  { const float* a = led_smt[KidPage::led_map[page->slot_swid_[2]]];
+    Check(a[0] == 0.f && a[2] > .9f, "pad 3 is blue at once"); }
+  // The first turn copies; a note ringing on CHOMPI goes on through it.
+  const float st0 = eng->GetTempTrimStart();
+  Press(Key(2)); Wait(80);
+  const bool ring0 = TempRinging();
+  Turn(1, 8); Wait(60);
+  const bool ring1 = TempRinging();
+  Check(eng->TempCopyCount() == c0 + 1 && !eng->TempAliased() && eng->temp_.mem != eng->slots_[2].mem,
+        "the first turn copies it, once");
+  Check(ring0 && ring1, "the note ringing on CHOMPI goes on through the copy");
+  Release(Key(2)); Wait(300);
+  Check(std::equal(a2.begin(), a2.end(), eng->temp_.mem) && eng->GetTempTrimStart() > st0 + .01f && eng->TempEdited(),
+        "the copy is pad 3's sound, and the turn trims it");
+  Turn(1, -2); Wait(200);
+  Check(eng->TempCopyCount() == c0 + 1, "later turns copy nothing more");
+  Check(SameAudio(2, a2), "pad 3's own sound untouched");
+  // A new take while CHOMPI reads a pad leaves that pad alone.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  const uint32_t c1 = eng->TempCopyCount();
+  Check(eng->GetTempOrigin() == 0 && eng->TempAliased(), "pad 1 played: on CHOMPI, not copied");
+  Record(1300); Wait(300);
+  Check(!eng->TempAliased() && eng->TempWaiting() && eng->GetTempOrigin() < 0 && SameAudio(0, a0) && eng->TempCopyCount() == c1,
+        "a new take doesn't touch pad 1's sound, and copies nothing");
+  ClearWaiting(); Wait(300);
+  // CHOMPI reading pad 2, kept on a dark key: the same sound there.
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  Check(eng->GetTempOrigin() == 1 && eng->TempAliased(), "pad 2 played: on CHOMPI, not copied");
+  KeepOn(5); Wait(2500);
+  Check(SameAudio(5, a1) && SameAudio(1, a1), "kept on a dark key: the same sound, pad 2 untouched");
+  Check(SameAudio(0, a0) && SameAudio(2, a2), "pads 1 and 3 untouched");
+  // A sound kept over the pad CHOMPI reads.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Check(eng->TempAliased() && eng->GetTempOrigin() == 0, "pad 1 on CHOMPI again, not copied");
+  Record(1300); KeepOver(0); Wait(2500);
+  Check(eng->slots_[0].Length() > 0 && !SameAudio(0, a0) && SameAudio(1, a1), "a new take kept over pad 1 replaces it");
+}
+
 static void Controls87Focus(){
   printf("--- controls-87: per-key, the knobs follow the last pad played ---\n");
   PowerOn(true);
@@ -6349,6 +6415,7 @@ int main(){
   if(getenv("ONLY84C")){ FxCost(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84X")){ EchoClearChunks(); SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY87")){ Controls87Focus(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY90")){ Controls90LazyCopy(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY89")){ Controls89Chord(); Controls89LongCopy(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY88")){ Controls88NoLoopSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY85L")){ SynthFxPopsLeft(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6439,6 +6506,7 @@ int main(){
   Controls88NoLoopSave();
   Controls89Chord();
   Controls89LongCopy();
+  Controls90LazyCopy();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

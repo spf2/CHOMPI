@@ -240,6 +240,14 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-90, per-key: a pad's sound is copied on the first turn
+
+Steve (Dec 19): "what's deal with extra copy in per key caused by making them editable?", then "Copy on first turn".
+- A pad played in per-key still comes to CHOMPI at once (blue, knobs on its settings), but nothing is copied: CHOMPI's buffer points at the key's own audio.
+- The first knob edit (knobs 1 to 4) copies it into CHOMPI's own memory. It's the same audio, so a note ringing on it goes on.
+- Anything that would write CHOMPI's buffer or that key's audio takes its own copy first or drops the pointer: a new take, a bake, a save over that key, the dry take swapping in. A pad saved with a knob 4 effect still reads its dry take from the card in the background.
+- A bring (CHOMPI, then a key) still copies straight away.
+
 ### controls-89, loops saved on the yellow+blue chord
 
 Steve (Dec 18-19): "wondering if we can enable loop saving simply by adding the yellow/blue chord and copying behavior from sample saving.", "in per key mode you'd see samples not loops", "another idea is to copy an loop into a sample. this can be done as blue+yellow chord, then chompi, then key." and "when the chord is copied to chompi, chompi should transition from blinking green to blinking blue."

@@ -1807,7 +1807,41 @@ public:
             if(ne(fx_amount_[i], FxNeutral(i))) return true;
         return false;
     }
-    inline void MarkTempEdited() { if(temp_waiting_ && temp_origin_ >= 0) temp_edited_ = true; }
+    inline void MarkTempEdited()
+    {
+        TempUnalias(true); // controls-90 (Steve Dec 19: "Copy on first turn")
+        if(temp_waiting_ && temp_origin_ >= 0) temp_edited_ = true;
+    }
+    // ---- controls-90: per-key, a pad's sound is copied on the first edit ----
+    // (Steve Dec 19, asked "what's deal with extra copy in per key", then
+    // "Copy on first turn"). A pad played in per-key comes to CHOMPI with
+    // CHOMPI's buffer pointing at the key's own audio: nothing is copied.
+    // The first knob edit copies it (the same audio, so notes ringing on it
+    // go on), as does anything that writes CHOMPI's buffer or the key's.
+    inline bool TempAliased() const { return temp_alias_ >= 0; }
+    inline uint32_t TempCopyCount() const { return temp_copies_; }
+    void TempUnalias(bool keep)
+    {
+        if(temp_alias_ < 0) return;
+        const int s = temp_alias_;
+        if(keep)
+        {
+            const size_t n = temp_.length_frames;
+            std::copy(&slots_[s].mem[0], &slots_[s].mem[n * 2], &temp_own_[0]);
+            temp_copies_++;
+        }
+        temp_.mem = temp_own_;
+        temp_alias_ = -1;
+    }
+    // Every emptying of CHOMPI's buffer: first its generation (a voice on
+    // it stops reading), then its own memory back.
+    void TempClear()
+    {
+        temp_.Clear();
+        TempUnalias(false);
+    }
+    // A key's audio is about to change: CHOMPI takes its own copy first.
+    inline void SlotWillChange(int s) { if(temp_alias_ == s) TempUnalias(true); }
 
     // ---- controls-87: per-key, the knobs follow the last pad played ----
     // (Steve Dec 18: "it's just natural to start playing with the knobs and
@@ -1950,7 +1984,7 @@ public:
             return;
         }
         if(!RetempDone()) return;
-        const bool ok = CopySlotToTemp(s, false);
+        const bool ok = CopySlotToTemp(s, false, true); // controls-90: copied on the first edit
         focus_slot_ = -1;
         if(!ok) return;
         BeginDryLoad(s);
@@ -2029,17 +2063,29 @@ public:
         focus_count_++;
         return true;
     }
-    bool CopySlotToTemp(int slot, bool stop = true)
+    bool CopySlotToTemp(int slot, bool stop = true, bool alias = false)
     {
         if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty())
             return false;
         if(stop) StopAllVoices(); // controls-87: a focus move cuts nothing
         prerolling_ = false;
         temp_waiting_ = false; // no voice reads it while it's copied
-        temp_.Clear();
+        TempClear();
         const size_t frames = slots_[slot].Length() < temp_.capacity_frames
                                   ? slots_[slot].Length() : temp_.capacity_frames;
-        std::copy(&slots_[slot].mem[0], &slots_[slot].mem[frames * 2], &temp_.mem[0]);
+        if(alias)
+        {
+            // controls-90: no copy yet; CHOMPI reads the key's own audio
+            // until the first edit (TouchTemp) or anything that writes it.
+            temp_own_ = temp_.mem;
+            temp_.mem = slots_[slot].mem;
+            temp_alias_ = slot;
+        }
+        else
+        {
+            std::copy(&slots_[slot].mem[0], &slots_[slot].mem[frames * 2], &temp_.mem[0]);
+            temp_copies_++;
+        }
         temp_.length_frames = frames;
         temp_meta_ = slot_meta_[slot];
         temp_meta_.source = KidSlotSource::EMPTY; // a temp has no source until kept
@@ -2276,6 +2322,7 @@ public:
     // playing loop: what the mic heard before the loop dipped), line-in too.
     KID_SMALL void CutPressClick(size_t frames = 0)
     {
+        TempUnalias(true); // controls-90
         const size_t cut = frames > 0 ? frames : kPressClickFrames;
         if((frames == 0 && record_source_ != KidRecordSource::MIC)
            || temp_.Length() < cut + kPressFadeFrames)
@@ -2297,6 +2344,7 @@ public:
     // (the tap) are dropped and the 10 ms before fade out. Mic only.
     KID_SMALL void CutStopClick()
     {
+        TempUnalias(true); // controls-90
         const size_t len = temp_.Length();
         if(record_source_ != KidRecordSource::MIC || len < 2 * kPressClickFrames) return;
         const size_t end = len - kPressClickFrames;
@@ -2354,7 +2402,7 @@ public:
             // halfway). Clear() bumps the temp's generation, so a voice
             // still playing the old temp stops reading it. Other voices
             // keep playing: they are already part of a resample.
-            temp_.Clear();
+            TempClear();
             int16_t* m = temp_.mem;
             temp_.mem = preroll_.mem;
             temp_.length_frames = preroll_.length_frames;
@@ -2381,7 +2429,7 @@ public:
         StopAllVoices();
         if(source != KidRecordSource::RESAMPLE)
             cut_voices_ = true; // see BeginPreroll: the mic hears the speaker
-        temp_.Clear();
+        TempClear();
         temp_meta_ = KidSlotMeta(); temp_vol_set_ = false; // fresh temp: no boundaries, no trim
         temp_origin_ = -1; temp_edited_ = false;
         record_source_ = source;
@@ -2431,6 +2479,7 @@ public:
     // never holds the gate open. Main loop only; nothing at playback.
     KID_SMALL void CleanHiss()
     {
+        TempUnalias(true); // controls-90
         const size_t len = temp_.Length(), blk = 512, nb = len / blk;
         if(record_source_ != KidRecordSource::MIC || nb < 2 || nb > 1400) return;
         int16_t* m = temp_.mem;
@@ -6704,7 +6753,7 @@ private:
         {
             // The preview: swap in the song's first 7 s (the old sound's
             // voices stop: Clear() bumps the generation).
-            temp_.Clear();
+            TempClear();
             int16_t* m = temp_.mem;
             temp_.mem = preroll_.mem;
             temp_.length_frames = preroll_.length_frames;
@@ -6875,7 +6924,7 @@ private:
         StopAllVoices();
         prerolling_ = false;
         temp_waiting_ = false; // no voice reads it while it's copied
-        temp_.Clear();
+        TempClear();
         const size_t n = lc_n_ < temp_.capacity_frames ? lc_n_ : temp_.capacity_frames;
         std::copy(&lc_src_[lc_s0_ * 2], &lc_src_[(lc_s0_ + n) * 2], &temp_.mem[0]);
         temp_.length_frames = n;
@@ -7223,6 +7272,7 @@ public:
         if(load_slot_ >= (int)kKidNumSlots)
             return true;
 
+        SlotWillChange(load_slot_); // controls-90
         KidBuffer& slot = slots_[load_slot_];
         KidSlotMeta& meta = slot_meta_[load_slot_];
 
@@ -7424,6 +7474,7 @@ public:
             store_kind_ = StoreKind::CLEAR;
         }
 
+        SlotWillChange(slot); // controls-90
         KidBuffer& dst = slots_[slot];
         KidSlotMeta& meta = slot_meta_[slot];
 
@@ -7674,7 +7725,7 @@ public:
             if(strcmp(temp_file_, kOldFile) == 0)
             {
                 temp_waiting_ = false;
-                temp_.Clear();
+                TempClear();
                 temp_origin_ = -1; temp_edited_ = false;
             }
             else if(strcmp(temp_file_, name) == 0)
@@ -7893,6 +7944,7 @@ public:
             b = total - (size_t)(temp_meta_.end_trim * (float)total);
             if(b <= a || b > total) { a = 0; b = total; }
             f_lseek(&load_file_, f_tell(&load_file_) + a * 4);
+            SlotWillChange(slot); // controls-90
             slots_[slot].Clear(); // the preview becomes the baked start
             fx_hold_ = true;
             bake_kind_ = BakeKind::FILE;
@@ -8673,7 +8725,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-89";
+    static constexpr const char* kKidFwTag = "controls-90";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -11224,6 +11276,7 @@ public:
             // controls-38: a long sound's effect is baked as it's kept,
             // from the card (store_fx_), not here.
             if(!temp_waiting_ || temp_.Empty() || recording_ || TempLong()) return false;
+            TempUnalias(true); // controls-90: the bake writes it in place
             temp_.gen = temp_.gen + 1; // voices stop reading it
         }
         else
@@ -11587,7 +11640,7 @@ private:
     // with the effect it had (the key plays the wet copy).
     void RestoreDryToTemp()
     {
-        temp_.Clear();
+        TempClear();
         const size_t n = dry_.Length();
         std::copy(&dry_.mem[0], &dry_.mem[n * 2], &temp_.mem[0]);
         temp_.length_frames = n;
@@ -11709,7 +11762,7 @@ private:
     void SwapInDry(size_t n)
     {
         temp_waiting_ = false;
-        temp_.Clear();
+        TempClear();
         std::copy(&dry_.mem[0], &dry_.mem[n * 2], &temp_.mem[0]);
         temp_.length_frames = n;
         const KidDryChunk& c = dry_chunk_;
@@ -12200,6 +12253,9 @@ private:
     uint32_t focus_count_ = 0;
     KidSoundSettings focus_settings_;
     float focus_dial_ = .5f;
+    int16_t* temp_own_ = nullptr;      // controls-90: CHOMPI's own memory while it reads a key's
+    int temp_alias_ = -1;              // controls-90: the key whose audio CHOMPI reads (no copy yet)
+    uint32_t temp_copies_ = 0;         // controls-90: copies onto CHOMPI (host tests)
     int temp_copy_slot_ = -1;           // CHOMPI holds this key's own audio while
     uint32_t temp_copy_gen_ = 0, temp_copy_sgen_ = 0; // both gens are as copied
     bool  temp_edited_ = false; // controls-46: changed since brought or saved
