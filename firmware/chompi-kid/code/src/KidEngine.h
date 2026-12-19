@@ -6750,6 +6750,159 @@ private:
         lt_mode_ = 0;
         if(mode == 2) song_landed_++;
     }
+  public:
+    // ---- controls-89: the loop copied onto CHOMPI as a sample ----
+    // Steve Dec 19: "another idea is to copy an loop into a sample. this
+    // can be done as blue+yellow chord, then chompi, then key", and "when
+    // the chord is copied to chompi, chompi should transition from
+    // blinking green to blinking blue." The loop as heard (every layer
+    // that's on, with its effects, its trim window) is mixed down once
+    // and lands on CHOMPI as a new, unsaved take; a loop over 7 s goes to
+    // the card first and plays from there past 7 s, like a long take.
+    // The looper keeps the loop. False if it can't now.
+    bool RequestLoopToChompi()
+    {
+        if(lc_phase_ != 0 || !LoopSendable() || LoopLocked() || StoreBusy() || lt_mode_ != 0
+           || recording_ || prerolling_ || IsBaking() || temp_.mem == nullptr)
+            return false;
+        lc_phase_ = 1;
+        return true;
+    }
+    inline bool LoopCopyBusy() const { return lc_phase_ != 0; }
+    inline uint32_t LoopCopiedCount() const { return lc_landed_; }
+  private:
+    static constexpr const char* kLcTmp = "kid_lc.tmp";
+    KID_SMALL void PollLoopCopy()
+    {
+        switch(lc_phase_)
+        {
+        case 1: // mix it down (its effects rendered by the mix job)
+            if(loop_state_ == KidLoopState::OVERDUBBING || LayerSettling())
+            {
+                StopOverdub();
+                return;
+            }
+            if(!LoopSendable())
+            {
+                lc_phase_ = 0;
+                return;
+            }
+            lc_phase_ = 2; // (LoopLocked holds: StartMixJob must see it free)
+            {
+                const uint8_t ph = lc_phase_;
+                lc_phase_ = 0;
+                const bool job = StartMixJob();
+                lc_phase_ = ph;
+                if(job) return;
+            }
+            MixdownLoop(loop_mix_mem_);
+            LcBegin();
+            return;
+        case 2: // the mix job rendering the layers with effects
+            if(mix_job_) return;
+            mix_done_ = false;
+            LcBegin();
+            return;
+        case 3: // a long loop going to the card
+            LcWrite();
+            return;
+        default:
+            return;
+        }
+    }
+    KID_SMALL void LcBegin()
+    {
+        lc_src_ = loop_mix_mem_;
+        lc_s0_ = loop_start_frame_;
+        lc_n_ = loop_end_frame_ > loop_start_frame_ ? loop_end_frame_ - loop_start_frame_ : 0;
+        if(lc_n_ == 0)
+        {
+            lc_phase_ = 0;
+            return;
+        }
+        if(lc_n_ <= temp_.capacity_frames)
+        {
+            LcLand(false);
+            return;
+        }
+        if(f_open(&store_file_, kLcTmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+            return LcFail(false);
+        WriteWavHeader(&store_file_, lc_n_);
+        memset(job_pk_, 0, sizeof(job_pk_));
+        lc_out_ = 0;
+        lc_phase_ = 3;
+    }
+    KID_SMALL void LcWrite()
+    {
+        if(recording_ || lt_mode_ != 0)
+            return LcFail(true); // a new take: it's CHOMPI's now
+        const size_t left = lc_n_ - lc_out_;
+        const size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
+        const int16_t* m = &lc_src_[(lc_s0_ + lc_out_) * 2];
+        UINT bw = 0;
+        if(f_write(&store_file_, m, want * 4, &bw) != FR_OK || bw != want * 4)
+            return LcFail(true);
+        PeakScan(job_pk_, m, want, lc_out_);
+        lc_out_ += want;
+        if(lc_out_ < lc_n_) return;
+        f_sync(&store_file_);
+        if(f_close(&store_file_) != FR_OK)
+            return LcFail(false);
+        LcLand(true);
+    }
+    KID_SMALL void LcFail(bool open)
+    {
+        if(open) f_close(&store_file_);
+        f_unlink(kLcTmp);
+        lc_phase_ = 0;
+        QueueLog("loop to CHOMPI: card write failed\r\n");
+        lt_fail_until_ = daisy::System::GetNow() + kFaultMs;
+        lt_fail_song_ = false;
+    }
+    KID_SMALL void LcLand(bool file)
+    {
+        CloseSlotStreams(kKidTempTag);
+        if(file)
+        {
+            f_unlink(kLtWav);
+            if(f_rename(kLcTmp, kLtWav) != FR_OK)
+                return LcFail(false);
+        }
+        if(per_key_mode_) ParkFocus(); // controls-87: the pad in focus keeps its edits
+        focus_slot_ = -1;
+        dry_swap_wait_ = false;
+        AbortDryLoad();
+        StopAllVoices();
+        prerolling_ = false;
+        temp_waiting_ = false; // no voice reads it while it's copied
+        temp_.Clear();
+        const size_t n = lc_n_ < temp_.capacity_frames ? lc_n_ : temp_.capacity_frames;
+        std::copy(&lc_src_[lc_s0_ * 2], &lc_src_[(lc_s0_ + n) * 2], &temp_.mem[0]);
+        temp_.length_frames = n;
+        temp_meta_ = KidSlotMeta();
+        temp_meta_.has_sound = true; // the whole loop, no trim: it repeats as it did
+        temp_vol_set_ = false;
+        temp_origin_ = -1; temp_edited_ = false;
+        temp_copy_slot_ = -1;
+        auto_trim_pending_ = false;
+        temp_long_ = false;
+        if(file)
+        {
+            const size_t nb = (lc_n_ + kKidLongPeakFrames - 1) / kKidLongPeakFrames;
+            LongShape(job_pk_, nb < kKidLongPeaks ? nb : kKidLongPeaks, lc_n_,
+                      temp_meta_.wave_peaks, &temp_long_peak_);
+            temp_meta_.file_frames = lc_n_;
+            strcpy(temp_file_, kLtWav);
+            temp_long_gen_ = temp_.gen;
+            temp_long_ = true;
+        }
+        else
+            ComputeWaveform(&temp_, temp_meta_.wave_peaks);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        temp_waiting_ = true;
+        lc_phase_ = 0;
+        lc_landed_++;
+    }
     // From quarter-second levels: the waveform (15 slices, as
     // ComputeWaveform), the loudest level (0..1), and where the sound
     // ends (the last quarter second above 5% of the loudest), 0..1.
@@ -7030,6 +7183,8 @@ public:
         // (no SD I/O at all for empty slots). FatFS short names are
         // upper-case ("KID_01.WAV"); match case-insensitively.
         load_exists_ = 0;
+        lslot_exists_ = 0;
+        uint32_t key_lay = 0;
         DIR dir;
         if(f_opendir(&dir, "/") == FR_OK)
         {
@@ -7042,8 +7197,24 @@ public:
                 const int s = SlotFromFileName(fno.fname);
                 if(s >= 0)
                     load_exists_ |= (1u << s);
+                const int k = SlotFromName(fno.fname, "key", "lay");
+                if(k >= 0) key_lay |= (1u << k);
+                const int l = SlotFromName(fno.fname, "loop", "lay");
+                if(l >= 0) lslot_exists_ |= (1u << l);
             }
             f_closedir(&dir);
+        }
+        // controls-89: a loop saved on a key before controls-83 (its
+        // layers in key_N.lay) becomes that key's loop in the chord
+        // window; the key keeps the loop's mix as its sound.
+        for(int s = 0; s < (int)kKidNumSlots; s++)
+        {
+            const uint32_t bit = 1u << s;
+            if(!(key_lay & bit) || (lslot_exists_ & bit)) continue;
+            char a[16], b[16];
+            LayName(a, s);
+            LoopSlotFile(s, "lay", b, sizeof(b));
+            if(f_rename(a, b) == FR_OK) lslot_exists_ |= bit;
         }
     }
     // Returns true when all slots are loaded (or found missing).
@@ -7172,12 +7343,60 @@ public:
         store_result_ = r;
         store_result_slot_ = slot;
         store_result_until_ = until;
+        store_result_lslot_ = false;
+    }
+    // controls-89: a loop slot's store or clear (no key, no CHOMPI).
+    inline void SetLoopSlotResult(StoreResult r, int slot, uint32_t until)
+    {
+        store_result_ = r;
+        store_result_slot_ = slot;
+        store_result_until_ = until;
+        store_result_lslot_ = true;
     }
     // What the page asked a store to do. KEEP puts the waiting sound (or
     // the picked loop, as heard) on a key, over whatever it had. CLEAR
     // empties a key and leaves any waiting sound waiting. Returns false
     // if there is nothing to do.
     enum class StoreRequest : uint8_t { KEEP, CLEAR };
+    KID_SMALL bool BeginLoopSlotStore(int slot, StoreRequest req)
+    {
+        store_lslot_req_ = false;
+        if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
+            return false;
+        const uint32_t bit = 1u << slot;
+        if(req == StoreRequest::CLEAR)
+        {
+            if(!(lslot_exists_ & bit)) return false;
+            char n[16];
+            LoopSlotFile(slot, "lay", n, sizeof(n));
+            const bool ok = f_unlink(n) == FR_OK;
+            if(ok) lslot_exists_ &= ~bit;
+            if(ok && loop_lslot_ == slot) loop_lslot_ = -1;
+            SetLoopSlotResult(ok ? StoreResult::OK : StoreResult::FAIL, slot,
+                              daisy::System::GetNow() + (ok ? kStoreOkMs : kStoreFailMs));
+            return true;
+        }
+        if(!LoopSendable()) return false;
+        if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
+        store_slot_ = slot;
+        store_kind_ = StoreKind::LOOP;
+        lay_only_ = true;
+        store_t0_ = daisy::System::GetNow();
+        store_wav_ms_ = 0;
+        store_total_frames_ = 0;
+        FillLayerHeader();
+        lay_store_ = true;
+        store_active_ = true;
+        SetLoopSlotResult(StoreResult::NONE, slot, 0);
+        if(!BeginLayerStore())
+        {
+            lay_only_ = false;
+            store_active_ = false;
+            store_kind_ = StoreKind::NONE;
+            SetLoopSlotResult(StoreResult::FAIL, slot, daisy::System::GetNow() + kStoreFailMs);
+        }
+        return true;
+    }
     KID_SMALL bool BeginStore(int slot, StoreRequest req)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots || store_active_)
@@ -7370,6 +7589,7 @@ public:
     {
         if(slot >= 0 && slot < (int)kKidNumSlots)
         {
+            store_lslot_req_ = false;
             store_keep_loop_ = loop;
             store_request_kind_ = StoreRequest::KEEP;
             store_bake_checked_ = false;
@@ -7381,10 +7601,58 @@ public:
     {
         if(slot >= 0 && slot < (int)kKidNumSlots)
         {
+            store_lslot_req_ = false;
             store_request_kind_ = StoreRequest::CLEAR;
             store_request_slot_ = slot;
         }
     }
+    // ---- controls-89: loops in their own slots (the chord window) ----
+    // Steve Dec 18: "wondering if we can enable loop saving simply by
+    // adding the yellow/blue chord and copying behavior from sample
+    // saving", then Dec 19 "yeah that's good". A loop slot holds the
+    // loop's layers only (loop_N.lay, dry, as controls-26 wrote them
+    // beside a key); nothing plays it but the looper.
+    void RequestKeepLoopSlot(int slot)
+    {
+        if(slot >= 0 && slot < (int)kKidNumSlots)
+        {
+            store_lslot_req_ = true;
+            store_keep_loop_ = true;
+            store_request_kind_ = StoreRequest::KEEP;
+            store_bake_checked_ = false;
+            store_request_slot_ = slot;
+        }
+    }
+    void RequestClearLoopSlot(int slot)
+    {
+        if(slot >= 0 && slot < (int)kKidNumSlots)
+        {
+            store_lslot_req_ = true;
+            store_keep_loop_ = false;
+            store_request_kind_ = StoreRequest::CLEAR;
+            store_request_slot_ = slot;
+        }
+    }
+    // Puts a saved loop back in the looper, every layer as it was saved;
+    // it plays from the top of its window. False if it can't now.
+    bool RequestLoopSlotReopen(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots || !LoopSlotHas(slot)
+           || LoopLocked() || StoreBusy() || lc_phase_ != 0)
+            return false;
+        reopen_lslot_ = true;
+        beat_orig_ = nullptr;
+        reopen_request_slot_ = slot;
+        return true;
+    }
+    inline bool LoopSlotHas(int slot) const
+    {
+        return slot >= 0 && slot < (int)kKidNumSlots && (lslot_exists_ & (1u << slot));
+    }
+    // The loop slot the loop in the looper came from (or was saved to).
+    inline int GetLoopSlot() const { return loop_lslot_; }
+    // The last store's slot was a loop slot.
+    inline bool StoreResultLoopSlot() const { return store_result_lslot_; }
     // A store or clear asked for or still writing.
     inline bool StoreBusy() const { return store_active_ || store_request_slot_ >= 0; }
 
@@ -7476,10 +7744,10 @@ public:
                 StashDry(); // controls-63: the take before the bake
                 return false;
             }
-            if(store_keep_loop_ && StartMixJob())
+            if(store_keep_loop_ && !store_lslot_req_ && StartMixJob())
                 return false;
         }
-        if(IsBaking() || mix_job_)
+        if(IsBaking() || mix_job_ || lc_phase_ != 0)
             return false;
         // controls-38: a long take still going onto the card lands first;
         // a long sound kept from its file waits for the card to be free.
@@ -7490,6 +7758,8 @@ public:
         const int slot = store_request_slot_;
         const StoreRequest req = store_request_kind_;
         store_request_slot_ = -1;
+        if(store_lslot_req_)
+            return BeginLoopSlotStore(slot, req);
         return BeginStore(slot, req);
     }
     // Writes the next chunk of the pending store. Returns true when done
@@ -7500,6 +7770,7 @@ public:
         PollLong();       // controls-38: a long take or the song, to the card
         PollDryLoad();    // controls-63: a brought key's dry take
         PollFocus();      // controls-87: the focus moving to the last pad played
+        PollLoopCopy();   // controls-89: the loop going onto CHOMPI
         // controls-77 (Steve Dec 16: "are we being silly to auto-save
         // layers? maybe we turn that off and also chompi buffer. if you
         // want to save, learn to save."): nothing unsaved goes to the card
@@ -7885,12 +8156,19 @@ public:
         snprintf(out, n, "key_%s.%s", SlotKeyName(slot), ext);
     }
     // The slot whose file this is ("key_2_3.wav", any case), else -1.
-    static int SlotFromFileName(const char* f)
+    static int SlotFromFileName(const char* f) { return SlotFromName(f, "key", "wav"); }
+    // controls-89: a saved loop's file, "loop_2_3.lay", by the key it's
+    // shown on in the chord window (loops have their own slots).
+    static void LoopSlotFile(int slot, const char* ext, char* out, size_t n)
+    {
+        snprintf(out, n, "loop_%s.%s", SlotKeyName(slot), ext);
+    }
+    static int SlotFromName(const char* f, const char* pre, const char* ext)
     {
         for(int s = 0; s < (int)kKidNumSlots; s++)
         {
             char want[16];
-            SlotFile(s, "wav", want, sizeof(want));
+            snprintf(want, sizeof(want), "%s_%s.%s", pre, SlotKeyName(s), ext);
             int i = 0;
             for(; want[i] != 0; i++)
             {
@@ -7912,6 +8190,25 @@ public:
     // concerned: show it.
     void FinishStore()
     {
+        if(lay_only_)
+        {
+            // controls-89: a loop slot is its layers file and nothing else.
+            const bool ok = lay_store_;
+            lay_only_ = false;
+            lay_store_ = false;
+            lay_phase_ = false;
+            store_active_ = false;
+            store_kind_ = StoreKind::NONE;
+            if(ok)
+            {
+                lslot_exists_ |= 1u << store_slot_;
+                loop_lslot_ = store_slot_;
+                loop_changed_ = false;
+            }
+            SetLoopSlotResult(ok ? StoreResult::OK : StoreResult::FAIL, store_slot_,
+                              daisy::System::GetNow() + (ok ? kStoreOkMs : kStoreFailMs));
+            return;
+        }
         const bool was_loop = store_kind_ == StoreKind::LOOP;
         store_active_ = false;
         store_kind_ = StoreKind::NONE;
@@ -7948,6 +8245,12 @@ public:
     // The layer store's files: the key's.
     void LayStoreNames(char* tmp, char* lay) const
     {
+        if(lay_only_)
+        {
+            LoopSlotFile(store_slot_, "lyt", tmp, 16);
+            LoopSlotFile(store_slot_, "lay", lay, 16);
+            return;
+        }
         SlotFile(store_slot_, "lyt", tmp, 16);
         LayName(lay, store_slot_);
     }
@@ -8024,7 +8327,8 @@ public:
             || bake_kind_ == BakeKind::LOOP // controls-32: its levels are being baked
             || mix_job_ // controls-36: its effects are being rendered
             || drop_mem_ != nullptr // controls-48: a dropped level still fading
-            || LayerSettling(); // controls-53: a layer folding, a length changing
+            || LayerSettling() // controls-53: a layer folding, a length changing
+            || lc_phase_ != 0; // controls-89: the loop going onto CHOMPI
     }
     inline bool IsLoopReopening() const { return reopen_active_ || reopen_request_slot_ >= 0; }
     inline int GetReopenSlot() const { return reopen_active_ ? reopen_slot_ : reopen_request_slot_; }
@@ -8036,7 +8340,7 @@ public:
     inline bool LoopUnkept() const
     {
         return !loop_.Empty() && lvl_count_ > 0 && !IsLoopSilent()
-            && (loop_pad_ < 0 || loop_changed_);
+            && ((loop_pad_ < 0 && loop_lslot_ < 0) || loop_changed_);
     }
     inline bool LoopChanged() const { return loop_changed_; }
     // controls-35's per-key green pads (a tap swapped their loop in) are
@@ -8071,6 +8375,7 @@ public:
         char name[16];
         LayName(name, slot);
         if(slot == kLoopKeepSlot) strcpy(name, kLoopKeepLay); // controls-72
+        if(reopen_lslot_) LoopSlotFile(slot, "lay", name, sizeof(name)); // controls-89
         if(f_open(&reopen_file_, name, FA_READ) == FR_OK)
         {
             UINT br = 0, br2 = 0;
@@ -8088,7 +8393,7 @@ public:
             else
                 f_close(&reopen_file_);
         }
-        if(!ok && slot < kLoopKeepSlot)
+        if(!ok && slot < kLoopKeepSlot && !reopen_lslot_)
         {
             // No layers kept (a loop key from before controls-26): the mix
             // comes back as the first loop, one level.
@@ -8123,7 +8428,12 @@ public:
         if(!ok)
         {
             QueueLog("loop key reopen: no file\r\n");
-            if(slot < kLoopKeepSlot)
+            if(reopen_lslot_)
+            {
+                reopen_lslot_ = false;
+                SetLoopSlotResult(StoreResult::FAIL, slot, daisy::System::GetNow() + kStoreFailMs);
+            }
+            else if(slot < kLoopKeepSlot)
                 SetStoreResult(StoreResult::FAIL, slot, daisy::System::GetNow() + kStoreFailMs);
             return;
         }
@@ -8204,7 +8514,12 @@ public:
             f_close(&reopen_file_);
             reopen_active_ = false;
             QueueLog("loop key reopen: read failed\r\n");
-            if(reopen_slot_ < kLoopKeepSlot)
+            if(reopen_lslot_)
+            {
+                reopen_lslot_ = false;
+                SetLoopSlotResult(StoreResult::FAIL, reopen_slot_, daisy::System::GetNow() + kStoreFailMs);
+            }
+            else if(reopen_slot_ < kLoopKeepSlot)
                 SetStoreResult(StoreResult::FAIL, reopen_slot_, daisy::System::GetNow() + kStoreFailMs);
             return;
         }
@@ -8278,6 +8593,13 @@ public:
         loop_changed_ = false;
         const bool kept = reopen_slot_ == kLoopKeepSlot; // controls-72: unsaved, stopped
         if(kept) loop_pad_ = -1;
+        if(reopen_lslot_)
+        {
+            // controls-89: a loop slot's loop, as saved; no key holds it.
+            loop_pad_ = -1;
+            loop_lslot_ = reopen_slot_;
+            reopen_lslot_ = false;
+        }
         int on = 0;
         for(int i = 0; i < lvl_count_; i++) if(mask & (1u << i)) on++;
         lvl_on_ = on;
@@ -8351,7 +8673,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-88";
+    static constexpr const char* kKidFwTag = "controls-89";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -11760,6 +12082,7 @@ private:
     KID_SMALL void ResetLoopLevels()
     {
         loop_pad_ = -1; // a new loop (or none): on no key yet
+        loop_lslot_ = -1; // controls-89: nor in a loop slot
         for(int i = 0; i <= kKidLoopLevels; i++)
         {
             buf_vol_[i] = 1.f;
@@ -12073,6 +12396,16 @@ private:
     Warble   mix_warb_;
     float& LvlVol(int i) const { return BufVol(lvl_mem_[i]); }
     int       loop_pad_ = -1;        // controls-35: the key the loop is on, as kept
+    int       loop_lslot_ = -1;      // controls-89: the loop slot it came from or went to
+    uint32_t  lslot_exists_ = 0;     // controls-89: loop slots with a saved loop
+    bool      store_lslot_req_ = false; // controls-89: the request is a loop slot's
+    bool      lay_only_ = false;     // controls-89: the store is a loop slot's layers
+    bool      reopen_lslot_ = false; // controls-89: the reopen is a loop slot's
+    bool      store_result_lslot_ = false;
+    uint8_t   lc_phase_ = 0;         // controls-89: the loop going onto CHOMPI
+    size_t    lc_s0_ = 0, lc_n_ = 0, lc_out_ = 0;
+    int16_t*  lc_src_ = nullptr;
+    volatile uint32_t lc_landed_ = 0;
     bool      loop_changed_ = false; // a layer or an effect since it was kept
     bool      store_keep_loop_ = false; // controls-34: the keep is the loop's
     int       store_slot_ = 0;

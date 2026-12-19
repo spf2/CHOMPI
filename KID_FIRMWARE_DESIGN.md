@@ -240,6 +240,17 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-89, loops saved on the yellow+blue chord
+
+Steve (Dec 18-19): "wondering if we can enable loop saving simply by adding the yellow/blue chord and copying behavior from sample saving.", "in per key mode you'd see samples not loops", "another idea is to copy an loop into a sample. this can be done as blue+yellow chord, then chompi, then key." and "when the chord is copied to chompi, chompi should transition from blinking green to blinking blue."
+- Loops get their own 25 slots (`loop_<key>.lay`, the layers file), apart from the samples on the keys. The keys hold only samples, in both modes.
+- Yellow and blue pressed together (within 250 ms, let go within 1 s) open the loop window for 3 s: CHOMPI blinks green (white with no loop to copy), keys show loop slots: white = a saved loop, green = the slot the loop in the looper came from or was saved to, dark = empty. Yellow alone closes it. Amber on yellow when there is nothing to show, during a first take, a song or a save.
+- In the window, the same moves as sample saving: a dark key saves the loop there; a quick tap on a white key restores that loop into the looper (it lands playing, its key blinks green; the loop already there just stays); a 2 s hold on a lit key saves the loop over it, or clears it with no loop in the looper.
+- Chord, then CHOMPI: the loop's mix (one pass of its window) is copied onto CHOMPI as a sample. CHOMPI turns from blinking green to blinking blue, the usual sample window, and a dark key saves it like any take. Loops over 7 s go to the card as a long sound. The looper keeps its loop.
+- Yellow breathes again while the loop has changes not in a slot.
+- Old loop keys: at power on, each key's layers file (from controls-26 to 82) moves to that key's loop slot. The key keeps its mix as a sound.
+- `KID_LOOP_SAVE` stays 0: the old loop-on-a-key save path is still parked.
+
 ### controls-88, no loop saving
 
 Steve (Dec 18): "Drop loop saving". Save and restore are for samples only.

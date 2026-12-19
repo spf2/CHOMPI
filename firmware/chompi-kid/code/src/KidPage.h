@@ -225,6 +225,34 @@ namespace chompi
                     FocusSample();
                 }
             }
+            // controls-89: the loop landed on CHOMPI as a sample: CHOMPI's
+            // own window opens (blinking blue), so a key saves it.
+            if(engine_->LoopCopiedCount() != lc_seen_)
+            {
+                lc_seen_ = engine_->LoopCopiedCount();
+                lc_pending_ = false;
+                if(engine_->TempWaiting())
+                {
+                    ResetForNewSample();
+                    FocusSample();
+                    send_loop_ = false;
+                    pick_mode_ = PickMode::BRING;
+                    chompi_taps_ = 0;
+                    select_armed_until_ = now_ + kSelectWindowMs;
+                    select_shown_at_ = now_;
+                    HideTimingDisplay();
+                }
+            }
+            else if(lc_pending_)
+            {
+                if(engine_->LoopCopyBusy())
+                    select_armed_until_ = now_ + kSelectWindowMs; // the window waits for it
+                else
+                {
+                    lc_pending_ = false; // it didn't get there
+                    select_armed_until_ = 0;
+                }
+            }
             MaybeAutotune();
             // A loop peeled down to silence drops the pick too: the trim
             // and volume knobs would move a window nobody hears
@@ -307,6 +335,25 @@ namespace chompi
                 {
                     engine_->DisarmHandsFree();
                     chompi_swallow_ = true;
+                    return true;
+                }
+                // controls-89 (Steve Dec 19: "copy an loop into a sample.
+                // this can be done as blue+yellow chord, then chompi, then
+                // key"): CHOMPI in the loops' window puts the loop, as heard,
+                // on CHOMPI as a sample; it then blinks blue, ready for a key.
+                if(pressed && now < select_armed_until_ && pick_mode_ == PickMode::LOOPS)
+                {
+                    chompi_swallow_ = true;
+                    if(lc_pending_)
+                        return true;
+                    if(engine_->RequestLoopToChompi())
+                    {
+                        lc_pending_ = true;
+                        lc_seen_ = engine_->LoopCopiedCount();
+                        select_armed_until_ = now + kSelectWindowMs;
+                    }
+                    else
+                        Nope(kPthChompi, true);
                     return true;
                 }
                 if(pressed)
@@ -505,6 +552,12 @@ namespace chompi
                         const int slot = (int)midi - 48;
                         if(slot < 0 || slot >= 25)
                             return true;
+                        store_lwin_ = false;
+                        if(pick_mode_ == PickMode::LOOPS)
+                        {
+                            LoopWinKey(slot, (int)buttonID);
+                            return true;
+                        }
                         if(pick_mode_ == PickMode::BRING)
                         {
                             // controls-41: one CHOMPI tap, then the key
@@ -673,10 +726,15 @@ namespace chompi
                         // go before the drain starts, after one CHOMPI tap,
                         // and it was a tap: the key's sound comes here.
                         store_pending_ = false;
+                        const bool lwin = store_lwin_;
+                        store_lwin_ = false;
                         if(store_bring_ && now - store_key_time_ < kBringTapMs)
                         {
                             store_key_ = -1;
-                            KeyTap(store_slot_, (int)buttonID);
+                            if(lwin)
+                                LoopRestore(store_slot_, (int)buttonID);
+                            else
+                                KeyTap(store_slot_, (int)buttonID);
                         }
                         else
                             store_key_ = -1; // controls-51: the key snaps back
@@ -710,11 +768,20 @@ namespace chompi
                     peel_acc_ = 0;
                     bars_acc_ = 0;
                     bars_turned_ = false;
+                    if(yellow_down_ && now - yellow_press_time_ <= kChordGapMs)
+                        StartChord(now);
                 }
                 else if(released)
                 {
                     play_held_ = false;
                     loop_held_ = false;
+                    if(chord_)
+                    {
+                        loop_peeled_ = false;
+                        loop_turned_ = false;
+                        if(!yellow_down_) FinishChord(now);
+                        return true;
+                    }
                     const bool gesture = loop_peeled_ || loop_turned_ || bars_turned_;
                     loop_peeled_ = false;
                     loop_turned_ = false;
@@ -741,6 +808,13 @@ namespace chompi
             {
                 if(pressed)
                 {
+                    yellow_down_ = true;
+                    if(play_held_ && now - play_press_time_ <= kChordGapMs)
+                    {
+                        yellow_press_time_ = now;
+                        StartChord(now);
+                        return true;
+                    }
                     // CHOMPI, yellow, then yellow again: the send ends
                     // and this press does nothing else.
                     // controls-41 (Dec 8, Steve: "hold yellow for song
@@ -755,7 +829,8 @@ namespace chompi
                     // part of saving. Pressed while CHOMPI blinks green for
                     // the loop, it only closes the window (so an old CHOMPI,
                     // yellow habit can't start a layer by surprise).
-                    if(now < select_armed_until_ && send_loop_)
+                    // controls-89: and so does the loops' window.
+                    if(now < select_armed_until_ && (send_loop_ || pick_mode_ == PickMode::LOOPS))
                     {
                         select_armed_until_ = 0;
                         chompi_taps_ = 0;
@@ -776,6 +851,15 @@ namespace chompi
                 }
                 else if(released)
                 {
+                    yellow_down_ = false;
+                    if(chord_)
+                    {
+                        yellow_holding_ = false;
+                        yellow_knob_ = false;
+                        loop_swallow_ = false;
+                        if(!play_held_) FinishChord(now);
+                        return true;
+                    }
                     yellow_holding_ = false;
                     yellow_knob_ = false;
                     if(yellow_song_hold_)
@@ -2100,6 +2184,136 @@ namespace chompi
             HideTimingDisplay();
         }
 
+        // ---- controls-89: the yellow + blue chord, the loops' window ----
+        // (Steve Dec 18: "wondering if we can enable loop saving simply by
+        // adding the yellow/blue chord and copying behavior from sample
+        // saving"; Dec 19: "yeah that's good".) The chord is to loops what
+        // a CHOMPI tap is to samples: a dark key saves the loop there, a
+        // lit key (a saved loop) puts it back in the looper on a tap, and
+        // a 2 s hold saves over it (or clears it, with no loop to save).
+        // Loops have their own slots: they show only in this window.
+        void StartChord(uint32_t now)
+        {
+            chord_ = true;
+            chord_t0_ = now;
+            loop_held_ = false;       // not blue's mixer
+            yellow_holding_ = false;  // not yellow's song hold
+            yellow_song_hold_ = false;
+            yellow_preview_ = 0;
+            loop_swallow_ = false;
+            select_armed_until_ = 0;
+            chompi_taps_ = 0;
+        }
+        void FinishChord(uint32_t now)
+        {
+            chord_ = false;
+            if(now - chord_t0_ > kChordMaxMs)
+                return; // held: not a tap
+            // Busy (a first take or its arm, the song, the loop going to or
+            // coming from the card), or nothing to save and nothing saved:
+            // amber, no window.
+            bool any = false;
+            for(int s = 0; s < 25; s++) any = any || engine_->LoopSlotHas(s);
+            if(engine_->IsSongBusy() || engine_->IsSongRecording() || engine_->IsLoopArmed()
+               || engine_->GetLoopState() == KidLoopState::RECORDING
+               || engine_->LoopLocked() || engine_->StoreBusy()
+               || (!any && !engine_->LoopSendable()))
+            {
+                Nope(kPthLoop, true);
+                return;
+            }
+            if(engine_->GetLoopState() == KidLoopState::OVERDUBBING)
+                ToggleLoopRecord(); // a layer being played in ends, kept
+            yellow_taps_ = 0;
+            yellow_deferred_ = false;
+            yellow_layer_started_ = false;
+            FocusLoop();
+            pick_mode_ = PickMode::LOOPS;
+            send_loop_ = false;
+            lc_pending_ = false;
+            select_armed_until_ = now + kSelectWindowMs;
+            select_shown_at_ = now;
+            loop_send_t0_ = now;
+            HideTimingDisplay();
+        }
+        // A key pressed in the loops' window.
+        void LoopWinKey(int slot, int key)
+        {
+            if(lc_pending_ || engine_->LoopCopyBusy())
+            {
+                Nope((int)led_map[key], false);
+                return;
+            }
+            const bool can = LoopCanGo();
+            if(!engine_->LoopSlotHas(slot))
+            {
+                // A dark key saves the loop there at once, as for a sample.
+                if(!can)
+                {
+                    Nope((int)led_map[key], false);
+                    return;
+                }
+                engine_->RequestKeepLoopSlot(slot);
+                store_blink_key_ = key;
+                store_blink_loop_ = true;
+                store_blink_start_ = now_;
+                return;
+            }
+            // A saved loop, with the looper's loop saved as it is: any
+            // press just puts it back (looking can't write over one).
+            if(can && !engine_->LoopUnkept())
+            {
+                LoopRestore(slot, key);
+                return;
+            }
+            store_pending_ = true;
+            store_focus_ = false;
+            store_bring_ = true;
+            store_lwin_ = true;
+            store_key_ = key;
+            store_slot_ = slot;
+            store_key_time_ = now_;
+            store_keep_ = can;
+            store_loop_ = true;
+            const bool mine = slot == engine_->GetLoopSlot() && !engine_->IsLoopEmpty();
+            send_old_[0] = mine ? kLoopR : kKeyDim;
+            send_old_[1] = mine ? kLoopG : kKeyDim;
+            send_old_[2] = mine ? kLoopB : kKeyDim;
+        }
+        // A saved loop back in the looper: its key and yellow blink green
+        // until it's in (controls-26's reopen, from its loop slot).
+        void LoopRestore(int slot, int key)
+        {
+            if(slot == engine_->GetLoopSlot() && LoopCanGo() && !engine_->LoopUnkept())
+            {
+                FocusLoop(); // already there, as saved
+            }
+            else if(!engine_->RequestLoopSlotReopen(slot))
+            {
+                Nope((int)led_map[key], false);
+                return;
+            }
+            reopen_key_ = key;
+            reopen_blink_start_ = now_;
+            reopen_blink_until_ = now_ + kReopenBlinkMinMs;
+        }
+        // The loop's window lights: a key with a saved loop is white, the
+        // one the looper's loop came from (or went to) green, the rest dark.
+        void DrawLoopWindow()
+        {
+            const int ls = engine_->GetLoopSlot();
+            const bool in = ls >= 0 && !engine_->IsLoopEmpty();
+            for(int slot = 0; slot < 25; slot++)
+            {
+                if(slot_swid_[slot] == 0 || !engine_->LoopSlotHas(slot))
+                    continue;
+                if(in && slot == ls)
+                    SetSmtLedFloat(led_map[slot_swid_[slot]], kLoopR, kLoopG, kLoopB);
+                else
+                    SetSmtLedFloat(led_map[slot_swid_[slot]], kKeyDim, kKeyDim, kKeyDim);
+            }
+        }
+
         void ToggleLoopRecord()
         {
             // controls-26: while the loop goes to or comes back from a key,
@@ -2350,6 +2564,27 @@ namespace chompi
                && !engine_->FocusSettled(store_slot_) && now - store_key_time_ >= kClearHoldMs)
             {
                 store_pending_ = false; // it never got there: nothing saved
+                store_key_ = -1;
+            }
+            if(store_pending_ && store_lwin_ && now - store_key_time_ >= kClearHoldMs)
+            {
+                // controls-89: a loop slot held 2 s: the loop goes over it,
+                // or, with no loop to save, it's cleared.
+                if(store_keep_ && LoopCanGo())
+                {
+                    engine_->RequestKeepLoopSlot(store_slot_);
+                    store_blink_key_ = store_key_;
+                    store_blink_loop_ = true;
+                    store_blink_start_ = now;
+                }
+                else if(!store_keep_ && engine_->LoopSlotHas(store_slot_))
+                {
+                    engine_->RequestClearLoopSlot(store_slot_);
+                    clear_blink_key_ = store_key_;
+                    clear_blink_start_ = now;
+                }
+                store_pending_ = false;
+                store_lwin_ = false;
                 store_key_ = -1;
             }
             if(store_pending_ && !focus_wait && now - store_key_time_ >= kClearHoldMs)
@@ -4457,6 +4692,9 @@ namespace chompi
                 // for no reason like that"): they stay steady, at rest
                 // brightness; only CHOMPI blinks to show the keys are open.
                 const bool can_keep = CanKeep();
+                const bool loops_win = pick_mode_ == PickMode::LOOPS && !chompi_press_lights;
+                if(loops_win)
+                    DrawLoopWindow();
                 int active = -1;
                 if(engine_->GetTempOrigin() >= 0 || (!can_keep && !engine_->GetPerKeyMode()))
                     active = engine_->GetTempOrigin() >= 0 ? engine_->GetTempOrigin()
@@ -4470,7 +4708,7 @@ namespace chompi
                 const int loop_src = (lpk >= 0 && lpk < 25 && engine_->LoopSendable()
                                       && engine_->SlotHasRecording(lpk)) ? lpk : -1;
                 const float lv = 1.f;
-                for(int slot = 0; slot < 25; slot++)
+                for(int slot = 0; slot < 25 && !loops_win; slot++)
                 {
                     if(slot_swid_[slot] == 0 || !engine_->SlotHasRecording(slot))
                         continue;
@@ -4487,7 +4725,9 @@ namespace chompi
                 // same as a lit key on the device.
                 // The take's pad: steady while the keys are open (no key
                 // blinks then), in step with CHOMPI's blink when sending.
-                if(picking)
+                if(loops_win)
+                    ; // controls-89: only loops show
+                else if(picking)
                     DrawTakePad(1.f);
                 else if(sending && !send_loop_)
                     DrawTakePad(SendBlinkOn() ? 1.f : 0.f);
@@ -4676,6 +4916,19 @@ namespace chompi
             }
             else if(store_failed) // controls-42: the settings save, a fault
                 SetPthLedFloat(kPthChompi, FaultOn(meta_until) ? 1.f : 0.f, 0.f, 0.f);
+            else if(armed && !chompi_press_lights && pick_mode_ == PickMode::LOOPS)
+            {
+                // controls-89: the loops' window: CHOMPI blinks green, the
+                // loop it would put on CHOMPI (white with no loop heard);
+                // once the loop is there it blinks blue (the BRING window).
+                if(((now_ - loop_send_t0_) / 250) % 2 == 0)
+                {
+                    if(lc_pending_ || LoopCanGo())
+                        SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
+                    else
+                        SetPthLedFloat(kPthChompi, 1.f, 1.f, 1.f);
+                }
+            }
             else if((sending && !send_loop_) || picking
                     || (armed && !chompi_press_lights && pick_mode_ == PickMode::BRING))
             {
@@ -4838,7 +5091,7 @@ namespace chompi
                 // steady green, whoever has the knobs.
                 // controls-88: with loop saving parked there is nothing to save,
                 // so no breathing: steady green.
-                const float base = kFocusedLoop * ((KidLoopSaveOn() && engine_->LoopUnkept()) ? UnsavedBreath() : 1.f);
+                const float base = kFocusedLoop * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
                 // controls-52: no beat pulse here (it read as green
                 // throbbing for no reason); knob 1 ticks the beat.
                 const float dim = base;
@@ -5524,7 +5777,8 @@ namespace chompi
         enum class PickMode
         {
             BRING,
-            SEND
+            SEND,
+            LOOPS // controls-89: the yellow + blue chord's window
         };
         PickMode pick_mode_ = PickMode::BRING;
         bool store_keep_ = false;      // this send hold writes over (else it clears)
@@ -5532,6 +5786,16 @@ namespace chompi
         static const uint32_t kBringTapMs = 500; // a lit key let go sooner is a tap (bring)
         float send_old_[3] = {0.f, 0.f, 0.f}, send_new_[3] = {0.f, 0.f, 0.f};
         bool loop_swallow_ = false;    // yellow pressed while sending: nothing
+        // controls-89: the yellow + blue chord (both pressed within
+        // kChordGapMs, let go within kChordMaxMs) opens the loops' window.
+        bool yellow_down_ = false;     // yellow is physically down
+        bool chord_ = false;           // yellow and blue pressed together
+        uint32_t chord_t0_ = 0;
+        static const uint32_t kChordGapMs = 250;
+        static const uint32_t kChordMaxMs = 1000;
+        bool store_lwin_ = false;      // the held key is a loop slot's
+        bool lc_pending_ = false;      // the loop is going onto CHOMPI
+        uint32_t lc_seen_ = 0;
         uint32_t store_blink_start_ = 0; // blink phase starts on (blue)
 
         // Play / loop holds.

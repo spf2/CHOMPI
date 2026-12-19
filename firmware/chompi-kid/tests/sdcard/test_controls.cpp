@@ -2130,7 +2130,7 @@ static void LoopKeys(){
     Reboot(false);
     Check(eng->GetSlotSource(6) == KidSlotSource::MIC && eng->SlotHasRecording(6) && !eng->slots_[6].Empty(),
           "an older loop key loads as a sound (its mix), nothing lost");
-    Check(FileExists("key_4_5.lay"), "and its layers file stays");
+    Check(!FileExists("key_4_5.lay") && FileExists("loop_4_5.lay") && eng->LoopSlotHas(6), "and its layers file stays, moved to that key's loop slot (controls-89)");
     Tap(CHOMPI); Tap(Key(6)); Wait(600);
     Check(eng->TempWaiting() && eng->GetTempOrigin() == 6 && !eng->IsLoopReopening(), "CHOMPI, then that key, puts it on CHOMPI as a sound"); }
   // A sound kept over a loop key deletes its layers file.
@@ -6056,6 +6056,150 @@ static void PadBreath(int slot, float* lo, float* hi){ const float* c = led_smt[
 // controls-88 (Steve Dec 18: "Drop loop saving"): save and restore are for
 // samples only. A loop can't go to a key, so nothing offers it and yellow
 // doesn't breathe (there is nothing to save).
+// controls-89 (Steve Dec 18-19): loops save and restore with the yellow +
+// blue chord, in their own slots, and the chord, then CHOMPI, then a key
+// saves the loop as a sample.
+static void Chord(){ Wait(450); Press(LOOP); Wait(40); Press(PLAY); Wait(80); Release(PLAY); Wait(20); Release(LOOP); Wait(60); }
+static bool LoopWin(){ return page->pick_mode_ == KidPage::PickMode::LOOPS && page->now_ < page->select_armed_until_; }
+static const char* LName(int slot){ static char n[4][16]; static int k = 0; k = (k + 1) % 4; KidEngine::LoopSlotFile(slot, "lay", n[k], 16); return n[k]; }
+static uint32_t LayLen(const char* n){ static FIL f; static KidLayerFileHeader h; UINT br = 0; if(f_open(&f, n, FA_READ) != FR_OK) return 0;
+  f_read(&f, &h, kKidLayerHdrV1, &br); f_close(&f); return br == kKidLayerHdrV1 ? h.length_frames : 0; }
+static void Breath(const float* c, int ch, int ms, float* lo, float* hi){ *lo = 9.f; *hi = 0.f; for(int i = 0; i < ms; i++){ Wait(1); *lo = fminf(*lo, c[ch]); *hi = fmaxf(*hi, c[ch]); } }
+static void Controls89Chord(){
+  printf("--- controls-89: loops save and restore with the yellow + blue chord ---\n");
+  PowerOn(false);
+  Turn(2, -100); // the synth short
+  Chord();
+  Check(!LoopWin() && Amber(led_pth[KidPage::kPthLoop]), "the chord with no loop and none saved: yellow amber, no window");
+  Wait(1000);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(1500);
+  Check(eng->IsLoopPlaying() && eng->LoopUnkept(), "(a new loop playing)");
+  const float* y = led_pth[KidPage::kPthLoop];
+  const float* ch = led_pth[KidPage::kPthChompi];
+  { float lo, hi; Breath(y, 1, 2500, &lo, &hi); printf("  yellow green %.2f to %.2f\n", lo, hi);
+    Check(hi > .3f && lo < .5f * hi, "an unsaved loop: yellow breathes again (it can be saved)"); }
+  const uint32_t wA = eng->loop_end_frame_ - eng->loop_start_frame_;
+  const size_t lenA = eng->loop_.Length();
+  Chord();
+  Check(LoopWin() && eng->IsLoopPlaying() && eng->GetLoopState() == KidLoopState::PLAYING,
+        "the chord opens the loops' window; the loop plays on, no layer, no stop");
+  { int green = 0, other = 0; for(int i = 0; i < 600; i++){ Wait(1); if(ch[1] > .2f && ch[0] < .05f && ch[2] < ch[1]) green++; else if(ch[0] + ch[1] + ch[2] > .1f) other++; }
+    Check(green > 100 && other == 0, "CHOMPI blinks green in the window"); }
+  Check(Dark(led_smt[KidPage::led_map[Key(4)]]), "no loop saved yet: the keys are dark");
+  Press(Key(4)); Wait(40); Release(Key(4)); Wait(1500);
+  Check(eng->LoopSlotHas(4) && FileExists("loop_3.lay") && !eng->SlotHasRecording(4) && !FileExists("key_3.wav"),
+        "a dark key saves the loop to its own slot (its layers), no sample on the key");
+  Check(eng->GetLoopSlot() == 4 && !eng->LoopUnkept() && eng->IsLoopPlaying(), "the loop is saved as it is, and plays on");
+  { float lo, hi; Breath(y, 1, 2500, &lo, &hi); Check(hi > .3f && lo > .9f * hi, "saved: yellow steady green"); }
+  Check(!Dark(led_pth[KidPage::kPthLoop]) && Dark(led_smt[KidPage::led_map[Key(4)]]), "at rest the loop's key stays dark (loops show only in the window)");
+  // A second loop, saved to another slot.
+  Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopEmpty(), "(the loop cleared)");
+  Tap(LOOP); Press(Key(9)); Wait(200); Release(Key(9)); Wait(400); Press(Key(11)); Wait(200); Release(Key(11)); Wait(800); Tap(LOOP); Wait(1500);
+  Check(eng->LoopUnkept() && eng->GetLoopSlot() < 0, "(a new loop, unsaved)");
+  Chord();
+  { const float* k4 = led_smt[KidPage::led_map[Key(4)]]; const float* k6 = led_smt[KidPage::led_map[Key(6)]];
+    Check(White(k4) || (k4[0] > .05f && k4[0] == k4[1] && k4[1] == k4[2]), "in the window a saved loop's key is white");
+    Check(Dark(k6), "an empty slot is dark"); }
+  Press(Key(6)); Wait(40); Release(Key(6)); Wait(1500);
+  Check(eng->LoopSlotHas(6) && eng->GetLoopSlot() == 6, "saved to a second slot");
+  Chord(); Wait(100);
+  { const float* k4 = led_smt[KidPage::led_map[Key(4)]]; const float* k6 = led_smt[KidPage::led_map[Key(6)]];
+    Check(GreenKey(Key(6)) && !GreenKey(Key(4)) && k4[0] > 0.f, "the looper's loop's slot is green, the other white"); }
+  // The looper's loop saved as it is: a press on another saved loop puts it back.
+  Press(Key(4)); Wait(30);
+  Check(eng->IsLoopReopening() || eng->GetLoopSlot() == 4, "a press on a saved loop puts it back at once (nothing unsaved)");
+  Release(Key(4)); Wait(1500);
+  Check(eng->IsLoopPlaying() && eng->GetLoopSlot() == 4 && !eng->LoopUnkept() && eng->loop_.Length() == lenA
+        && eng->loop_end_frame_ - eng->loop_start_frame_ == wA, "the first loop is back in the looper, playing, as saved");
+  // Changed, then a 2 s hold over a saved loop saves over it.
+  eng->loop_changed_ = true; Wait(30);
+  Check(eng->LoopUnkept(), "(the loop changed)");
+  Chord();
+  Press(Key(6)); Wait(300);
+  Check(eng->GetLoopSlot() == 4 && !eng->IsLoopReopening(), "an unsaved loop: a press on a saved one waits (tap puts it back, hold saves over)");
+  Wait(1900); Release(Key(6)); Wait(1500);
+  Check(eng->GetLoopSlot() == 6 && !eng->LoopUnkept() && LayLen(LName(6)) == LayLen(LName(4)) && LayLen(LName(4)) > 0,
+        "held 2 s: the loop saved over the second slot");
+  // An unsaved loop and a quick tap: it's put back (the unsaved one goes).
+  eng->loop_changed_ = true; Wait(30);
+  Chord(); Press(Key(4)); Wait(100); Release(Key(4)); Wait(1500);
+  Check(eng->GetLoopSlot() == 4 && !eng->LoopUnkept(), "an unsaved loop and a quick tap on a saved one: that one's back");
+  // The looper empty: a 2 s hold clears a slot, a tap puts one back.
+  Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopEmpty(), "(the loop cleared)");
+  Chord();
+  Check(LoopWin(), "with loops saved, the chord opens the window with the looper empty");
+  { int white = 0; for(int i = 0; i < 600; i++){ Wait(1); if(White(ch)) white++; } Check(white > 100, "CHOMPI blinks white: no loop to put on it"); }
+  Chord();
+  Hold(Key(6), 2300); Wait(800);
+  Check(!eng->LoopSlotHas(6) && !FileExists(LName(6)), "the looper empty: a 2 s hold clears a saved loop");
+  Chord(); Press(Key(4)); Wait(100); Release(Key(4)); Wait(1500);
+  Check(eng->IsLoopPlaying() && eng->GetLoopSlot() == 4, "and a tap puts one back");
+  Chord(); Press(Key(10)); Wait(40); Release(Key(10)); Wait(400);
+  Check(eng->LoopSlotHas(10) && eng->GetLoopSlot() == 10 && !eng->LoopUnkept(), "a dark key saves a copy in another slot (now the looper's)");
+  // Yellow alone closes the window, and starts nothing.
+  Chord(); Tap(LOOP); Wait(100);
+  Check(!LoopWin() && eng->GetLoopState() == KidLoopState::PLAYING, "yellow alone closes the window, no layer");
+  // Chord, then CHOMPI: the loop on CHOMPI as a sample; blue, then a key saves it.
+  Chord();
+  Press(CHOMPI); Wait(30);
+  Check(page->lc_pending_ || eng->LoopCopiedCount() > 0, "CHOMPI in the window: the loop goes onto CHOMPI");
+  Release(CHOMPI);
+  { bool landed = false; int green = 0, blue = 0;
+    for(int i = 0; i < 2000; i++){ Wait(1); if(!landed && ch[1] > .2f && ch[0] < .05f && ch[2] < ch[1]) green++;
+      if(eng->LoopCopiedCount() > 0) landed = true; if(landed && ch[2] > .3f && ch[0] < .05f && ch[2] > ch[1]) blue++; }
+    printf("  green %d, blue %d\n", green, blue);
+    Check(landed && blue > 50, "it lands, and CHOMPI blinks blue (its window, ready for a key)"); }
+  Check(eng->TempWaiting() && eng->GetTempOrigin() < 0 && eng->temp_.Length() == wA && !eng->TempLong()
+        && page->pick_mode_ == KidPage::PickMode::BRING, "the loop as heard, a new sound on CHOMPI");
+  Check(eng->IsLoopPlaying() && eng->GetLoopSlot() == 10, "the looper keeps the loop");
+  Chord(); Press(CHOMPI); Release(CHOMPI); Wait(1500);
+  Press(Key(8)); Wait(40); Release(Key(8)); Wait(2500);
+  Check(eng->SlotHasRecording(8) && eng->slots_[8].Length() == wA && FileExists("key_5_6.wav") && !eng->LoopSlotHas(8),
+        "then a dark key saves it as a sample");
+  // Per-key: the pads show samples only.
+  hw.toggle = true; Wait(500);
+  Check(eng->GetPerKeyMode() && Dark(led_smt[KidPage::led_map[Key(4)]]) && !Dark(led_smt[KidPage::led_map[Key(8)]]),
+        "per-key: a loop's slot is dark, a sample's pad lit");
+  hw.toggle = false; Wait(500);
+  // A loop key from before controls-83 moves over at power on.
+  {
+    LoopSaveParked parked;
+    eng->loop_changed_ = true; Wait(30);
+    KeepLoopOn(12); Wait(2500);
+    Check(LoopOnKey(12), "(a loop on a key, the old way)");
+  }
+  Reboot(false);
+  Check(eng->LoopSlotHas(12) && FileExists("loop_8.lay") && !FileExists("key_8.lay") && eng->SlotHasRecording(12),
+        "power on: an old loop key keeps its mix as a sound, its layers become its loop slot");
+  Check(eng->LoopSlotHas(4) && eng->LoopSlotHas(10) && !eng->LoopSlotHas(6), "the loop slots come back at power on");
+  Chord(); Press(Key(12)); Wait(40); Release(Key(12)); Wait(1500);
+  Check(eng->IsLoopPlaying() && eng->GetLoopSlot() == 12, "and it goes back in the looper from the window");
+}
+
+// controls-89: a loop over 7 s goes onto CHOMPI from the card.
+static void Controls89LongCopy(){
+  printf("--- controls-89: a long loop onto CHOMPI ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  eng->SetTempoBpm(60.f); eng->SetLoopBars(4);
+  Tap(LOOP); Wait(200);
+  for(int i = 0; i < 3; i++){ Press(Key(7)); Wait(80); Release(Key(7)); Wait(920); }
+  WaitTakeClose(); Wait(500);
+  const size_t w = eng->loop_end_frame_ - eng->loop_start_frame_;
+  Check(eng->IsLoopPlaying() && w > kKidSlotFrames, "(a loop longer than 7 s)");
+  Chord(); Press(CHOMPI); Release(CHOMPI);
+  for(int i = 0; i < 8000 && eng->LoopCopiedCount() == 0; i++) Wait(1);
+  Wait(100);
+  Check(eng->TempWaiting() && eng->TempLong() && fabsf(eng->TempTotalSeconds() - w / 48000.f) < .05f && eng->temp_.Length() == kKidSlotFrames,
+        "the whole loop on CHOMPI, its first 7 s in RAM, the rest from the card");
+  Press(Key(5)); Wait(40); Release(Key(5)); Wait(9000);
+  Check(eng->SlotLong(5) && eng->GetSlotMeta(5).file_frames == w, "saved on a key as a long sound");
+  Check(eng->IsLoopPlaying(), "the loop plays on");
+  eng->SetTempoBpm(100.f);
+}
+
 static void Controls88NoLoopSave(){
   printf("--- controls-88: no loop saving ---\n");
   PowerOn(false);
@@ -6064,7 +6208,7 @@ static void Controls88NoLoopSave(){
   const float* y = led_pth[KidPage::kPthLoop];
   { float lo = 9.f, hi = 0.f; for(int i = 0; i < 2500; i++){ Wait(1); lo = fminf(lo, y[1]); hi = fmaxf(hi, y[1]); }
     printf("  yellow green %.2f to %.2f\n", lo, hi);
-    Check(hi > .5f && lo > .9f * hi, "an unsaved loop: yellow steady green, no breathing (nothing to save)"); }
+    Check(hi > .3f && lo < .5f * hi, "controls-89: an unsaved loop breathes again (the chord saves it)"); }
   const float* ch = led_pth[KidPage::kPthChompi];
   Wait(450); Tap(CHOMPI);
   { int green = 0; for(int i = 0; i < 1000; i++){ Wait(1); if(ch[1] > .2f && ch[0] < .05f && ch[2] < ch[1]) green++; }
@@ -6205,6 +6349,7 @@ int main(){
   if(getenv("ONLY84C")){ FxCost(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84X")){ EchoClearChunks(); SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY87")){ Controls87Focus(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY89")){ Controls89Chord(); Controls89LongCopy(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY88")){ Controls88NoLoopSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY85L")){ SynthFxPopsLeft(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84P")){ SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6292,6 +6437,8 @@ int main(){
   SynthFxPopsLeft();
   Controls87Focus();
   Controls88NoLoopSave();
+  Controls89Chord();
+  Controls89LongCopy();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
