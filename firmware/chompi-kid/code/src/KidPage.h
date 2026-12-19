@@ -115,6 +115,19 @@
 #ifndef KID_LAYER_TRIM
 #define KID_LAYER_TRIM 0
 #endif
+// controls-88 (Steve Dec 18: "Drop loop saving"): a loop can't go to a key.
+// Save and restore are for samples only; the loop save code (the loop as
+// a sound on its key, its dry layers beside it) is parked for a later
+// level, with the yellow+blue chord. 1 brings it back.
+#ifndef KID_LOOP_SAVE
+#define KID_LOOP_SAVE 0
+#endif
+namespace chompi
+{
+// The parked loop save's switch (the host tests turn it on to keep the
+// parked code tested).
+inline bool& KidLoopSaveOn() { static bool on = KID_LOOP_SAVE != 0; return on; }
+}
 
 #pragma GCC push_options
 #pragma GCC optimize("Os")
@@ -2062,6 +2075,7 @@ namespace chompi
         // were on it).
         bool ChompiOffersLoop() const
         {
+            if(!KidLoopSaveOn()) return false; // controls-88: loop saving parked
             if(!LoopCanGo() || !engine_->LoopUnkept()) return false;
             // A layer still being played in keeps going (yellow ends it).
             if(engine_->GetLoopState() == KidLoopState::OVERDUBBING) return false;
@@ -4822,7 +4836,9 @@ namespace chompi
                 // pulse rides on top. Kept: steady.
                 // controls-82 (Steve Dec 18, light audit: "change 2"): one
                 // steady green, whoever has the knobs.
-                const float base = kFocusedLoop * (engine_->LoopUnkept() ? UnsavedBreath() : 1.f);
+                // controls-88: with loop saving parked there is nothing to save,
+                // so no breathing: steady green.
+                const float base = kFocusedLoop * ((KidLoopSaveOn() && engine_->LoopUnkept()) ? UnsavedBreath() : 1.f);
                 // controls-52: no beat pulse here (it read as green
                 // throbbing for no reason); knob 1 ticks the beat.
                 const float dim = base;

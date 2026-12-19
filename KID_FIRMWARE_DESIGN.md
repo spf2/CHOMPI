@@ -240,6 +240,15 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-88, no loop saving
+
+Steve (Dec 18): "Drop loop saving". Save and restore are for samples only.
+- CHOMPI's tap never offers the loop: it opens the usual window (blue with a sound to save, white with nothing), and a key takes CHOMPI's sound, never the loop. A dark key held with only a loop around saves nothing.
+- Yellow no longer breathes for an unsaved loop (there is nothing to save): steady green while a loop is there.
+- Keys that already hold a saved loop keep it as a sound, as since controls-83: they play its mix, come to CHOMPI with a tap in the window, and can be written over or cleared like any key. Their layers file stays on the card, unused.
+- Holding yellow still records the song, which lands on CHOMPI and saves like any sound.
+- The loop save code (the loop as a sound on its key, its dry layers beside it, the green window and the loop's own key lit green) is parked behind `KID_LOOP_SAVE` (0), for a later level with the yellow+blue chord. The host tests turn it on for the tests of that code.
+
 ### controls-87, per-key: the knobs follow the last pad played
 
 Steve (Dec 18): "why don't we have edits in perkey operate on last played

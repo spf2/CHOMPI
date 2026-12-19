@@ -119,6 +119,9 @@ static void KeepOver(int slot){ Send(); Hold(Key(slot), 2200); } // over a lit k
 static void SendLoop(){ Wait(450); Tap(CHOMPI); } // controls-81: CHOMPI's own tap offers an unkept loop (blinks green); yellow is out of saving
 static void KeepLoopOn(int slot){ SendLoop(); Hold(Key(slot), 1100); Wait(700); } // controls-62: 1 s hold
 static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
+// controls-88 (Steve Dec 18: "Drop loop saving"): loop saving is parked
+// (off on the device). Tests of the parked code turn it on while they run.
+struct LoopSaveParked { LoopSaveParked(){ KidLoopSaveOn() = true; } ~LoopSaveParked(){ KidLoopSaveOn() = false; } };
 // controls-81 (Steve Dec 17): a CHOMPI tap never brings a changed loop's
 // own key back over the edit, so going back to what's kept is: stop, clear
 // (yellow twice), then CHOMPI and the key.
@@ -394,6 +397,7 @@ static void Bleed(){
 }
 
 static void Loops(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- the loop: pick, trim, clear, back to start ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short, so its tail is gone before the click check
@@ -603,6 +607,7 @@ static float LayerLevel(){ // controls-51: a whole pass of the loop
   if(len > 0 && (int)(len * 1000 / 48000) + 200 > ms) ms = (int)(len * 1000 / 48000) + 200;
   out_peak=0; Wait(ms); return out_peak; }
 static void Layers(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- loop layers: hold yellow, tap a layer's key ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
@@ -1949,6 +1954,7 @@ static void FreshLoop(){
 // and then it's gone one you add the 11th. fifo", "Build it, drop the
 // knob", then "Even loudness steps"): the fade is each level's age.
 static void LoopFade(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- rolling tape: each level a step quieter by age, FIFO at 10 (controls-48) ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
@@ -2057,6 +2063,7 @@ static void LoopFade(){
 }
 static FSIZE_t FileSize(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK ? fi.fsize : 0; }
 static void LoopKeys(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- loop keys keep their layers and reopen ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
@@ -2136,6 +2143,7 @@ static void LoopKeys(){
 // pick a loop and get totally surprising behavior today"): a loop's key is a
 // sound. No tap on it, in any mode, stops or swaps the loop that plays.
 static void LoopPads(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- a loop's key is a sound; no tap touches the looper ---\n");
   PowerOn(true);
   Record(1300); KeepOn(0); Wait(2500); ClearWaiting(); Wait(300);
@@ -2241,6 +2249,7 @@ static void EditKeyBlue(){
 // sound (RAM keeps its start, the rest plays from the card), and comes to
 // CHOMPI the same way.
 static void LongLoopKey(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- a long loop kept on a key is a long sound ---\n");
   PowerOn(false);
   Turn(2, -100);
@@ -2270,6 +2279,7 @@ static void LongLoopKey(){
 // controls-35, controls-76 (Steve Dec 16): under held blue a tap on a
 // layer key picks it, a double tap deletes it, and knob 6 sets its level.
 static void LayerVol(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- a tap on a layer key picks it for its own volume, a double tap deletes it ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
@@ -2363,6 +2373,7 @@ static void LayerVol(){
 // controls-36 (Dec 5, Steve: "Do that"): each layer's effects are its
 // own, played live, and kept with the loop.
 static void LayerFx(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- each layer keeps its own effects, live (controls-36) ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
@@ -2493,6 +2504,7 @@ static void FxStack(){
 }
 
 static void LoopReverb(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- a loop layer's reverb: the loop's own (controls-37) ---\n");
   PowerOn(false);
   Turn(2, -100);
@@ -2819,6 +2831,7 @@ static void Controls41(){
 }
 
 static void Controls40(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-40: loop stop, nothing lost, short takes, knobs ---\n");
   const float* c = led_pth[KidPage::kPthChompi];
   const float* y = led_pth[KidPage::kPthLoop];
@@ -3063,8 +3076,8 @@ static void Controls32(){
   Tap(PLAY); Wait(1500);
   { const float* ch = led_pth[KidPage::kPthChompi]; float top=0.f;
     in_amp=.3f; Press(CHOMPI); for(int i=0;i<150;i++){ Wait(1); top=fmaxf(top, ch[0]); } Release(CHOMPI); in_amp=0;
-    for(int i=0;i<1000;i++){ Wait(1); top=fmaxf(top, ch[0]); }
-    Check(top == 0.f && !eng->IsRecording(), "a CHOMPI tap: no red, nothing recorded");
+    for(int i=0;i<1000;i++){ Wait(1); top=fmaxf(top, ch[0] - fmaxf(ch[1], ch[2])); } // red, not a white blink
+    Check(top <= 0.f && !eng->IsRecording(), "a CHOMPI tap: no red, nothing recorded");
     Wait(3500); top=0.f;
     in_amp=.3f; Press(CHOMPI); for(int i=0;i<590;i++){ Wait(1); top=fmaxf(top, ch[0]); }
     Wait(210); const float mid = ch[0]; Wait(230); const bool full = ch[0] > .5f && ch[2] == 0.f && eng->IsRecording();
@@ -3098,6 +3111,7 @@ static void Controls32(){
   Check(eng->SlotHasRecording(5) && !eng->SlotHasRecording(0) && page->TakePad() < 0, "kept on another pad: it lands there, the first pad stays empty");
 }
 static void LoopSend(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-81: CHOMPI's tap sends an unkept loop out; a loop key comes back to yellow ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
@@ -3216,6 +3230,7 @@ static void PressClick(){
   hw.jack_detect.v = false;
 }
 static void YellowClear(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   // controls-52 (Steve Dec 14: "double tap on yellow after a bad take
   // should delete it from buffer just like with a bad sample", "just the
   // new layer"): two quick taps take the newest layer away, playing or
@@ -3418,6 +3433,7 @@ static void Song(){
   Check(eng->SongLandedCount()==2 && eng->TempWaiting(), "and it lands on CHOMPI");
 }
 static void LoopBreath(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- an unsaved loop breathes green on yellow (controls-41) ---\n");
   PowerOn(false);
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(1500);
@@ -3665,6 +3681,7 @@ static void Controls46(){
 }
 
 static void Layers45(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-45: a layer's own bend, layer lights ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
@@ -4721,6 +4738,7 @@ static void Controls80Purple(){
 // instead of release", "if it is doing a save and paused on i/o, it should
 // indicate this is happening").
 static void Controls80Yellow(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-80: yellow lights on the press, waits for a busy loop ---\n");
   PowerOn(false);
   Turn(2, -100);
@@ -5119,6 +5137,7 @@ static void Controls82LongStop(){
   Release(Key(0)); Wait(300);
 }
 static void Controls82Lights(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-82: lights only for a reason ---\n");
   PowerOn(false);
   Turn(2, -100);
@@ -5377,6 +5396,7 @@ static void Controls81Repeat(){
   Check(hits() == 2, "and plays the same: twice a pass");
 }
 static void Controls81Save(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-81: CHOMPI's tap says what it will save ---\n");
   PowerOn(false);
   eng->SetLoopBars(2);
@@ -5491,6 +5511,7 @@ static void Controls80Fx(){
 }
 // cut part is silent; at 100 BPM nothing is longer than 4 bars.
 static void Controls78Trim(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-79: layer start and length, kept and reopened ---\n");
   PowerOn(false);
   Turn(2, -100);
@@ -5807,6 +5828,7 @@ static void Controls63(){
 // with an unsaved loop around; keys play the synth from power on; CHOMPI
 // records nothing over a playing loop.
 static void Controls83Fixes(){
+  LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- controls-83: delete with a loop around, power on, no take over a playing loop ---\n");
   PowerOn(false);
   Record(1300); KeepOn(4); Wait(2500);
@@ -6031,6 +6053,36 @@ static void BarLineRed(){
 // it"): per-key, the knobs follow the last sample pad played.
 static bool SlotVoiceSounding(int slot){ for(auto& v: eng->voices_) if(v.active && !v.is_temp && v.slot == slot && v.env_target > 0.f && v.env > .3f) return true; return false; }
 static void PadBreath(int slot, float* lo, float* hi){ const float* c = led_smt[KidPage::led_map[page->slot_swid_[slot]]]; *lo = 9.f; *hi = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); const float v = c[0] + c[1] + c[2]; *lo = fminf(*lo, v); *hi = fmaxf(*hi, v); } }
+// controls-88 (Steve Dec 18: "Drop loop saving"): save and restore are for
+// samples only. A loop can't go to a key, so nothing offers it and yellow
+// doesn't breathe (there is nothing to save).
+static void Controls88NoLoopSave(){
+  printf("--- controls-88: no loop saving ---\n");
+  PowerOn(false);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(1500);
+  Check(eng->IsLoopPlaying() && eng->LoopUnkept(), "(a new loop playing, on no key)");
+  const float* y = led_pth[KidPage::kPthLoop];
+  { float lo = 9.f, hi = 0.f; for(int i = 0; i < 2500; i++){ Wait(1); lo = fminf(lo, y[1]); hi = fmaxf(hi, y[1]); }
+    printf("  yellow green %.2f to %.2f\n", lo, hi);
+    Check(hi > .5f && lo > .9f * hi, "an unsaved loop: yellow steady green, no breathing (nothing to save)"); }
+  const float* ch = led_pth[KidPage::kPthChompi];
+  Wait(450); Tap(CHOMPI);
+  { int green = 0; for(int i = 0; i < 1000; i++){ Wait(1); if(ch[1] > .2f && ch[0] < .05f && ch[2] < ch[1]) green++; }
+    Check(!page->send_loop_ && page->pick_mode_ == KidPage::PickMode::BRING && green == 0,
+          "CHOMPI's tap with only a loop: no green, the window is the usual one for sounds"); }
+  Hold(Key(4), 1100); Wait(700);
+  Check(!eng->SlotHasRecording(4) && eng->IsLoopPlaying() && eng->LoopUnkept(), "a dark key held 1 s: nothing saved, the loop plays on");
+  // A take and the loop both unsaved: CHOMPI's tap saves the take.
+  Tap(PLAY); Wait(1500);
+  Record(1200); Wait(300);
+  Tap(PLAY); Wait(1500);
+  Check(eng->IsLoopPlaying() && eng->TempWaiting(), "(a take on CHOMPI, the loop playing)");
+  KeepOn(5); Wait(1500);
+  Check(eng->SlotHasRecording(5) && eng->slots_[5].Length() < eng->loop_end_frame_ - eng->loop_start_frame_ && eng->LoopUnkept() && eng->GetLoopPad() < 0,
+        "CHOMPI's tap, then a dark key: the take is saved there, never the loop");
+  Check(!KidLoopSaveOn(), "(loop saving stays parked)");
+}
+
 static void Controls87Focus(){
   printf("--- controls-87: per-key, the knobs follow the last pad played ---\n");
   PowerOn(true);
@@ -6153,6 +6205,7 @@ int main(){
   if(getenv("ONLY84C")){ FxCost(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84X")){ EchoClearChunks(); SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY87")){ Controls87Focus(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY88")){ Controls88NoLoopSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY85L")){ SynthFxPopsLeft(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84P")){ SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84B")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6238,6 +6291,7 @@ int main(){
   SynthFxPops();
   SynthFxPopsLeft();
   Controls87Focus();
+  Controls88NoLoopSave();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
