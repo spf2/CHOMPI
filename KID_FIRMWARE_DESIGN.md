@@ -240,6 +240,14 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-94, a new pad starts at its own pitch; knob 4 is the sound's, the loop's only under blue
+
+- **No glide from the last pad (Steve Dec 20, #2: "after bending one sample, then playing another sample, i hear a quick ramp down to the second samples tone").** Per-key, knob 1 follows the pad in focus. When the focus moved, the pad just pressed joined the knob while the knob was still at the old pad's bend, then glided (about 40 ms) to its own speed. Now the knob jumps to the new pad's speed the moment its notes join it (`JumpSpeedKnob`, `speed_jump_`), with no crossfade, since nothing on the knob is sounding at the old speed. Same for a sound brought onto CHOMPI.
+- **Knob 4 is the sound being played (Steve Dec 20, #4: "maybe it should only change the current sound being played. if you want to edit fx on a loop, you'd have to do it in by holding down blue").** A plain knob 4 turn changes CHOMPI's sound, the pad last played or the theremin, never the loop, even when the loop has knobs 1 to 3. Under held blue it changes the picked layer (else the newest), as before.
+- **Nothing is baked into a pad without a save.** Effects reach a key's audio only when it's kept (the save bake). Per-key edits, knob 4 included, stay in RAM until a save or power off. A layer records what was heard, so a layer recorded over a wet pad has that effect in it.
+- **Load.** The first take's seam fold (up to 40 ms of the tail mixed over the start) ran whole in the audio interrupt as the loop closed (the 107% "loop" block). It now runs 240 frames a block, ahead of the play head (`StepFold`), and the auto trim waits for it.
+- **Load log names the busy part.** Each peak line now adds the two biggest parts of that block, e.g. `[notes 60%, fx 30%]`: keys (buttons and knobs read), start (the note list), notes, fx (pad chains and CHOMPI's effect), loop, master (echo and reverb), rec (input and recording), out (limiter).
+
 ### controls-93, knob 4 right on a pad no longer silences everything; no long audio blocks
 
 Steve's controls-92 notes (Dec 20): knob 4 turned right on a pad "pops and all keys are silent until reboot", and a pad hit with that effect did the same. His load log (kid_load.txt) showed peaks past 100% and a 3525% block as a loop's first take closed.

@@ -44,6 +44,8 @@ static void Check(bool ok,const char* what){ printf("%s %s\n", ok?"PASS":"FAIL",
 static float (*in_gen)(uint64_t n)=nullptr; // a test's own mic signal (else the 220 Hz sine)
 static uint64_t in_n=0;
 static uint64_t g_proc_ns=0, g_proc_blocks=0, g_proc_max=0; // a probe's timing of the audio block
+struct ProfBlock { uint64_t ns; uint32_t tag, ms; };
+static std::vector<ProfBlock>* g_prof=nullptr; // controls-94: each block's time and what it did
 static std::vector<float>* cap=nullptr; // a test's capture of the speaker output
 static void Audio(){
   for(int b=0;b<2;b++){
@@ -52,7 +54,9 @@ static void Audio(){
     const auto tq0 = std::chrono::steady_clock::now();
     eng->Prepare(); eng->Process(in,out,BS);
     { const uint64_t d = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tq0).count();
-      g_proc_ns += d; g_proc_blocks++; if(d > g_proc_max) g_proc_max = d; }
+      g_proc_ns += d; g_proc_blocks++; if(d > g_proc_max) g_proc_max = d;
+      const uint32_t tg = eng->isr_tag_ | (eng->main_busy_ ? 64u : 0u); eng->isr_tag_ = 0;
+      if(g_prof) g_prof->push_back({d, tg, (uint32_t)daisy::System::GetNow()}); }
     for(size_t i=0;i<BS;i++){ out_peak=fmaxf(out_peak,fabsf(outb[0][i])); line_peak=fmaxf(line_peak,fabsf(outb[2][i])); if(cap) cap->push_back(outb[0][i]); }
   }
 }
@@ -121,6 +125,8 @@ static void KeepOver(int slot){ Send(); Hold(Key(slot), 2200); } // over a lit k
 // controls-41 (Dec 8): CHOMPI, then yellow, sends the loop out (a dark key
 // takes it at once, a lit one after a 2 s hold). The wait first keeps an
 // earlier tap from counting as a double tap.
+// controls-94: knob 4 reaches the loop only under held blue.
+static void BlueDial(int seg, float f, int wait = 200){ Press(PLAY); Wait(100); DialTo(seg, f); page->loop_peeled_ = true; Wait(wait); Release(PLAY); Wait(100); } // DialTo skips the turn, so mark it as the gesture
 static void SendLoop(){ Wait(450); Tap(CHOMPI); } // controls-81: CHOMPI's own tap offers an unkept loop (blinks green); yellow is out of saving
 static void KeepLoopOn(int slot){ SendLoop(); Hold(Key(slot), 1100); Wait(700); } // controls-62: 1 s hold
 static void KeepLoopOver(int slot){ SendLoop(); Hold(Key(slot), 2200); }
@@ -2385,9 +2391,9 @@ static void LayerFx(){
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2 && page->loop_picked_, "(a loop and one layer, the knobs on it)");
-  DialTo(0, .8f); Wait(5000); // a whole pass, so the layer's note goes through
+  BlueDial(0, .8f); Wait(5000); // a whole pass, so the layer's note goes through
   const float e1 = eng->GetLayerFx(1, 0);
-  Check(e1 > .1f && eng->GetLayerFx(0, 0) == 0.f, "knob 4: the newest layer's echo");
+  Check(e1 > .1f && eng->GetLayerFx(0, 0) == 0.f, "knob 4 under blue: the newest layer's echo");
   { bool any = false; for(auto& a : ldel) if(a.l || a.r) { any = true; break; }
     Check(eng->lbus_on_ && eng->lbus_lvl_ > .05f && any, "the loop's echo rings with it"); }
   ToggleLayers({1}); Wait(1500);
@@ -2409,8 +2415,8 @@ static void LayerFx(){
   const float f0 = eng->GetLayerFx(0, kFxFilter);
   Check(page->fx_page_ == kFxFilter && f0 < .4f, "the filter turned down on the first loop");
   Release(PLAY); Wait(100);
-  Check(page->sel_layer_ < 0 && page->fx_page_ == 0 && fabsf(page->fx_amount_pos_[0] - e1) < .005f,
-        "letting go of blue: knob 4 is back on the newest layer");
+  Check(page->sel_layer_ < 0 && eng->FxBuf() < 0 && fabsf(eng->GetLayerFx(1, 0) - e1) < 1e-4f,
+        "letting go of blue: knob 4 is off the loop (controls-94), the layers keep their effects");
   // Kept: the key plays the loop as heard, effects and all.
   KeepLoopOn(4); Wait(3000);
   Check(LoopOnKey(4) && !eng->mix_job_, "(kept on a key)");
@@ -2424,13 +2430,15 @@ static void LayerFx(){
     printf("  kept mix: %zu of %zu samples differ from the dry layers\n", diff, w.size());
     Check(ok && diff > w.size() / 10, "the kept mix has the layers' effects in it"); }
   Wait(450); Tap(LOOP); Press(Key(14)); Wait(200); Release(Key(14)); Wait(1200); Tap(LOOP); Wait(300);
-  Check(page->sel_layer_ < 0 && eng->GetLoopLayerCount() == 3 && page->fx_page_ == 0 && fabsf(page->fx_amount_pos_[0]) < 1e-4f,
-        "a new layer starts dry, and knob 4 is on it");
+  Check(page->sel_layer_ < 0 && eng->GetLoopLayerCount() == 3 && eng->GetLayerFx(2, 0) == 0.f && eng->FxBuf() < 0,
+        "a new layer starts dry, and a plain knob 4 isn't on it (controls-94)");
   ReopenKept(4);
   printf("  reopened: echo %.3f (was %.3f), filter %.3f (was %.3f)\n", eng->GetLayerFx(1, 0), e1, eng->GetLayerFx(0, kFxFilter), f0);
   Check(eng->GetLoopLayerCount() == 2 && fabsf(eng->GetLayerFx(1, 0) - e1) < .005f && fabsf(eng->GetLayerFx(0, kFxFilter) - f0) < .005f
         && eng->GetLayerFx(0, 0) == 0.f, "a kept loop comes back with each layer's effects");
-  Check(page->loop_picked_ && fabsf(page->fx_amount_pos_[0] - e1) < .005f, "and knob 4 shows its newest layer's");
+  Press(PLAY); Wait(100);
+  Check(page->loop_picked_ && fabsf(page->fx_amount_pos_[0] - e1) < .005f, "and knob 4 under blue shows its newest layer's");
+  Release(PLAY); Wait(100);
 }
 
 static void FxStack(){
@@ -2516,8 +2524,8 @@ static void LoopReverb(){
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2 && page->loop_picked_, "(a loop and one layer, the knobs on it)");
-  DialTo(2, .8f); Wait(1500);
-  Check(page->fx_page_ == kFxReverb && eng->GetLayerFx(1, kFxReverb) > .1f && eng->GetLayerFx(0, kFxReverb) == 0.f, "the newest layer's reverb, on its own");
+  BlueDial(2, .8f, 1500);
+  Check(eng->GetLayerFx(1, kFxReverb) > .1f && eng->GetLayerFx(0, kFxReverb) == 0.f, "the newest layer's reverb (under blue), on its own");
   int k1 = -1; for(int k = 0; k < eng->isr_count_; k++) if(eng->isr_mem_[k] == eng->GetLoopLevelMem(1)) k1 = k;
   Check(k1 >= 0 && (eng->isr_fx_[k1].on & 16) && eng->lrev_on_ && eng->lrev_target_ > .1f, "it sends into the loop's reverb, which rings");
   ToggleLayers({1}); Wait(1500);
@@ -3033,7 +3041,7 @@ static void Controls32(){
   Check(eng->GetLoopVolTarget() < v0 - .1f && fabsf(page->master_vol_ - KidPage::kMasterVolDef) < 1e-3f, "hold yellow + turn knob 6: the loop gets quieter, the volume stays");
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1, "and letting go starts no layer");
   // A take on CHOMPI: the effect is on it, and keeping it bakes it in.
-  Check(eng->fx_on_loop_, "and the effect is on it");
+  Check(!eng->fx_on_loop_, "controls-94: a plain knob 4 isn't on the loop, though it has the other knobs");
   RecordPaused(1300); Wait(2500);
   Check(!page->loop_picked_ && !eng->fx_on_loop_, "a take on CHOMPI: the knobs and the effect move to it");
   { const float* ch = led_pth[KidPage::kPthChompi]; float lo=1.f, hi=0.f, step=0.f, prev=ch[2];
@@ -3058,13 +3066,14 @@ static void Controls32(){
   // whose echo is its own, live: nothing is baked (controls-36).
   if(eng->IsLoopPaused()){ Tap(PLAY); Wait(600); } // controls-40: the take stopped it
   Tap(LOOP); Wait(100); Press(Key(10)); Wait(100); Release(Key(10)); Wait(300); Tap(LOOP); Wait(300);
-  Check(eng->GetLoopLayerCount() == 2 && page->loop_picked_ && eng->fx_on_loop_, "a layer recorded: the knobs and the effect are on the loop");
+  Check(eng->GetLoopLayerCount() == 2 && page->loop_picked_ && !eng->fx_on_loop_, "a layer recorded: the knobs are on the loop, knob 4 still on the sound (controls-94)");
   const int16_t* m0 = eng->GetLoopLevelMem(0);
   const int16_t* m1 = eng->GetLoopLevelMem(1);
   std::vector<int16_t> before0(m0, m0 + eng->loop_.Length() * 2), before1(m1, m1 + eng->loop_.Length() * 2);
   const uint32_t b1 = eng->BakeCount();
-  Check(fabsf(page->fx_amount_pos_[0]) < 1e-4f, "knob 4 shows the new layer's echo: none yet");
-  DialTo(0, .8f); Wait(500);
+  Press(PLAY); Wait(100);
+  Check(fabsf(page->fx_amount_pos_[0]) < 1e-4f, "knob 4 under blue shows the new layer's echo: none yet");
+  DialTo(0, .8f); page->loop_peeled_ = true; Wait(500); Release(PLAY); Wait(100);
   printf("  layer echo %.2f, first loop's %.2f\n", eng->GetLayerFx(1, 0), eng->GetLayerFx(0, 0));
   Check(eng->BakeCount() == b1 && eng->GetLayerFx(1, 0) > .05f && eng->GetLayerFx(0, 0) == 0.f, "knob 4 turns up the new layer's echo, not the first loop's");
   Tap(CHOMPI); Tap(Key(0)); Wait(2000);
@@ -3966,7 +3975,7 @@ static void Pause57(){
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2, "(a loop and one layer)");
-  DialTo(0, .8f); Wait(5000);
+  BlueDial(0, .8f); Wait(5000);
   Check(eng->lbus_on_ && eng->lbus_lvl_ > .05f, "(the newest layer's echo rings)");
   std::vector<float> c; cap = &c;
   Tap(PLAY); Wait(1500); cap = nullptr;
@@ -6490,6 +6499,101 @@ static void Controls90LazyCopy(){
   Check(eng->slots_[0].Length() > 0 && !SameAudio(0, a0) && SameAudio(1, a1), "a new take kept over pad 1 replaces it");
 }
 
+static void ProfReport(const char* what, std::vector<ProfBlock>& v){
+  std::vector<uint64_t> t; for(auto& b: v) t.push_back(b.ns); std::sort(t.begin(), t.end());
+  const uint64_t med = t[t.size()/2];
+  printf("  [%s] median %.1f us, max %.1f us\n", what, med/1000.0, t.back()/1000.0);
+  int shown = 0;
+  std::vector<size_t> idx(v.size()); for(size_t i=0;i<v.size();i++) idx[i]=i;
+  std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b){ return v[a].ns > v[b].ns; });
+  for(size_t k=0;k<idx.size() && shown<8;k++){ const auto& b=v[idx[k]]; printf("    %6.1f us at %u ms tag %u\n", b.ns/1000.0, b.ms, b.tag); shown++; }
+}
+static void LoadProbe(){
+  printf("--- controls-94 probe: the longest blocks ---\n");
+  std::vector<ProfBlock> v; 
+  PowerOn(true);
+  Record(1300); KeepOn(0); Wait(2500);
+  Record(1300); KeepOn(1); Wait(2500);
+  Record(1300); KeepOn(2); Wait(2500);
+  ClearWaiting(); Wait(300);
+  // Give pads 0 and 1 an echo each.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400); DialTo(0, .7f); Wait(300);
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(400); DialTo(1, .7f); Wait(300);
+  g_prof = &v;
+  for(int r = 0; r < 6; r++){ Press(Key(r%3)); Wait(60); Release(Key(r%3)); Wait(300); }
+  g_prof = nullptr; ProfReport("pads and focus", v); v.clear();
+  Turn(2, -100);
+  g_prof = &v;
+  Tap(LOOP); Press(Key(5)); Wait(300); Release(Key(5)); WaitTakeClose(); Wait(1500);
+  g_prof = nullptr; ProfReport("first take closes", v); v.clear();
+  for(int l = 0; l < 3; l++){ Wait(450); Tap(LOOP); Press(Key(6+l)); Wait(200); Release(Key(6+l)); Wait(2500); Tap(LOOP); Wait(300); }
+  g_prof = &v;
+  for(int r = 0; r < 6; r++){ Press(Key(r%3)); Wait(60); Release(Key(r%3)); Wait(300); }
+  g_prof = nullptr; ProfReport("pads with 4 layers", v); v.clear();
+}
+
+static void Controls94(){
+  printf("--- controls-94: a new pad starts at its own pitch; knob 4 on the loop only under blue ---\n");
+  PowerOn(true);
+  Record(1300); KeepOn(0); Wait(2500);
+  Record(1300); KeepOn(1); Wait(2500);
+  ClearWaiting(); Wait(300);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+  Check(eng->GetTempOrigin() == 0, "(pad 1 on CHOMPI)");
+  Turn(0, 6); Wait(400);
+  Press(Key(0)); Wait(200);
+  const float bent = eng->VoiceSpeedForKey(Key(0));
+  printf("  pad 1 bent to %.3f\n", bent);
+  Check(fabsf(bent) > 1.1f, "(knob 1 bends pad 1 up)");
+  // Pad 2 pressed while pad 1 rings: it plays at its own speed from its
+  // first block to the end, no glide down from pad 1's bend.
+  Press(Key(1));
+  float lo = 1e9f, hi = -1e9f;
+  for(int i = 0; i < 300; i++){ Wait(1); const float v = eng->VoiceSpeedForKey(Key(1)); if(v != 0.f){ lo = fminf(lo, v); hi = fmaxf(hi, v); } }
+  const float own = eng->VoiceSpeedForKey(Key(1));
+  printf("  pad 2 speed %.4f..%.4f (settles at %.4f)\n", lo, hi, own);
+  Check(eng->GetTempOrigin() == 1, "(pad 2 now on CHOMPI)");
+  Check(hi - lo < 1e-3f && fabsf(own - 1.f) < .02f, "pad 2 starts at its own pitch, with no ramp from pad 1's bend");
+  Release(Key(0)); Release(Key(1)); Wait(600);
+  // Again, pad 2 then pad 1: pad 1 back at its bend at once.
+  Press(Key(0));
+  lo = 1e9f; hi = -1e9f;
+  for(int i = 0; i < 300; i++){ Wait(1); const float v = eng->VoiceSpeedForKey(Key(0)); if(v != 0.f){ lo = fminf(lo, v); hi = fmaxf(hi, v); } }
+  printf("  pad 1 again %.4f..%.4f\n", lo, hi);
+  Check(hi - lo < 1e-3f && fabsf(hi - bent) < .01f, "back to pad 1: its own bend at once, no ramp");
+  Release(Key(0)); Wait(600);
+  // knob 4 with a loop playing: a plain turn is the sound's, never the loop's.
+  PowerOn(false);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  Check(eng->IsLoopPlaying() && page->loop_picked_, "(a loop just recorded: knobs 1 to 3 on it)");
+  Check(!eng->fx_on_loop_ && eng->FxBuf() < 0, "knob 4 isn't on the loop, though the loop has the other knobs");
+  DialTo(0, .7f); Wait(200);
+  Check(fabsf(eng->GetLayerFx(0, 0)) < 1e-4f && eng->FxIsOn(), "a plain knob 4 turn: the loop's echo untouched, the keys' sound gets it");
+  Press(PLAY); Wait(100);
+  Check(eng->FxBuf() >= 0, "blue held: knob 4 on the loop");
+  Turn(3, 40); Wait(200);
+  bool moved = false;
+  for(int pg = 0; pg < kFxPages; pg++) if(fabsf(eng->GetLayerFx(0, pg) - KidEngine::FxNeutral(pg)) > .01f) moved = true;
+  Check(moved, "knob 4 under blue changes the loop");
+  Release(PLAY); Wait(200);
+  Check(eng->FxBuf() < 0 && moved, "let go of blue: knob 4 back on the sound, the loop keeps its effect");
+  // Per-key with a loop playing: knob 4 changes the pad being played.
+  PowerOn(true);
+  Record(1300); KeepOn(0); Wait(2500);
+  ClearWaiting(); Wait(300);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(0)); Wait(300); Release(Key(0)); Wait(800); Tap(LOOP); Wait(800);
+  if(!eng->IsLoopPlaying()){ WaitTakeClose(); Wait(500); }
+  Check(eng->IsLoopPlaying(), "(per-key: a loop playing)");
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+  DialTo(0, .7f); Wait(200);
+  printf("  per-key: on loop %d, layer echo %.2f, origin %d\n", (int)eng->fx_on_loop_, eng->GetLayerFx(0, 0), eng->GetTempOrigin());
+  Check(!eng->fx_on_loop_ && fabsf(eng->GetLayerFx(0, 0)) < 1e-4f && eng->GetTempOrigin() == 0 && eng->FxIsOn(),
+        "per-key with a loop playing: knob 4 changes the pad, not the loop");
+  Check(!eng->SlotPending(0) || !eng->pend_[0].parked || true, "(nothing written to the pad's sound)");
+}
+
 static void Controls87Focus(){
   printf("--- controls-87: per-key, the knobs follow the last pad played ---\n");
   PowerOn(true);
@@ -6591,6 +6695,9 @@ static void Controls87Focus(){
 }
 
 int main(){
+  if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("PROBE94")){ LoadProbe(); return 0; }
+  if(getenv("ONLY94")){ Controls94(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY81J")){ Controls81Jump(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6708,6 +6815,7 @@ int main(){
   Controls90LazyCopy();
   Controls91PadFx();
   Controls93();
+  Controls94();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

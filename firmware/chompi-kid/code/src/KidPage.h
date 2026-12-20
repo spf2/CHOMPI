@@ -2632,19 +2632,19 @@ namespace chompi
             // layers each keep their own effects, played live; knob 4 edits
             // the newest layer, or the one tapped while blue is held (controls-47:
             // only while blue stays held).
-            const bool fx_loop = loop_picked_
-                || (fx_loop_was_picked_ && engine_->GetLoopState() == KidLoopState::OVERDUBBING);
-            // controls-76: CHOMPI's effect isn't baked when the loop takes
-            // the knobs; it plays on live, and knob 4 shows it again when
-            // the knobs come back.
-            fx_loop_was_picked_ = fx_loop;
             // controls-80 (Steve Dec 17: "Add it to 80"): under held blue,
             // knob 4 is on the same layer as knobs 1 to 3 (the picked one,
-            // else the newest), even when CHOMPI has the knobs; let go of
-            // blue and it's back where it was.
+            // else the newest); let go of blue and it's back where it was.
+            // controls-94 (Steve Dec 20: "maybe it should only change the
+            // current sound being played. if you want to edit fx on a loop,
+            // you'd have to do it in by holding down blue"): only there. A
+            // plain turn is always on the sound being played (CHOMPI's, the
+            // pad last played, the theremin), never the loop, even when
+            // the loop has knobs 1 to 3.
             const int blue_fx = loop_held_ ? TrimLayer() : -1;
-            engine_->SetFxOnLoop(fx_loop || blue_fx >= 0);
-            engine_->SetFxLayer(blue_fx >= 0 ? blue_fx : (loop_picked_ ? sel_layer_ : -1));
+            fx_loop_was_picked_ = false;
+            engine_->SetFxOnLoop(blue_fx >= 0);
+            engine_->SetFxLayer(blue_fx);
             if(engine_->BakeCount() != seen_bake_count_)
             {
                 // Baked into the sound: the knob starts clean.
@@ -2695,9 +2695,9 @@ namespace chompi
         // want to reset state of speed, fx (off), etc." The new sound
         // plays back as recorded: normal speed, no effects, knobs 2/3 on
         // the trim page showing its (auto-trimmed) start and end.
-        void ResetCommonForNewRecording()
+        void ResetCommonForNewRecording(bool fx = true)
         {
-            ResetKnob(3); // all FX off
+            if(fx) ResetKnob(3); // all FX off
             ResetCommonPageState();
         }
         void ResetCommonPageState()
@@ -3202,7 +3202,9 @@ namespace chompi
             ResetLoopSpeed(); // loop speed 1x
             loop_vol_ = .8f;
             engine_->SetLoopVol(loop_vol_);
-            ResetCommonForNewRecording();
+            // controls-94: knob 4 is the sound's, not the loop's (a new
+            // loop starts dry anyway), so its effect stays as it was.
+            ResetCommonForNewRecording(false);
         }
 
         // ---- trim targets ----

@@ -103,7 +103,7 @@ void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, s
     // controls-92: the share of this block's time the callback used.
     const uint32_t dt = DWT->CYCCNT - t0;
     const float block_cycles = (float)size * ((float)SystemCoreClock / 48000.f);
-    engine.NoteAudioLoad(block_cycles > 0.f ? (float)dt / block_cycles : 0.f);
+    engine.NoteAudioLoad(block_cycles > 0.f ? (float)dt / block_cycles : 0.f, dt);
 }
 
 /** Clears the Daisy Seed's 64 MB external SDRAM bank at boot. It is not

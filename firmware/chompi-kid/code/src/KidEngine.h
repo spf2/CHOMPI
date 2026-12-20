@@ -100,6 +100,13 @@
 #include "Warble.h"
 #include "KidYin.h"
 #include <atomic>
+// controls-94: the cycle counter, for where each audio block's time goes
+// (0 on the host tests).
+#if defined(__arm__) && defined(DWT)
+#define KID_CYC() ((uint32_t)DWT->CYCCNT)
+#else
+#define KID_CYC() 0u
+#endif
 #include <new>
 #include <algorithm>
 
@@ -717,6 +724,7 @@ static constexpr float kKidWarbleTop = .85f;   // controls-80: the dial's strong
 static constexpr int kKidEchoSteps = 6;
 static constexpr float kKidEchoBeats[kKidEchoSteps] = {.125f, .25f, .5f, .75f, 1.f, 2.f};
 static constexpr float kKidEchoTop = .85f;      // the dial's echo at its strongest
+static constexpr size_t kKidFoldPerBlock = 240; // controls-94: seam frames folded a block (10x the play head)
 static constexpr float kKidEchoXfadeSec = .03f; // a new time crossfades in, no pitch glide
 static constexpr float kKidEchoWet = .8f;      // was .5
 static constexpr float kKidLayerEchoOut = .8f; // was .5
@@ -927,6 +935,12 @@ public:
     // any artifacts) not glide"): knob 1's octave clicks jump. Call after
     // the knob is set; the voices crossfade from the old speed.
     inline void SnapSpeed() { speed_snap_ = true; }
+    // controls-94: knob 1 is on another sound now: its speed, at once.
+    inline void JumpSpeedKnob(float v)
+    {
+        SetSpeedKnob(v);
+        speed_jump_ = true;
+    }
     static constexpr float kKnobTop = 1.5f;
     // The slow end (0.01x .. 0.5x), t = 0 at the slowest. Logarithmic,
     // so every knob click is the same pitch step (Steve Dec 3: "the knob
@@ -2047,9 +2061,14 @@ public:
             return;
         }
         if(!RetempDone()) return;
+        // controls-94: the speed it plays at (RestorePend's), set the moment
+        // its notes join the knob, so a bend on the pad it left doesn't
+        // glide into it.
+        const float sk = pend_[s].on ? pend_[s].speed : slot_meta_[s].settings.speed_knob;
         const bool ok = CopySlotToTemp(s, false, true); // controls-90: copied on the first edit
         focus_slot_ = -1;
         if(!ok) { fx_live_ok_ = true; return; }
+        JumpSpeedKnob(sk);
         BeginDryLoad(s);
         RestorePend(s);
         focus_count_++;
@@ -2119,8 +2138,10 @@ public:
         if(per_key_mode_) ParkFocus(); // controls-87: the pad it leaves keeps its edits
         focus_slot_ = -1;
         dry_swap_wait_ = false;
+        const float sk = pend_[slot].on ? pend_[slot].speed : slot_meta_[slot].settings.speed_knob;
         if(!CopySlotToTemp(slot))
             return false;
+        JumpSpeedKnob(sk);  // controls-94: no glide from the last sound's bend
         BeginDryLoad(slot); // controls-63: its dry take, if it has one
         RestorePend(slot);  // controls-87: and the edits it had
         focus_count_++;
@@ -2229,6 +2250,7 @@ public:
     // Called from the audio callback before Process().
     void Prepare()
     {
+        cyc_[0] = KID_CYC();
         // Sounding notes follow the speed knob live, like TAPE's global
         // pitch (Dec 3: before, a note kept the speed it started with,
         // so turning the knob — forward or reverse — only changed the
@@ -2255,6 +2277,16 @@ public:
                         v.xf_left = kKidSnapXfadeFrames;
                     }
                 }
+                speed_glide_ = knob_target;
+            }
+            else if(speed_jump_)
+            {
+                // controls-94 (Steve Dec 20: "after bending one sample, then
+                // playing another sample, i hear a quick ramp down to the
+                // second samples tone"): the knob moved to another sound,
+                // so it's at that sound's speed at once. Nothing on the knob
+                // is sounding at the old speed, so no crossfade either.
+                speed_jump_ = false;
                 speed_glide_ = knob_target;
             }
             else
@@ -2604,7 +2636,7 @@ public:
         PollLayerEdit();   // controls-53: a layer being shortened
         PollEchoTime();    // controls-81: the echo's time follows its amount
         PollShift();       // controls-79: a layer's pitch
-        if(loop_trim_pending_ && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
+        if(loop_trim_pending_ && fold_w_ == 0 && (int32_t)(isr_blocks_ - loop_close_block_) >= 2)
         {
             loop_trim_pending_ = false;
             // A re-played beat 1 inside a loop that was extended to its
@@ -4092,7 +4124,7 @@ public:
     {
         if(LoopLocked()) return;
         ResetLoopForNew();
-        loop_state_ = KidLoopState::EMPTY;
+        loop_state_ = KidLoopState::EMPTY; fold_w_ = 0;
     }
     void ResetLoopForNew()
     {
@@ -4133,7 +4165,7 @@ public:
     void CancelLoopRecord()
     {
         if(loop_state_ != KidLoopState::ARMED) return;
-        loop_state_ = KidLoopState::EMPTY;
+        loop_state_ = KidLoopState::EMPTY; fold_w_ = 0;
         loop_.Clear();
         ResetLoopLevels();
         loop_pos_ = 0.f;
@@ -4150,7 +4182,7 @@ public:
     void BeginLoopRecord()
     {
         CutRinging(); // ISR: before the first note's own voice starts
-        loop_state_ = KidLoopState::RECORDING;
+        loop_state_ = KidLoopState::RECORDING; fold_w_ = 0;
         record_start_ms_ = daisy::System::GetNow();
         click_frame_ = 0;
     }
@@ -4813,14 +4845,36 @@ public:
     // Mix the first 40 ms of loop audio past `from` (up to `to`) onto the
     // loop's start, fading it out, so a note ringing at the seam ends
     // smoothly instead of being cut or hanging over beat 1. Main loop.
-    void WrapLoopTail(size_t from, size_t to)
+    void WrapLoopTail(size_t from, size_t to, bool isr = false)
     {
         if(to <= from) return;
         size_t w = to - from;
         if(w > from) w = from;
         const size_t fold = (size_t)(sr_ * .04f);
         if(w > fold) w = fold;
-        for(size_t j = 0; j < w; j++)
+        // controls-94: from the audio interrupt (the first take closing),
+        // done a piece each block, well ahead of the play head (StepFold),
+        // so the close isn't one long block (107% in Steve's load log).
+        // From the main loop it's all done at once.
+        if(!isr)
+        {
+            FoldPart(from, w, 0, w);
+            return;
+        }
+        fold_from_ = from;
+        fold_at_ = FoldPart(from, w, 0, kKidFoldPerBlock);
+        fold_w_ = fold_at_ >= w ? 0 : w;
+    }
+    // ISR: the next piece of the seam fold.
+    void StepFold()
+    {
+        fold_at_ = FoldPart(fold_from_, fold_w_, fold_at_, kKidFoldPerBlock);
+        if(fold_at_ >= fold_w_) fold_w_ = 0;
+    }
+    size_t FoldPart(size_t from, size_t w, size_t j, size_t n)
+    {
+        const size_t stop = (j + n < w) ? j + n : w;
+        for(; j < stop; j++)
         {
             const float g = (float)(w - j) / (float)(w + 1);
             for(int c = 0; c < 2; c++)
@@ -4830,6 +4884,7 @@ public:
                 loop_.mem[j * 2 + c] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
             }
         }
+        return j;
     }
     // Fade loop audio out from frame `from` (5 ms) and silence it to `to`.
     void FadeLoopTail(size_t from, size_t to)
@@ -6513,7 +6568,7 @@ public:
     inline const int16_t* GetLoopLevelMem(int i) const { return (i >= 0 && i < kKidLoopLevels) ? lvl_mem_[i] : nullptr; }
     void ClearLoop()
     {
-        loop_state_ = KidLoopState::EMPTY;
+        loop_state_ = KidLoopState::EMPTY; fold_w_ = 0;
         loop_.Clear();
         ResetLoopLevels();
         loop_pos_ = 0.f;
@@ -8803,7 +8858,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-93";
+    static constexpr const char* kKidFwTag = "controls-94";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9048,7 +9103,7 @@ public:
         load_sum_ = 0.0;
         load_peak_ = 0.f;
         load_log_ms_ = now;
-        char line[192];
+        char line[256];
         if(!load_log_started_)
         {
             snprintf(line, sizeof(line), "--- boot, firmware %s, up to %d pad chains ---\r\n", kKidFwTag, kKidPadFxChains);
@@ -9068,10 +9123,31 @@ public:
                 strncat(what, what[0] ? " " : "; ", sizeof(what) - strlen(what) - 1);
                 strncat(what, names[b], sizeof(what) - strlen(what) - 1);
             }
+        // controls-94: and its two biggest parts: the buttons read, the
+        // note list, the notes, the effects (pad chains), the loop, the
+        // master echo and reverb, the input and recording, the output.
+        static const char* const parts[kLoadParts] = {"keys", "start", "notes", "fx", "loop", "master", "rec", "out"};
+        char where[40];
+        where[0] = 0;
+        {
+            float pt[kLoadParts];
+            for(int i = 0; i < kLoadParts; i++) pt[i] = load_peak_part_[i];
+            for(int r = 0; r < 2; r++)
+            {
+                int bi = 0;
+                for(int i = 1; i < kLoadParts; i++) if(pt[i] > pt[bi]) bi = i;
+                if(pt[bi] < .05f) break;
+                char one[20];
+                snprintf(one, sizeof(one), "%s%s %d%%", r ? ", " : " [", parts[bi], (int)(pt[bi] * 100.f + .5f));
+                strncat(where, one, sizeof(where) - strlen(where) - 1);
+                pt[bi] = 0.f;
+            }
+            if(where[0]) strncat(where, "]", sizeof(where) - strlen(where) - 1);
+        }
         snprintf(line, sizeof(line),
-                 "%lus: avg %d%% peak %d%% (%d pads, %d layers%s) | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
+                 "%lus: avg %d%% peak %d%%%s (%d pads, %d layers%s) | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
                  (unsigned long)(now / 1000), (int)(100.0 * sum / (double)(n ? n : 1) + .5),
-                 (int)(pk * 100.f + .5f), pp, pl, what, (int)(load_boot_peak_ * 100.f + .5f),
+                 (int)(pk * 100.f + .5f), where, pp, pl, what, (int)(load_boot_peak_ * 100.f + .5f),
                  (int)load_boot_pads_, (int)load_boot_layers_, (unsigned long)load_over_);
         AppendLoadLog(line);
     }
@@ -9513,6 +9589,7 @@ public:
         }
 
         // --- voices (dry) ---
+        cyc_[1] = KID_CYC();
         for(size_t v = 0; v < kKidMaxPoly; v++)
         {
             KidVoice& voice = voices_[v];
@@ -9680,6 +9757,7 @@ public:
         }
 
         // --- the effect: on CHOMPI's voices, or on the picked loop ---
+        cyc_[2] = KID_CYC();
         // (controls-32). Voices are heard (and recorded into the loop) as
         // they sound: the dry ones plus CHOMPI's through the effect. While
         // a bake runs (fx_hold_), the effect is the bake's: all dry.
@@ -9732,6 +9810,8 @@ public:
 
         PrepLayerFx(); // controls-36: each layer's own effects
         // --- looper playback (dry) + overdub write ---
+        cyc_[3] = KID_CYC();
+        if(fold_w_ > 0) StepFold(); // controls-94: the seam, a piece a block
         // The overdub write uses the record tap (not the loop playback),
         // so the loop never feeds back into itself. Read and write share
         // one position advance.
@@ -9829,7 +9909,7 @@ public:
                     if(close_len_ > 0 && close_len_ < loop_.length_frames)
                     {
                         if(close_fold_) // controls-51: the seam's tail over the start
-                            WrapLoopTail(close_len_, loop_.length_frames);
+                            WrapLoopTail(close_len_, loop_.length_frames, true);
                         loop_.length_frames = close_len_; // auto loop cut back
                     }
                     close_fold_ = false;
@@ -9840,6 +9920,7 @@ public:
             }
         }
 
+        cyc_[4] = KID_CYC();
         // --- master: the loop, with its echo (controls-36: the layers'
         // other effects are already on them) ---
         StepLoopFxGate(size);
@@ -9851,6 +9932,7 @@ public:
             mix_r[i] += loop_r[i];
         }
 
+        cyc_[5] = KID_CYC();
         // --- input (mic / line-in), DC-blocked ONCE per sample ---
         // The recorder and the headphone monitor both use it. Each used to
         // run the DC blockers itself, so every input sample went through
@@ -10004,6 +10086,7 @@ public:
             }
         }
 
+        cyc_[6] = KID_CYC();
         // --- final gain (capped) + limiter -> headphone + line out ---
         // Voices simply sum, as in TAPE. There used to be a mix-bus
         // "gain compensation" here that scaled the whole mix by 1/sqrt(N)
@@ -11489,7 +11572,7 @@ public:
     }
     // The audio interrupt's load, each block (the callback's share of its
     // block, from chompi_main).
-    void NoteAudioLoad(float x)
+    void NoteAudioLoad(float x, uint32_t dt = 0)
     {
         const uint32_t tag = isr_tag_ | (main_busy_ ? kIsrMain : 0u);
         isr_tag_ = 0;
@@ -11504,6 +11587,26 @@ public:
             load_peak_pads_ = PadFxCount();
             load_peak_layers_ = lvl_count_;
             load_peak_tag_ = tag;
+            // controls-94: and where its time went, as shares of the block:
+            // [0] the buttons and knobs read before the engine, then each
+            // part of it (cyc_ stamps), [7] the end of Process.
+            const uint32_t end = KID_CYC();
+            for(int i = 0; i < kLoadParts; i++) load_peak_part_[i] = 0.f;
+            if(dt > 0)
+            {
+                const float k = x / (float)dt;
+                const uint32_t eng = end - cyc_[0];
+                load_peak_part_[0] = eng < dt ? k * (float)(dt - eng) : 0.f;
+                uint32_t prev = cyc_[0];
+                for(int i = 1; i < kLoadParts; i++)
+                {
+                    const uint32_t t = i < 7 ? cyc_[i] : end;
+                    const uint32_t d = t - prev;
+                    if((int32_t)d < 0 || d > dt) continue; // a part this block skipped
+                    load_peak_part_[i] = k * (float)d;
+                    prev = t;
+                }
+            }
         }
         if(x > load_boot_peak_)
         {
@@ -11517,6 +11620,7 @@ public:
     static constexpr uint32_t kIsrNote = 1, kIsrChain = 2, kIsrSteal = 4, kIsrFocus = 8,
                               kIsrClear = 16, kIsrLoop = 32, kIsrMain = 64;
     inline void NoteIsr(uint32_t t) { isr_tag_ = isr_tag_ | t; }
+    static constexpr int kLoadParts = 8;
     inline float AudioLoadPeak() const { return load_boot_peak_; }
 private:
     static bool FxAllNeutral(const float* a)
@@ -12380,6 +12484,8 @@ private:
     // controls-93: what each block did that costs (kIsr*), so the log can
     // say what its peak block was doing.
     volatile uint32_t isr_tag_ = 0, load_peak_tag_ = 0;
+    uint32_t cyc_[7] = {0, 0, 0, 0, 0, 0, 0}; // controls-94: where this block is (KID_CYC)
+    float load_peak_part_[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     volatile bool main_busy_ = false; // the main loop is reading or copying a lot of audio
     double load_sum_ = 0.0;
     uint32_t load_log_ms_ = 0;
@@ -12745,6 +12851,7 @@ private:
     // glide time.
     float speed_glide_ = 1.f, loop_speed_glide_ = 1.f;
     volatile bool speed_snap_ = false; // controls-43: the next knob change jumps
+    volatile bool speed_jump_ = false; // controls-94: the knob is on another sound: no glide
     size_t last_block_ = 24;
     float GlideCoef() const
     {
@@ -12873,6 +12980,8 @@ private:
     float loop_wave_peaks_[kKidWaveSlices] = {0.f};
     bool  loop_peaks_dirty_ = false; // overdubbed since the peaks were computed
     volatile bool loop_trim_pending_ = false; // new loop: auto-trim its tail
+    volatile size_t fold_w_ = 0; // controls-94: the seam fold still to do (StepFold)
+    size_t fold_from_ = 0, fold_at_ = 0;
 
     // Auto-trim scratch (main loop only; max temp blocks = 7 s / 5 ms = 1400)
     float trim_peaks_[1400] = {0.f};
@@ -12908,7 +13017,7 @@ private:
     uint8_t     meta_check_[128] __attribute__((aligned(32)));
     alignas(32) FIL log_file_;
     KID_FIL_PAD(log_file_pad_);
-    char        log_buf_[192] __attribute__((aligned(32)));
+    char        log_buf_[256] __attribute__((aligned(32)));
     static constexpr int kLogQueue = 8;
     char        log_q_[kLogQueue][96];
     volatile int log_q_head_ = 0;
