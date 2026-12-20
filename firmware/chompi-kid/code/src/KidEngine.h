@@ -740,6 +740,11 @@ static constexpr float kKidReverbMix = .7f;  // the wet share at full
 // and its echo has died out (quiet for kKidPadFxQuietSec).
 static constexpr int kKidPadFxChains = 4;
 static constexpr int kKidPadFxMin = 2;
+// controls-96: notes at once under load (see VoiceCap).
+static constexpr float kKidVoiceLoadSoft = .65f;
+static constexpr float kKidVoiceLoadHard = .8f;
+static constexpr size_t kKidVoicesSoft = 7;
+static constexpr size_t kKidVoicesHard = 4;
 static constexpr float kKidPadFxLoadCap = .8f;   // over this share of a block: 2 chains
 static constexpr float kKidPadFxQuietSec = 1.1f;
 static constexpr float kKidPadFxFadeSec = .005f; // a dropped pad fades out this fast
@@ -8864,7 +8869,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-95";
+    static constexpr const char* kKidFwTag = "controls-96";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10782,6 +10787,9 @@ private:
                 voices_[i].fast_release = true;
             }
         }
+        // controls-96: under load the oldest notes give way (a quick fade),
+        // so a mash over a big loop thins out instead of popping.
+        LimitVoicesForLoad();
         int free_idx = -1;
         for(size_t i = 0; i < kKidMaxPoly; i++)
         {
@@ -11550,7 +11558,14 @@ public:
         pfx_ready_ = true;
     }
     // The page has set knob 4 for the pad in focus.
-    inline void SetFxLive() { fx_live_ok_ = true; }
+    // controls-96: only for the focus the page has the knobs on. A pad
+    // pressed since (its focus still moving, or done but not yet on the
+    // knobs) waits for its own turn, or the pad it moves from would save
+    // the knobs of the pad before it (a fast mash).
+    inline void SetFxLive(uint32_t seen)
+    {
+        if(focus_slot_ < 0 && seen == focus_count_) fx_live_ok_ = true;
+    }
     // The pad whose chain follows knob 4 as it turns (-1: none).
     inline int PadFxLiveSlot() const
     {
@@ -11568,6 +11583,40 @@ public:
         int n = 0;
         for(int c = 0; c < kKidPadFxChains; c++) n += pfx_[c].slot >= 0 ? 1 : 0;
         return n;
+    }
+    // controls-96 (Steve Dec 20: "unpleasant poping and artifacts when
+    // mashing on keys with many layers"): each ringing note costs a share
+    // of the block; with many layers the loop already takes about a third
+    // of it, and a mash on top ran over (late blocks: the pops). Over this
+    // load, fewer notes ring at once: the oldest goes (fast fade) as a new
+    // one starts.
+    inline size_t VoiceCap() const
+    {
+        return load_avg_ > kKidVoiceLoadHard ? kKidVoicesHard
+             : load_avg_ > kKidVoiceLoadSoft ? kKidVoicesSoft : kKidMaxPoly;
+    }
+    void LimitVoicesForLoad()
+    {
+        const size_t cap = VoiceCap();
+        if(cap >= kKidMaxPoly) return;
+        for(;;)
+        {
+            size_t n = 0;
+            int old = -1;
+            for(size_t i = 0; i < kKidMaxPoly; i++)
+            {
+                const KidVoice& v = voices_[i];
+                if(!v.active || v.env_target == 0.f) continue;
+                n++;
+                if(old < 0 || (int32_t)(v.seq - voices_[old].seq) < 0) old = (int)i;
+            }
+            if(n < cap || old < 0) return;
+            KidVoice& o = voices_[old];
+            o.key = -1;
+            o.held = false;
+            o.env_target = 0.f;
+            o.fast_release = true;
+        }
     }
     inline int PadFxLimit() const { return load_avg_ > kKidPadFxLoadCap ? kKidPadFxMin : kKidPadFxChains; }
     // Its effect goes with it (no more edits kept, or new audio).
@@ -11870,13 +11919,41 @@ private:
     {
         for(int p = 0; p < kFxPages; p++) daisysp::fonepole(fx_cur_[p], fx_amount_[p], .002f);
         if(fx_echo_on_) { StartDelClear(); fx_echo_on_ = false; }
-        if(fx_rev_on_) { reverb_->Clear(); fx_rev_on_ = false; }
+        if(fx_rev_on_) { StartRevClear(); fx_rev_on_ = false; }
+        StepRevClear();
+    }
+    // controls-96: CHOMPI's reverb cleared a part each block, like the
+    // pads' (controls-93). All of it at once was the "fx" spike in Steve's
+    // load log (Dec 20: 56 to 71% of a block, popping with many layers):
+    // it ran each time CHOMPI's effect went quiet or its pad moved to its
+    // own chain.
+    size_t rev_clear_at_ = 0;
+    volatile bool rev_clearing_ = false;
+    void StartRevClear() { rev_clear_at_ = 0; rev_clearing_ = true; }
+    void StepRevClear()
+    {
+        if(!rev_clearing_) return;
+        NoteIsr(kIsrClear);
+        rev_clearing_ = !reverb_->ClearPart(rev_clear_at_, kKidRevClearPart);
+    }
+    void FinishRevClear() // wanted back before it was all cleared: the rest now
+    {
+        if(!rev_clearing_) return;
+        NoteIsr(kIsrClear);
+        reverb_->ClearPart(rev_clear_at_, 1u << 20);
+        rev_clearing_ = false;
     }
 public:
-    void ClearFxTails()
+    void ClearFxTails(bool isr = false)
     {
         StartDelClear();
-        reverb_->Clear();
+        if(isr)
+            StartRevClear();
+        else
+        {
+            reverb_->Clear(); // main loop (a bake starts or ends)
+            rev_clearing_ = false;
+        }
         warble_.Init(sr_);
         warble_.SetFreq(0.f);
         warble_.SetDepth(warble_depth_);
@@ -12080,7 +12157,8 @@ private:
             // reverb, so turning one back up later doesn't replay
             // what was in it back then.
             if(fx_active_)
-                ClearFxTails();
+                ClearFxTails(true);
+            StepRevClear();
             return;
         }
         fx_active_ = true;
@@ -12097,7 +12175,9 @@ private:
         // Reverb: a big space, the wet share up to kKidReverbMix.
         const float rv = fx_cur_[kFxReverb];
         const bool rev = rv > .001f || fx_amount_[kFxReverb] > .001f;
-        if(!rev && fx_rev_on_) reverb_->Clear();
+        if(!rev && fx_rev_on_) StartRevClear();
+        if(rev) FinishRevClear();
+        else StepRevClear();
         fx_rev_on_ = rev;
         if(rev)
         {

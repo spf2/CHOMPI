@@ -1353,7 +1353,7 @@ namespace chompi
                 // layer, turn black: that layer's volume. It
                 // was press-and-turn on black.
                 // controls-48: the layer's level as heard, 0 to full.
-                engine_->SetLayerMix(sel_layer_, VolGain(VolStep(VolPos(engine_->GetLayerMix(sel_layer_)), turns))); // controls-76: dB steps
+                engine_->SetLayerMix(sel_layer_, VolGain(VolStep(VolPos(engine_->GetLayerMix(sel_layer_)), turns * kLoopVolCoarse))); // controls-76: dB steps (controls-96: 3 dB a click)
                 loop_turned_ = true;
                 return true;
             }
@@ -1365,7 +1365,9 @@ namespace chompi
                 // on CHOMPI). The turn is the gesture: no tap on release.
                 if(!engine_->IsLoopEmpty())
                 {
-                    loop_vol_ = VolGain(VolStep(VolPos(loop_vol_), turns)); // controls-76: dB steps
+                    // controls-96 (Steve Dec 20: "volume should be coarser
+                    // grained when editing loops"): 3 dB a click, not 1.
+                    loop_vol_ = VolGain(VolStep(VolPos(loop_vol_), turns * kLoopVolCoarse)); // controls-76: dB steps
                     engine_->SetLoopVol(loop_vol_);
                 }
                 loop_turned_ = true;
@@ -2786,7 +2788,7 @@ namespace chompi
             ResetCommonPageState();
             // controls-92: knob 4 is this pad's now; the pad it left goes
             // on ringing through its own chain, with its own settings.
-            engine_->SetFxLive();
+            engine_->SetFxLive(seen_focus_);
         }
         void KeyTap(int slot, int key)
         {
@@ -3980,7 +3982,10 @@ namespace chompi
         // strongest at the end. Every effect's depth follows its curve (the
         // warble's wobble too, not only how often).
         struct FxDialSeg { int page; float lo, hi; float in, out; }; // hi: its strongest; in..out: where it's the one to hear (tests)
-        static constexpr float kFxDryHalf = .06f;
+        // controls-96 (Steve Dec 20: "the trough in fx knob shoud be
+        // smaller"): two clicks of dry each way (was four); the third
+        // click brings the effect in.
+        static constexpr float kFxDryHalf = .03f;
         static constexpr float kFxDialStep = .005f; // per turn unit (ui.h: 3 a click): half the other knobs' step
         static constexpr float kFxInnerEnd = .75f;  // the inner effect is gone here
         static constexpr float kFxOuterIn = .375f;  // the outer effect starts here (the inner's peak)
@@ -5892,6 +5897,7 @@ namespace chompi
         // position, 0..1, over 40 dB in even steps: a click (3 of ui.h's
         // increments) is 1 dB; the bottom is silence.
         static constexpr float kVolStep = 1.f / 120.f; // one increment, 1/3 dB
+        static constexpr int kLoopVolCoarse = 3; // controls-96: under held blue, 3 dB a click (ui.h: 3 increments a click)
         static constexpr float kMasterVolDef = 1.f - 18.f * kVolStep; // 6 clicks (6 dB) under the top
         static float VolGain(float pos)
         {

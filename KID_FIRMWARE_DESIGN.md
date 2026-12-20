@@ -240,6 +240,16 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-96, coarser loop volume, a smaller dry spot, a robust mash, fewer pops under load
+
+Steve Dec 20, on controls-95: "volume should be coarser grained when editing loops; the trough in fx knob shoud be smaller"; "i did get some unpleasant poping and artifacts when mashing on keys with many layers" (with a load log). Also (Dec 20): "the chromatic side keeps the seletion i made in perkey ... it's a good one even if so", so chromatic keeps the pad picked in per-key, as it does.
+
+- **Loop volume:** under held blue, the big knob moves a layer's or the loop's volume 3 dB a click (was 1; `kLoopVolCoarse`). CHOMPI's and the master volume are unchanged.
+- **Knob 4's dry spot:** two clicks dry each way from the middle (was four); the third click brings the effect in (`kFxDryHalf` .03).
+- **A mash:** controls-95's fix still lost a pad's effect at some timings. The page put the knobs on one pad and marked knob 4 live while the next pad's focus was already on its way, so that pad's edits were later saved from the knobs of the pad before. Knob 4 is now marked live only for the focus the page has just applied, when no other is moving (`SetFxLive(seen)`). The test runs four mashes at different timings.
+- **The "fx" spike:** CHOMPI's reverb (64 KB in SDRAM) was cleared all at once each time CHOMPI's effect went quiet or its pad moved into its own chain: 56 to 71% of a block in Steve's log. It's now cleared 4096 words a block, like the pads' reverb (`StartRevClear`, `StepRevClear`); a bake still clears it all at once in the main loop.
+- **Notes under load:** the notes' cost follows how many notes ring (up to 12), not the layers. With 9 layers the loop takes about a third of a block, so a mash on top ran past it (102%, late blocks: the pops). Over 65% average load, at most 7 notes ring; over 80%, 4. The oldest gives way with a quick fade as a new one starts (`VoiceCap`, `LimitVoicesForLoad`). Pad chains already drop to 2 over 80%.
+
 ### controls-95, pads keep their effects through a quick switch; knobs 1 to 3 stay on the sound when a loop is made
 
 Steve Dec 20, on controls-94: "first time it's playing dry after switching keys. also if mash a bunch of keys then the fx knob led doesn't come back on when i hit a key again"; "changing pitch of note sometimes doesn't work when making loops"; "even without loop, i have a situation where there's an fx, but the pitch won't bend"; "led dark too"; "fx work, but trim and speed dont".

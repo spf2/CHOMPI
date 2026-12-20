@@ -2320,8 +2320,8 @@ static void LayerVol(){
   auto dB = [](float g){ return 20.f * log10f(g); };
   Check(fabsf(dB(eng->GetLayerMix(0)) + 1.f) < .01f, "controls-76: (the first loop, one layer older, plays 1 dB down)");
   Turn(5, -30); Wait(50);
-  Check(fabsf(dB(eng->GetLayerMix(0)) + 11.f) < .2f && fabsf(eng->GetLayerVol(1) - 1.f) < .001f
-        && eng->GetLoopVolTarget() == lv, "blue held, layer picked: knob 6 sets just that layer's level, 1 dB a click");
+  Check(fabsf(dB(eng->GetLayerMix(0)) + 31.f) < .3f && fabsf(eng->GetLayerVol(1) - 1.f) < .001f
+        && eng->GetLoopVolTarget() == lv, "blue held, layer picked: knob 6 sets just that layer's level, 3 dB a click (controls-96, Steve Dec 20: \"volume should be coarser grained when editing loops\")");
   Check(fabsf(eng->GetLoopLayerGain(1) - g1) < .001f && fabsf(eng->GetLoopLayerGain(0) - eng->GetLayerMix(0)) < .001f,
         "the layer plays at its new level, the other as it was");
   Turn(5, 140); Wait(50);
@@ -2329,14 +2329,14 @@ static void LayerVol(){
   Turn(5, -18); Wait(50);
   Release(PLAY); Wait(100);
   const float m0 = eng->GetLayerMix(0);
-  Check(page->sel_layer_ < 0 && fabsf(dB(m0) + 6.f) < .2f, "letting go of blue ends the pick; the layer keeps its level");
+  Check(page->sel_layer_ < 0 && fabsf(dB(m0) + 18.f) < .3f, "letting go of blue ends the pick; the layer keeps its level");
   { const float l0 = eng->GetLayerVol(0), v = eng->GetLoopVolTarget();
     Press(KNOB6_SW); Wait(50); Turn(5, -10); Release(KNOB6_SW); Wait(100);
     Check(eng->GetLayerVol(0) == l0 && eng->GetLoopVolTarget() == v, "press and turn on knob 6 no longer sets a layer's or the loop's volume");
     Press(KNOB6_SW); Wait(50); Turn(5, 10); Release(KNOB6_SW); Wait(100); }
   { Press(PLAY); Wait(100); const float l0 = eng->GetLayerVol(0), v = eng->GetLoopVolTarget();
     Turn(5, -9); Wait(50);
-    Check(eng->GetLayerVol(0) == l0 && fabsf(dB(eng->GetLoopVolTarget() / v) + 3.f) < .2f, "blue held, nothing picked: knob 6 is the loop's volume, in dB steps");
+    Check(eng->GetLayerVol(0) == l0 && fabsf(dB(eng->GetLoopVolTarget() / v) + 9.f) < .3f, "blue held, nothing picked: knob 6 is the loop's volume, 3 dB a click (controls-96)");
     Turn(5, 9); Wait(50); Release(PLAY); Wait(100); }
   // Kept and reopened: the layer keeps its volume.
   KeepLoopOn(4); Wait(3000);
@@ -2450,8 +2450,18 @@ static void FxStack(){
   Record(1300); Wait(2500);
   Check(!page->loop_picked_ && page->enc_values_[3] == .5f && !eng->FxIsOn(), "(a take on CHOMPI, knob 4 dry)");
   Check(Dark(led_pth[4]), "dry: knob 4 dark (Steve Dec 18: no light in the middle with no fx)");
-  Turn(3, 9); Wait(100); // three clicks (ui.h: 3 units a click)
-  Check(!eng->FxIsOn() && Dark(led_pth[4]), "three clicks still dry: a dry spot to land on");
+  Turn(3, 6); Wait(100); // two clicks (ui.h: 3 units a click)
+  Check(!eng->FxIsOn() && Dark(led_pth[4]), "two clicks still dry: a dry spot to land on");
+  Turn(3, 3); Wait(100);
+  Check(eng->FxIsOn() && !Dark(led_pth[4]), "controls-96 (Steve Dec 20: \"the trough in fx knob shoud be smaller\"): the third click brings the effect in");
+  Turn(3, -9); Wait(100);
+  Check(!eng->FxIsOn(), "(back to dry)");
+  Turn(3, -6); Wait(100);
+  Check(!eng->FxIsOn(), "two clicks left still dry");
+  Turn(3, -3); Wait(100);
+  Check(eng->FxIsOn(), "the third click left brings the effect in");
+  Turn(3, 9); Wait(100);
+  Turn(3, 9); Wait(100);
   Turn(3, 15); Wait(300);
   printf("  knob 4 after 8 clicks right: %.3f, warble %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxWarble));
   Check(eng->GetFxAmount(kFxWarble) > .1f && eng->GetFxAmount(kFxEcho) == 0.f, "a turn right: the warble comes in (controls-58)");
@@ -3036,7 +3046,7 @@ static void Controls32(){
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   Check(eng->IsLoopPlaying() && page->loop_picked_, "a loop just recorded: the knobs edit it (controls-34)");
   const float v0 = eng->GetLoopVolTarget();
-  Press(PLAY); Wait(100); Turn(5, -20); Release(PLAY); Wait(60);
+  Press(PLAY); Wait(100); Turn(5, -7); Release(PLAY); Wait(60);
   printf("  loop volume %.2f -> %.2f\n", v0, eng->GetLoopVolTarget());
   Check(eng->GetLoopVolTarget() < v0 - .1f && fabsf(page->master_vol_ - KidPage::kMasterVolDef) < 1e-3f, "hold yellow + turn knob 6: the loop gets quieter, the volume stays");
   Check(eng->GetLoopState() == KidLoopState::PLAYING && eng->GetLoopLayerCount() == 1, "and letting go starts no layer");
@@ -6600,6 +6610,41 @@ static void Controls94(){
 // doesn't come back on"; "changing pitch of note sometimes doesn't work
 // when making loops"; "even without loop"; "led dark too"; "fx work, but
 // trim and speed dont").
+// controls-96 (Steve Dec 20, load log: "unpleasant poping and artifacts
+// when mashing on keys with many layers"): CHOMPI's reverb clears a part
+// a block (all at once was the "fx" spike); under load fewer notes ring.
+static void Controls96(){
+  printf("--- controls-96: CHOMPI's reverb clears in parts; fewer notes under load ---\n");
+  PowerOn(false);
+  Record(1300); Wait(300);
+  DialTo(kFxReverb, .8f); Wait(100);
+  Press(Key(5)); Wait(300); Release(Key(5)); Wait(600);
+  Check(eng->fx_rev_on_, "(CHOMPI's reverb on)");
+  Tap(KNOB4_SW); Wait(1500);
+  // Within the next blocks: started, then done a part at a time.
+  bool seen = eng->rev_clearing_; int blocks = 0;
+  for(int i = 0; i < 400 && !seen; i++){ Wait(1); seen = eng->rev_clearing_; }
+  while(eng->rev_clearing_ && blocks < 1000){ Wait(1); blocks++; }
+  printf("  reverb cleared over about %d ms\n", blocks);
+  Check(seen && blocks >= 2 && !eng->rev_clearing_, "knob 4 back to dry: CHOMPI's reverb clears over several blocks, not in one");
+  Check(!eng->fx_rev_on_, "and it's off");
+  Wait(2000);
+  // Ten keys held, at three loads.
+  const int loads_n = 3; const float loads[loads_n] = {0.f, .7f, .9f}; int most[loads_n];
+  for(int l = 0; l < loads_n; l++){
+    eng->load_avg_ = loads[l];
+    most[l] = 0;
+    for(int k = 0; k < 10; k++){ Press(Key(k)); Wait(20); if(SoundingVoices() > most[l]) most[l] = SoundingVoices(); }
+    for(int k = 0; k < 10; k++) Release(Key(k));
+    eng->load_avg_ = 0.f;
+    Wait(4000);
+  }
+  printf("  most notes at once: %d (load 0), %d (load .7), %d (load .9)\n", most[0], most[1], most[2]);
+  Check(most[0] == 10, "light load: all ten notes ring");
+  Check(most[1] <= (int)kKidVoicesSoft && most[1] >= 5, "a loaded block: seven at most, the oldest giving way");
+  Check(most[2] <= (int)kKidVoicesHard && most[2] >= 3, "running hot: four at most");
+}
+
 static void Controls95(){
   printf("--- controls-95: pads keep their effects through a mash; knobs 1 to 3 on the pad after a loop ---\n");
   PowerOn(true);
@@ -6613,10 +6658,13 @@ static void Controls95(){
   const float filt = eng->GetFxAmount(kFxFilter);
   Check(echo > .3f && filt < .45f, "(pad 1 has an echo, pad 2 a filter)");
   // A mash: pads pressed faster than the knobs can follow the focus.
+  // controls-96: four mashes, each started a few ms later, as which pad
+  // the knobs are on when the next is pressed depends on the timing.
+  for(int pass = 0; pass < 4; pass++){ Wait(2 + pass * 4);
   for(int r = 0; r < 20; r++){ int k = (r * 7) % 4; Press(Key(k)); Wait(5 + r % 3); Release(Key(k)); Wait(3); }
   for(int r = 0; r < 10; r++){ Press(Key(r % 4)); Wait(2); }
   Wait(50); for(int k = 0; k < 4; k++) Release(Key(k));
-  Wait(800);
+  Wait(800); }
   printf("  after the mash: pad 1 echo %.3f, pad 2 filter %.3f\n", eng->PadFxAmount(0, kFxEcho), eng->GetTempOrigin() == 1 ? eng->GetFxAmount(kFxFilter) : eng->PadFxAmount(1, kFxFilter));
   Check(eng->SlotPending(0) && eng->SlotPending(1) && (eng->GetTempOrigin() == 0 || fabsf(eng->PadFxAmount(0, kFxEcho) - echo) < 1e-3f),
         "Steve Dec 20 (\"if mash a bunch of keys\"): pads 1 and 2 keep their effects through a mash");
@@ -6795,6 +6843,7 @@ static void Controls87Focus(){
 int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
+  if(getenv("ONLY96")){ Controls96(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY95")){ Controls95(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY94")){ Controls94(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6916,6 +6965,7 @@ int main(){
   Controls93();
   Controls94();
   Controls95();
+  Controls96();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
