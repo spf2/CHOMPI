@@ -1979,16 +1979,15 @@ namespace chompi
                     // controls-36: on the loop, only the layer knob 4
                     // edits goes back to none.
                     const bool layer = engine_->FxBuf() >= 0;
-                    const bool kept = !layer && engine_->FxSlot() >= 0; // controls-91: this pad's dial is dry already; the other pad keeps its effect
                     for(int p = 0; p < kFxPages; p++)
                     {
                         fx_amount_pos_[p] = KidEngine::FxNeutral(p);
-                        if(!kept) engine_->SetFxAmount(p, fx_amount_pos_[p]);
+                        engine_->SetFxAmount(p, fx_amount_pos_[p]);
                     }
                     fx_page_ = 0;
                     engine_->SetFxPage(fx_page_);
                     enc_values_[3] = .5f; // controls-52: the dial back to dry, the middle
-                    if(layer || kept) break;
+                    if(layer) break;
                     engine_->ResetFxParams();
                     engine_->SetFxBypass(false);
                     break;
@@ -2771,20 +2770,17 @@ namespace chompi
         {
             seen_focus_ = engine_->FocusCount();
             loop_picked_ = false;
+            ApplySoundSettings(engine_->FocusSettings());
             const float d = engine_->FocusDial();
-            // controls-91: a pad with no effect of its own leaves the effect
-            // on the pad it stays on (knob 4 shows this pad's: none).
-            // A pad with an effect of its own sets it straight over the one
-            // playing (no dry gap between them).
-            const bool own = fabsf(d - .5f) > 1e-4f && engine_->FxBuf() < 0;
-            ApplySoundSettings(engine_->FocusSettings(), own || engine_->FxSlot() >= 0);
-            if(own) { engine_->ResetFxParams(); engine_->SetFxBypass(false); }
             if(fabsf(d - .5f) > 1e-4f && engine_->FxBuf() < 0)
             {
                 enc_values_[3] = d;
                 ApplyKnob(3);
             }
             ResetCommonPageState();
+            // controls-92: knob 4 is this pad's now; the pad it left goes
+            // on ringing through its own chain, with its own settings.
+            engine_->SetFxLive();
         }
         void KeyTap(int slot, int key)
         {
@@ -3076,9 +3072,9 @@ namespace chompi
         // controls-63: CHOMPI's effects back to dry, knob 4 (and its light)
         // with them when it's on CHOMPI now; if it's on a loop layer it
         // reads CHOMPI's dry effects when it comes back (FxKey changes).
-        void ResetSoundFxDry(bool keep_chain = false)
+        void ResetSoundFxDry()
         {
-            if(!keep_chain) engine_->ResetSoundFx();
+            engine_->ResetSoundFx();
             if(engine_->FxBuf() >= 0)
                 return;
             for(int p = 0; p < kFxPages; p++)
@@ -3086,10 +3082,10 @@ namespace chompi
             fx_page_ = 0;
             enc_values_[3] = .5f; // the dial's dry middle
         }
-        void ApplySoundSettings(const KidSoundSettings& st, bool keep_fx_chain = false)
+        void ApplySoundSettings(const KidSoundSettings& st)
         {
             SetKeysSpeedKnob(st.speed_knob);
-            ResetSoundFxDry(keep_fx_chain);
+            ResetSoundFxDry();
             last_settings_ = CurrentSoundSettings();
             engine_->SetCurrentSettings(last_settings_);
         }

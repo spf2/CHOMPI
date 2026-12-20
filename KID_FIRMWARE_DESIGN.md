@@ -240,6 +240,15 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-92, every ringing pad has its own effect chain
+
+Steve (Dec 20): "the goal here is we want to be able to tune two samples and play them against each other wet in per-key mode", then "the samples can play in parallel, so it makes sense that the fx chains are parallel. once they stop sounding then they can be discarded ... let's say it's 4 and usr plays a 5th. i'd just drop the oldest played sample that's still ringing", and "Add the logging".
+
+- **Pad chains (`PadFx`).** Per-key, every pad with a knob 4 effect plays through an effect chain of its own: lo-fi, filter, warble and echo per chain (each with its own 1 s echo line in SDRAM), and a reverb the chains share as a send (D2 RAM). The pad in focus follows knob 4 live; a pad the focus has left plays the settings it was left with (`pad_fx_amt_`, kept with its unsaved edits, gone with them). CHOMPI's copy of the pad in focus plays through that pad's chain too, so a focus change never moves a note from one chain to another: no pop, and every hit, the first after a switch included, is wet. CHOMPI's own chain is for the theremin, fresh takes, dry takes and chromatic playing. This replaces controls-91's single kept effect (`fx_slot_`).
+- **Taken and let go.** A chain is taken when a note of a pad with an effect starts, set straight to that pad's settings (a pad already ringing dry when knob 4 is first turned fades in from dry). It is let go once its pad has no notes and it has been quiet (under -60 dB) for 1.1 s, which is when its echo has died out, or once its pad is set back to no effect.
+- **Four at once.** Up to 4 chains (2 while the audio interrupt averages over 80% of a block). A fifth pad takes the chain of the pad played longest ago: that pad's notes fade out fast, its chain fades out in 5 ms, and the new note waits those 5 ms so it starts in its chain.
+- **The load log (`kid_load.txt`).** The audio callback is timed with the cycle counter. Every 10 s, while nothing else uses the card, a line goes to kid_load.txt on the card: the average and peak share of a block the callback used, how many pad chains and loop layers were playing at the peak, the peak since power on, and how many blocks ran late (100% or more). Capped at 64 KB.
+
 ### controls-91
 
 Steve's controls-90 notes (Dec 20), numbered against the walkthrough.

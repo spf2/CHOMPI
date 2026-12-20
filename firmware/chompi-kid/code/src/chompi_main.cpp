@@ -64,6 +64,13 @@ alignas(32) int16_t DSY_SDRAM_BSS long_scratch_mem[4096 * 2];
 // controls-78: per-layer warble delay lines (built by engine.SetWarbMem).
 alignas(16) uint8_t DSY_SDRAM_BSS warb_mem[sizeof(chompi::Warble) * (kKidLoopLevels + 1)];
 int16_t DSY_SDRAM_BSS align_mem[2 * KidEngine::kAlignScratchFrames * 2];
+// controls-92: the pads' own effect chains: an echo line each (SDRAM), and
+// their warbles and shared reverb in D2 RAM (not cleared at power on; the
+// engine clears them).
+chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS pad_del_mem[kKidPadFxChains * kKidDelayFrames];
+#define DSY_D2_BSS __attribute__((section(".d2_bss")))
+alignas(16) uint8_t DSY_D2_BSS pad_warb_mem[sizeof(chompi::Warble) * kKidPadFxChains];
+daisysp::Reverb DSY_D2_BSS pad_reverb;
 // controls-43: the live note's ring (8 KB, read every 100 ms while recording).
 int16_t DSY_DTCMRAM_BSS live_ring_mem[kKidLiveRingFrames];
 
@@ -88,10 +95,15 @@ void AudioCallback(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, s
         return;
     }
 
+    const uint32_t t0 = DWT->CYCCNT;
     hw.ProcessAllControls();
     ui.GenerateEvents();
     engine.Prepare(); // pops the note FIFO (main-loop -> audio thread)
     engine.Process(in, out, size);
+    // controls-92: the share of this block's time the callback used.
+    const uint32_t dt = DWT->CYCCNT - t0;
+    const float block_cycles = (float)size * ((float)SystemCoreClock / 48000.f);
+    engine.NoteAudioLoad(block_cycles > 0.f ? (float)dt / block_cycles : 0.f);
 }
 
 /** Clears the Daisy Seed's 64 MB external SDRAM bank at boot. It is not
@@ -197,6 +209,12 @@ __attribute__((optimize("Os"))) int main(void)
     LedSetup();
     ui.Init(&engine, &hw);
 
+    // controls-92: the cycle counter, to measure the audio callback.
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->LAR = 0xC5ACCE55;
+    DWT->CYCCNT = 0;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
     hw.StartAudio(AudioCallback);
 
     ZeroSDRAM();
@@ -214,6 +232,7 @@ __attribute__((optimize("Os"))) int main(void)
     engine.SetAlignMem(&align_mem[0]);
     engine.SetDryMem(&dry_mem[0]);
     engine.SetWarbMem(&warb_mem[0]);
+    engine.SetPadFxMem(&pad_del_mem[0], &pad_warb_mem[0], &pad_reverb); // controls-92
     engine.SetSynthMem(&synth_mem[0]);
     engine.SetShiftMem(&shift_mem[0]); // controls-79
     engine.SetTuneMem(&tune_mem[0]);   // controls-79

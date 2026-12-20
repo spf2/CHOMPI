@@ -717,6 +717,18 @@ static constexpr float kKidLayerEchoOut = .8f; // was .5
 enum : int { kFxEcho = 0, kFxWarble = 1, kFxReverb = 2, kFxLofi = 3, kFxFilter = 4, kFxPages = 5 };
 static constexpr float kKidReverbTime = .8f; // a big, dreamy space
 static constexpr float kKidReverbMix = .7f;  // the wet share at full
+// controls-92 (Steve Dec 20: "the samples can play in parallel, so it
+// makes sense that the fx chains are parallel. once they stop sounding then
+// they can be discarded ... let's say it's 4 and usr plays a 5th. i'd just
+// drop the oldest played sample that's still ringing"): per-key, up to 4
+// pads ring through effect chains of their own at once (2 while the audio
+// interrupt is running hot). A chain is let go once its pad has no notes
+// and its echo has died out (quiet for kKidPadFxQuietSec).
+static constexpr int kKidPadFxChains = 4;
+static constexpr int kKidPadFxMin = 2;
+static constexpr float kKidPadFxLoadCap = .8f;   // over this share of a block: 2 chains
+static constexpr float kKidPadFxQuietSec = 1.1f;
+static constexpr float kKidPadFxFadeSec = .005f; // a dropped pad fades out this fast
 
 // Main-loop code that runs rarely: kept small (the ISR's stays fast).
 #define KID_SMALL __attribute__((noinline, optimize("Os")))
@@ -774,6 +786,7 @@ public:
         filter_.Init(samplerate);
         filter_.SetControl(.5f);
         filter_.SetRes(filter_res_);
+        for(size_t q = 0; q < kKidNumSlots; q++) PadFxForget((int)q); // controls-92
 
         warble_.Init(samplerate);
         warble_.SetFreq(0.f);
@@ -1569,25 +1582,7 @@ public:
             loop_changed_ = true; // no longer the loop on its key
             return;
         }
-        if(fx_slot_ >= 0) DropFxSlot(false); // controls-91: knob 4 takes the effect over for CHOMPI's pad
         fx_amount_[page % kFxPages] = daisysp::fclamp(v, 0.f, 1.f);
-    }
-    // controls-91 (Steve Dec 20: "the fx are lost once you play another
-    // key. so play key 1, change fx, that works ... but then if you play
-    // key 2 there's a pop", and "the fx don't play the first time you hit
-    // the button, so if yo're doing a beat with two samples, the live
-    // editing is totally lost"): per-key, when the focus leaves a pad
-    // with an effect on knob 4 for a pad without one, CHOMPI's effect
-    // stays that pad's. Its ringing notes, and every hit on it after,
-    // play through the effect (fx_slot_), with nothing reset (no pop).
-    // There is one effect chain: knob 4 turned on another pad, or a pad
-    // with an effect of its own coming into focus, takes it over.
-    inline int FxSlot() const { return fx_slot_; }
-    void DropFxSlot(bool to_dry)
-    {
-        fx_slot_ = -1;
-        if(to_dry)
-            for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
     }
     inline float GetFxAmount(int page) const
     {
@@ -1602,7 +1597,6 @@ public:
     // layer's are its own and stay.
     void ResetSoundFx()
     {
-        fx_slot_ = -1;
         for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
         fx_page_ = 0;
         fx_bypassed_ = false;
@@ -1650,7 +1644,6 @@ public:
     // ---- keyboard mode --------------------------------------------------------
     inline void SetPerKeyMode(bool per_key)
     {
-        if(!per_key && fx_slot_ >= 0) DropFxSlot(true); // controls-91: CHOMPI's own (dry) effect again
         per_key_mode_ = per_key;
     }
     inline bool GetPerKeyMode() const { return per_key_mode_; }
@@ -1875,7 +1868,7 @@ public:
     inline void SlotWillChange(int s)
     {
         if(temp_alias_ == s) TempUnalias(true);
-        if(fx_slot_ == s) DropFxSlot(true); // controls-91: its effect goes with it
+        PadFxForget(s); // controls-92: its effect goes with it
     }
 
     // ---- controls-87: per-key, the knobs follow the last pad played ----
@@ -1927,6 +1920,7 @@ public:
             k.settings.speed_knob = p.sv_speed;
         }
         p = KidPendEdit();
+        PadFxForget(s);
     }
     // The focus leaves CHOMPI's key: keep what was changed (or, turned
     // back to the key's own setting, nothing).
@@ -1963,9 +1957,13 @@ public:
             k.attack = p.atk; k.decay = p.dec;
             k.settings.speed_knob = p.speed;
             p.parked = 1;
-            // controls-91: its effect stays on it (fx_slot_).
-            if(fabsf(p.dial - .5f) > 1e-4f && !fx_bypassed_ && FxIsOn()) fx_slot_ = o;
+            // controls-92: its effect goes on playing on it, in its own
+            // chain, as long as anything of it rings.
+            for(int q = 0; q < kFxPages; q++)
+                pad_fx_amt_[o][q] = fx_bypassed_ ? FxNeutral(q) : fx_amount_[q];
         }
+        else
+            PadFxForget(o);
     }
     // Just copied onto CHOMPI: the edits it had come back, and the page
     // gets the knobs to set (FocusSettings, FocusDial).
@@ -2001,6 +1999,7 @@ public:
         if(focus_slot_ >= 0) { focus_slot_ = slot; return true; } // chord: the last one
         if(temp_waiting_ && temp_origin_ == slot) return false;    // already
         if(TempLong() && TempVoicesSounding()) return false;
+        fx_live_ok_ = false; // controls-92: knob 4 is the next pad's once it has its settings
         ParkFocus();
         AbortDryLoad();
         const int back = (temp_waiting_ && dry_swap_wait_ == false && TempIsSlotAudio())
@@ -2018,13 +2017,13 @@ public:
            || !SlotHasRecording(s) || slot_meta_[s].source != KidSlotSource::MIC)
         {
             focus_slot_ = -1;
+            fx_live_ok_ = true; // the focus stays: knob 4 is still its
             return;
         }
         if(!RetempDone()) return;
         const bool ok = CopySlotToTemp(s, false, true); // controls-90: copied on the first edit
         focus_slot_ = -1;
-        if(!ok) return;
-        if(fx_slot_ == s) fx_slot_ = -1; // controls-91: its effect is CHOMPI's own again
+        if(!ok) { fx_live_ok_ = true; return; }
         BeginDryLoad(s);
         RestorePend(s);
         focus_count_++;
@@ -7491,6 +7490,7 @@ public:
             return false;
 
         pend_[slot] = KidPendEdit(); // controls-87: what it gets now is what it keeps
+        PadFxForget(slot); // controls-92: its effect is in its audio now
         store_slot_ = slot;
         if(req == StoreRequest::KEEP)
         {
@@ -8763,7 +8763,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-91";
+    static constexpr const char* kKidFwTag = "controls-92";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -8804,6 +8804,7 @@ public:
     void PollSaveMeta()
     {
         PollLog();
+        PollLoadLog(); // controls-92
         const uint32_t now = daisy::System::GetNow();
         if(save_meta_pending_)
         {
@@ -8978,6 +8979,64 @@ public:
                  (unsigned long)meta_fail_count_);
         AppendLog(line);
         return false;
+    }
+    // controls-92 (Steve Dec 20: "Add the logging"): how hard the audio
+    // interrupt works, on the card in kid_load.txt: every 10 s a line with
+    // the average and the peak share of an audio block it used, and how
+    // many pad chains and loop layers were playing at the peak; plus the
+    // peak since power on. A peak at 100% or more is a block that ran
+    // late (a crackle). Written only while nothing else uses the card
+    // (no recording, save, load, long take, song or streamed sound), so it
+    // never holds anything up. Capped at 64 KB.
+    KID_SMALL void PollLoadLog()
+    {
+        if(!card_ok_ || load_blocks_ == 0) return;
+        const uint32_t now = daisy::System::GetNow();
+        if(load_log_ms_ == 0) { load_log_ms_ = now; return; }
+        if(now - load_log_ms_ < 10000) return;
+        if(recording_ || prerolling_ || store_active_ || store_request_slot_ >= 0 || lt_mode_ != 0
+           || LoopCopyBusy() || dry_writing_ || dry_loading_ || IsLoadingSlots() || IsBaking())
+            return;
+        for(size_t c = 0; c < kKidMaxStreams; c++)
+            if(streams_[c].state != KidStreamChannel::State::FREE) return;
+        const uint32_t n = load_blocks_;
+        const double sum = load_sum_;
+        const float pk = load_peak_;
+        const int pp = load_peak_pads_, pl = load_peak_layers_;
+        load_blocks_ = 0;
+        load_sum_ = 0.0;
+        load_peak_ = 0.f;
+        load_log_ms_ = now;
+        char line[128];
+        if(!load_log_started_)
+        {
+            snprintf(line, sizeof(line), "--- boot, firmware %s, up to %d pad chains ---\r\n", kKidFwTag, kKidPadFxChains);
+            AppendLoadLog(line);
+            load_log_started_ = true;
+        }
+        snprintf(line, sizeof(line),
+                 "%lus: avg %d%% peak %d%% (%d pads, %d layers) | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
+                 (unsigned long)(now / 1000), (int)(100.0 * sum / (double)(n ? n : 1) + .5),
+                 (int)(pk * 100.f + .5f), pp, pl, (int)(load_boot_peak_ * 100.f + .5f),
+                 (int)load_boot_pads_, (int)load_boot_layers_, (unsigned long)load_over_);
+        AppendLoadLog(line);
+    }
+    bool AppendLoadLog(const char* line)
+    {
+        FIL& f = log_file_;
+        if(f_open(&f, "kid_load.txt", FA_OPEN_ALWAYS | FA_WRITE) != FR_OK)
+            return false;
+        bool ok = true;
+        if(f_size(&f) < 65536)
+        {
+            f_lseek(&f, f_size(&f));
+            const UINT n = (UINT)strlen(line);
+            const UINT m = n < sizeof(log_buf_) ? n : sizeof(log_buf_);
+            UINT bw = 0;
+            memcpy(log_buf_, line, m);
+            ok = f_write(&f, log_buf_, m, &bw) == FR_OK;
+        }
+        return f_close(&f) == FR_OK && ok;
     }
     // A short text log on the card (kid_log.txt), for problems that are
     // otherwise invisible. Capped at 16 KB. Main loop only.
@@ -9373,12 +9432,11 @@ public:
         float mix_l[64], mix_r[64];
         float loop_l[64], loop_r[64];
         float chm_l[64], chm_r[64]; // controls-32: the voices playing what's on CHOMPI
-        // controls-91: a pad's own notes that aren't on CHOMPI's copy also
-        // go through its effect: the pad the effect stays on (fx_slot_),
-        // else, per-key, the pad in focus while its sound is its key's own
-        // (its first note starts on its key, before the focus lands).
-        int fx_route = fx_slot_;
-        if(fx_route < 0 && per_key_mode_ && temp_waiting_ && TempIsSlotAudio()) fx_route = temp_origin_;
+        // controls-92: per-key, each ringing pad plays through its own
+        // effect chain (PadFx); the pad in focus follows knob 4 live.
+        const int fx_live = PadFxLiveSlot();
+        bool chm_used = false;
+        for(int c = 0; c < kKidPadFxChains; c++) pfx_[c].voices = 0;
         last_block_ = size;
         if(size > 64) size = 64;
         isr_blocks_ = isr_blocks_ + 1;
@@ -9395,6 +9453,7 @@ public:
             mix_r[i] = 0.f;
             chm_l[i] = 0.f;
             chm_r[i] = 0.f;
+            for(int c = 0; c < kKidPadFxChains; c++) pfx_[c].l[i] = pfx_[c].r[i] = 0.f;
             loop_l[i] = 0.f;
             loop_r[i] = 0.f;
         }
@@ -9518,10 +9577,18 @@ public:
             // controls-76 (Steve Dec 15, knob 4 went dark while the echo
             // played on): CHOMPI's effect stays on CHOMPI's sound while the
             // loop has the knobs, played live, never baked in.
-            const bool on_chompi = voice.is_temp || voice.sine
-                                   || (fx_route >= 0 && voice.slot == fx_route && voice.stream_ch < 0);
-            float* vl = on_chompi ? chm_l : mix_l;
-            float* vr = on_chompi ? chm_r : mix_r;
+            // controls-92 (Steve Dec 20: "the samples can play in parallel,
+            // so it makes sense that the fx chains are parallel"): per-key,
+            // a pad's notes, CHOMPI's copy of it included, go through the
+            // pad's own chain, while it has an effect.
+            const int pkey = VoicePadKey(voice);
+            const int pc = pkey >= 0 ? PadFxFor(pkey, voice, fx_live) : -1;
+            if(pc == -2) continue; // its chain is on the way (a ringing pad is let go first)
+            const bool on_chompi = pkey < 0 && (voice.is_temp || voice.sine);
+            if(on_chompi) chm_used = true;
+            if(pc >= 0) pfx_[pc].voices++;
+            float* vl = pc >= 0 ? pfx_[pc].l : on_chompi ? chm_l : mix_l;
+            float* vr = pc >= 0 ? pfx_[pc].r : on_chompi ? chm_r : mix_r;
             float vpk = 0.f; // controls-78: how loud this voice is, for its key
             for(size_t i = 0; i < size; i++)
             {
@@ -9562,7 +9629,12 @@ public:
         // (controls-32). Voices are heard (and recorded into the loop) as
         // they sound: the dry ones plus CHOMPI's through the effect. While
         // a bake runs (fx_hold_), the effect is the bake's: all dry.
-        if(!fx_hold_)
+        RunPadFx(mix_l, mix_r, size, fx_live); // controls-92
+        if(fx_hold_)
+            ;
+        else if(!chm_used && fx_live >= 0)
+            IdleFx(); // its pad plays in its own chain: nothing on CHOMPI's
+        else
             ApplyFx(chm_l, chm_r, size);
         for(size_t i = 0; i < size; i++)
         {
@@ -10817,6 +10889,8 @@ private:
         }
         voice.env_target = 1.f;
         voice.active = true;
+        const int pk = VoicePadKey(voice); // controls-92: the order pads were played in
+        if(pk >= 0) slot_hit_[pk] = ++hit_seq_;
     }
 
     void StopVoice(int key)
@@ -11277,6 +11351,357 @@ private:
         del_clear_at_ += n;
         if(del_clear_at_ >= del_.MaxSize()) del_clear_ = false;
     }
+    struct PadFx
+    {
+        int slot = -1;      // the pad it plays, -1: free
+        int next = -1;      // dying: the pad waiting for it
+        bool dying = false; // its pad was dropped: fading out
+        bool ok = false;    // has its memory
+        bool echo_on = false;
+        int voices = 0;     // notes in it this block
+        uint32_t written = 0;  // echo frames written since it was taken
+        int32_t quiet = 0;     // frames with no notes and nothing heard
+        float gain = 1.f;
+        float pk = 0.f;     // its loudest this block
+        float cur[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
+        DjFilter filt;
+        Warble* w = nullptr;
+        InterpolatedDelayLine del;
+        EchoTap tap;
+        float l[64], r[64];
+    };
+    // ---- controls-92: the pads' own effect chains (PadFx) ----
+public:
+    // Memory: 4 echo lines (kKidDelayFrames each), 4 Warbles, a reverb.
+    KID_SMALL void SetPadFxMem(InterpolatedDelayLine::AudioSample* echo, void* warb_raw, daisysp::Reverb* rev)
+    {
+        Warble* w = static_cast<Warble*>(warb_raw);
+        for(int c = 0; c < kKidPadFxChains; c++)
+        {
+            PadFx& x = pfx_[c];
+            x.del.Init(&echo[(size_t)c * kKidDelayFrames], kKidDelayFrames);
+            new(&w[c]) Warble();
+            x.w = &w[c];
+            x.w->Init(sr_);
+            x.w->SetFreq(0.f);
+            x.filt.Init(sr_);
+            x.filt.SetControl(.5f);
+            x.filt.SetRes(filter_res_);
+            x.slot = x.next = -1;
+            x.dying = false;
+            x.ok = true;
+        }
+        InitReverb(rev, sr_);
+        rev->SetAmount(1.f); // all wet: the pads' sends are its input
+        prev_ = rev;
+        pfx_ready_ = true;
+    }
+    // The page has set knob 4 for the pad in focus.
+    inline void SetFxLive() { fx_live_ok_ = true; }
+    // The pad whose chain follows knob 4 as it turns (-1: none).
+    inline int PadFxLiveSlot() const
+    {
+        return (fx_live_ok_ && per_key_mode_ && temp_waiting_ && focus_slot_ < 0 && TempIsSlotAudio())
+                   ? temp_origin_ : -1;
+    }
+    // A pad's effect settings as it plays them out of focus.
+    inline float PadFxAmount(int s, int page) const
+    {
+        return (s >= 0 && s < (int)kKidNumSlots) ? pad_fx_amt_[s][page % kFxPages] : FxNeutral(page);
+    }
+    inline int PadFxSlot(int c) const { return pfx_[c].dying ? -1 : pfx_[c].slot; }
+    inline int PadFxCount() const
+    {
+        int n = 0;
+        for(int c = 0; c < kKidPadFxChains; c++) n += pfx_[c].slot >= 0 ? 1 : 0;
+        return n;
+    }
+    inline int PadFxLimit() const { return load_avg_ > kKidPadFxLoadCap ? kKidPadFxMin : kKidPadFxChains; }
+    // Its effect goes with it (no more edits kept, or new audio).
+    void PadFxForget(int s)
+    {
+        if(s < 0 || s >= (int)kKidNumSlots) return;
+        for(int p = 0; p < kFxPages; p++) pad_fx_amt_[s][p] = FxNeutral(p);
+    }
+    // The audio interrupt's load, each block (the callback's share of its
+    // block, from chompi_main).
+    void NoteAudioLoad(float x)
+    {
+        load_last_ = x;
+        load_avg_ = load_avg_ + (x - load_avg_) * .01f;
+        load_sum_ += x;
+        load_blocks_ = load_blocks_ + 1;
+        if(x >= 1.f) load_over_ = load_over_ + 1;
+        if(x > load_peak_)
+        {
+            load_peak_ = x;
+            load_peak_pads_ = PadFxCount();
+            load_peak_layers_ = lvl_count_;
+        }
+        if(x > load_boot_peak_)
+        {
+            load_boot_peak_ = x;
+            load_boot_pads_ = PadFxCount();
+            load_boot_layers_ = lvl_count_;
+        }
+    }
+    inline float AudioLoadAvg() const { return load_avg_; }
+    inline float AudioLoadPeak() const { return load_boot_peak_; }
+private:
+    static bool FxAllNeutral(const float* a)
+    {
+        for(int p = 0; p < kFxPages; p++)
+            if(fabsf(a[p] - FxNeutral(p)) > .001f) return false;
+        return true;
+    }
+    // The pad a note's chain is keyed by (-1: not a pad's, or chromatic
+    // CHOMPI's). CHOMPI's copy of the pad in focus is that pad's.
+    inline int VoicePadKey(const KidVoice& v) const
+    {
+        if(!pfx_ready_ || v.sine || v.stream_ch >= 0) return -1;
+        if(v.is_temp)
+            return (per_key_mode_ && temp_waiting_ && TempIsSlotAudio()) ? temp_origin_ : -1;
+        return (v.slot >= 0 && v.slot < (int)kKidNumSlots) ? v.slot : -1;
+    }
+    inline const float* PadFxTarget(int s, int live) const
+    {
+        return s == live ? fx_amount_ : pad_fx_amt_[s];
+    }
+    void PadFxTake(PadFx& x, int s, bool fresh, int live)
+    {
+        x.slot = s;
+        x.next = -1;
+        x.dying = false;
+        x.gain = 1.f;
+        x.written = 0;
+        x.quiet = 0;
+        x.echo_on = false;
+        x.tap.want = 0.f;
+        x.tap.cur = x.tap.old = 0.f;
+        x.tap.x = 1.f;
+        const float* t = PadFxTarget(s, live);
+        // A pad's first note plays as it was set (wet at once); one already
+        // ringing dry fades into it as knob 4 turns.
+        for(int p = 0; p < kFxPages; p++) x.cur[p] = fresh ? t[p] : FxNeutral(p);
+        x.filt.Init(sr_);
+        x.filt.SetControl(x.cur[kFxFilter]);
+        x.filt.SetRes(filter_res_);
+        x.w->Init(sr_);
+        x.w->SetFreq(0.f);
+    }
+    // ISR: the chain for a note of pad s: its index, -1 to play it dry, -2
+    // to hold it a moment (a chain is being let go for it).
+    int PadFxFor(int s, KidVoice& v, int live)
+    {
+        int free_c = -1, used = 0;
+        for(int c = 0; c < kKidPadFxChains; c++)
+        {
+            PadFx& x = pfx_[c];
+            if(!x.ok) continue;
+            if(x.slot == s && !x.dying) return c;
+            if(x.dying && x.next == s)
+                return (v.env < .01f && v.env_target > 0.f) ? -2 : -1;
+            if(x.slot < 0) { if(free_c < 0) free_c = c; }
+            else used++;
+        }
+        // A new chain only for a note starting (or still held), per-key,
+        // for a pad that has an effect.
+        if(!per_key_mode_ || v.env_target <= 0.f || FxAllNeutral(PadFxTarget(s, live)))
+            return -1;
+        const bool fresh = v.env < .01f;
+        if(free_c >= 0 && used < PadFxLimit())
+        {
+            PadFxTake(pfx_[free_c], s, fresh, live);
+            return free_c;
+        }
+        // All taken: the pad played longest ago is let go (its notes fade
+        // fast and its chain fades out), and the new pad gets its chain.
+        int old_c = -1;
+        uint32_t old_t = 0xffffffffu;
+        for(int c = 0; c < kKidPadFxChains; c++)
+        {
+            const PadFx& x = pfx_[c];
+            if(!x.ok || x.slot < 0 || x.dying) continue;
+            const uint32_t t = slot_hit_[x.slot];
+            if(t < old_t) { old_t = t; old_c = c; }
+        }
+        if(old_c < 0) return -1;
+        PadFx& o = pfx_[old_c];
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            KidVoice& u = voices_[i];
+            if(!(u.active || u.env > .0005f) || &u == &v) continue;
+            if(VoicePadKey(u) != o.slot) continue;
+            u.held = false;
+            u.env_target = 0.f;
+            u.fast_release = true;
+        }
+        o.dying = true;
+        o.next = s;
+        return fresh ? -2 : -1;
+    }
+    // ISR: an echo read gated to what this chain has written since it was
+    // taken, so a reused line never plays an old pad's echo.
+    inline float PadTapGate(const PadFx& x, float d) const
+    {
+        return (d + 2.f) <= (float)x.written ? 1.f : 0.f;
+    }
+    inline InterpolatedDelayLine::AudioSample PadTapRead(PadFx& x, float xstep)
+    {
+        EchoTap& t = x.tap;
+        if(t.x >= 1.f && t.want > 0.f && t.want != t.cur)
+        {
+            t.old = t.cur > 0.f ? t.cur : t.want;
+            t.cur = t.want;
+            t.x = 0.f;
+        }
+        const float c = t.cur > 0.f ? t.cur : delay_time_ * sr_;
+        InterpolatedDelayLine::AudioSample a = x.del.Read(c);
+        float g = PadTapGate(x, c);
+        if(t.x < 1.f)
+        {
+            const InterpolatedDelayLine::AudioSample o = x.del.Read(t.old);
+            const float go = PadTapGate(x, t.old) * (1.f - t.x);
+            const float ga = g * t.x;
+            a.l = (int16_t)((float)o.l * go + (float)a.l * ga);
+            a.r = (int16_t)((float)o.r * go + (float)a.r * ga);
+            t.x = fminf(1.f, t.x + xstep);
+            return a;
+        }
+        if(g < 1.f) a.l = a.r = 0;
+        return a;
+    }
+    // ISR, after the notes: each chain's effect on its pad's notes, into
+    // the mix; then the shared reverb; then chains let go.
+    __attribute__((noinline))
+    void RunPadFx(float* mix_l, float* mix_r, size_t size, int live)
+    {
+        if(!pfx_ready_) return;
+        bool any_rev = false;
+        for(size_t i = 0; i < size; i++) prsend_l_[i] = prsend_r_[i] = 0.f;
+        const float xstep = 1.f / (kKidEchoXfadeSec * sr_);
+        const float fstep = 1.f / (kKidPadFxFadeSec * sr_);
+        for(int c = 0; c < kKidPadFxChains; c++)
+        {
+            PadFx& x = pfx_[c];
+            if(x.slot < 0) continue;
+            const float* t = x.dying ? x.cur : PadFxTarget(x.slot, live);
+            for(int p = 0; p < kFxPages; p++) daisysp::fonepole(x.cur[p], t[p], .002f);
+            LayerFxRt f;
+            LayerFxParams(f, x.cur, t, &x.filt, x.w);
+            f.on &= 7;
+            const float e = fx_bypassed_ ? 0.f : x.cur[kFxEcho];
+            const bool echo = !fx_bypassed_ && (e > .001f || t[kFxEcho] > .001f);
+            if(!echo) x.written = 0; // what's in the line is old from here
+            else if(!x.dying) x.tap.want = EchoFrames(t[kFxEcho]);
+            x.echo_on = echo;
+            const float rv = fx_bypassed_ ? 0.f : x.cur[kFxReverb];
+            const bool rev = prev_ != nullptr && !fx_bypassed_ && (rv > .001f || t[kFxReverb] > .001f);
+            const float ra = rv * kKidReverbMix;
+            if(rev) any_rev = true;
+            const float fb = e * .6f;
+            const float wet = e * kKidEchoWet;
+            float pk = 0.f;
+            for(size_t i = 0; i < size; i++)
+            {
+                float l = x.l[i], r = x.r[i];
+                if(f.on) LayerFxSample(f, l, r);
+                if(echo)
+                {
+                    const InterpolatedDelayLine::AudioSample d = PadTapRead(x, xstep);
+                    const float dl = s162f(d.l), dr = s162f(d.r);
+                    const float din = (l + r) * .5f + dr * fb;
+                    const InterpolatedDelayLine::AudioSample w = {
+                        (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
+                        (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
+                    x.del.Write(w);
+                    if(x.written < kKidDelayFrames) x.written++;
+                    l = l * (1.f - wet * .5f) + dl * wet;
+                    r = r * (1.f - wet * .5f) + dr * wet;
+                }
+                if(x.dying) x.gain = fmaxf(0.f, x.gain - fstep);
+                if(rev)
+                {
+                    prsend_l_[i] += l * ra * x.gain;
+                    prsend_r_[i] += r * ra * x.gain;
+                    l *= 1.f - ra;
+                    r *= 1.f - ra;
+                }
+                l *= x.gain;
+                r *= x.gain;
+                mix_l[i] += l;
+                mix_r[i] += r;
+                pk = fmaxf(pk, fmaxf(fabsf(l), fabsf(r)));
+            }
+            // Let go: dropped and faded out; or no notes and quiet long
+            // enough for its echo to have died; or set back to no effect
+            // (then it's see-through, its notes go on dry).
+            x.pk = pk;
+            bool done = false;
+            if(x.dying)
+                done = x.gain <= 0.f;
+            else if(FxAllNeutral(x.cur) && FxAllNeutral(t))
+                done = true;
+            else
+            {
+                x.quiet = (x.voices == 0 && pk < 1e-3f) ? x.quiet + (int32_t)size : 0;
+                done = x.quiet >= (int32_t)(kKidPadFxQuietSec * sr_);
+            }
+            if(!done) continue;
+            if(x.dying)
+            {
+                // Its pad's last notes are gone with it.
+                const int old = x.slot;
+                for(size_t i = 0; i < kKidMaxPoly; i++)
+                {
+                    KidVoice& u = voices_[i];
+                    if(u.env_target > 0.f || VoicePadKey(u) != old) continue;
+                    u.env = 0.f;
+                    u.active = false;
+                }
+                const int n = x.next;
+                if(n >= 0) PadFxTake(x, n, true, live);
+                else x.slot = -1;
+                x.dying = false;
+            }
+            else
+                x.slot = -1;
+        }
+        // The pads' reverb: what they sent this block. It rings on 8 s
+        // after the last send, then is cleared.
+        if(prev_ == nullptr) return;
+        if(any_rev)
+            prev_tail_ = (int32_t)(sr_ * 8.f);
+        else if(prev_tail_ <= 0)
+        {
+            if(prev_on_)
+            {
+                prev_->Clear();
+                prev_on_ = false;
+            }
+            return;
+        }
+        else
+            prev_tail_ -= (int32_t)size;
+        prev_on_ = true;
+        for(size_t i = 0; i < size; i++)
+        {
+            float sl = prsend_l_[i], sr = prsend_r_[i];
+            prev_->Process(&sl, &sr);
+            mix_l[i] += sl;
+            mix_r[i] += sr;
+        }
+    }
+    // ISR: CHOMPI's effect has nothing to play (its pad is in its own
+    // chain): it follows knob 4, and its tails go.
+    void IdleFx()
+    {
+        for(int p = 0; p < kFxPages; p++) daisysp::fonepole(fx_cur_[p], fx_amount_[p], .002f);
+        if(fx_echo_on_) { StartDelClear(); fx_echo_on_ = false; }
+        StepDelClear(false);
+        if(fx_rev_on_) { reverb_->Clear(); fx_rev_on_ = false; }
+    }
+public:
     void ClearFxTails()
     {
         StartDelClear();
@@ -11308,7 +11733,7 @@ public:
     inline uint32_t BakeCount() const { return bake_count_; }
     bool FxIsOn() const
     {
-        if(fx_bypassed_ || fx_slot_ >= 0) return false; // controls-91: a kept pad's effect is never baked into CHOMPI's
+        if(fx_bypassed_) return false;
         for(int p = 0; p < kFxPages; p++)
             if(fabsf(fx_amount_[p] - FxNeutral(p)) > .001f) return true;
         return false;
@@ -11693,7 +12118,6 @@ private:
         temp_meta_ = dry_meta_;
         temp_meta_.volume = vol;
         temp_meta_.source = KidSlotSource::EMPTY;
-        fx_slot_ = -1; // controls-91: the pad in focus has its own effect
         for(int p = 0; p < kFxPages; p++) fx_amount_[p] = dry_amt_[p];
         chompi_fx_dial_ = dry_dial_;
         dry_restore_dial_ = dry_dial_;
@@ -11876,7 +12300,25 @@ private:
     float dry_amt_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
     float dry_dial_ = .5f;
     float chompi_fx_dial_ = .5f;
-    volatile int fx_slot_ = -1; // controls-91: the pad CHOMPI's effect stays on (per-key), -1: CHOMPI's own
+    // ---- controls-92: the pads' own effect chains ----
+    PadFx pfx_[kKidPadFxChains];
+    bool pfx_ready_ = false;
+    float pad_fx_amt_[kKidNumSlots][kFxPages];
+    uint32_t slot_hit_[kKidNumSlots] = {0};
+    uint32_t hit_seq_ = 0;
+    volatile bool fx_live_ok_ = true;
+    daisysp::Reverb* prev_ = nullptr; // the pads' shared reverb (a send)
+    float prsend_l_[64], prsend_r_[64];
+    bool prev_on_ = false;
+    int32_t prev_tail_ = 0;
+    // The audio interrupt's load (controls-92): share of each block used.
+    volatile float load_avg_ = 0.f, load_peak_ = 0.f, load_boot_peak_ = 0.f;
+    volatile float load_last_ = 0.f;
+    volatile int load_peak_pads_ = 0, load_peak_layers_ = 0, load_boot_pads_ = 0, load_boot_layers_ = 0;
+    volatile uint32_t load_blocks_ = 0, load_over_ = 0;
+    double load_sum_ = 0.0;
+    uint32_t load_log_ms_ = 0;
+    bool load_log_started_ = false;
     float dry_restore_dial_ = .5f;
     uint32_t dry_restore_count_ = 0;
     bool dry_stashed_ = false, dry_write_pending_ = false, dry_writing_ = false, dry_loading_ = false;

@@ -25,6 +25,9 @@ static int8_t* test_note_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) 
 static uint32_t* test_mark_mem(){ static std::vector<uint32_t> m((kKidNumSlots + 1) * kKidMarkCap); return m.data(); } // controls-80
 static int8_t* test_tune_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) * kKidTuneSteps); return m.data(); } // controls-79
 static void* test_warb_mem(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * (kKidLoopLevels + 1) + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); } // controls-78
+static chompi::InterpolatedDelayLine::AudioSample* test_pad_del(){ static std::vector<chompi::InterpolatedDelayLine::AudioSample> m(kKidPadFxChains * kKidDelayFrames); return m.data(); } // controls-92
+static void* test_pad_warb(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * kKidPadFxChains + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); }
+static daisysp::Reverb test_pad_rev;
 static std::vector<int16_t> slots(kKidNumSlots*kKidSlotFrames*2), tmp(kKidSlotFrames*2), loopb(kKidLoopBuffers*kKidLoopFrames*2), strm(kKidMaxStreams*2*kKidStreamChunkFrames*2), pre(kKidSlotFrames*2);
 static std::vector<int16_t> lring(kKidLongRingFrames*2), lscratch(4096*2); // controls-38
 static std::vector<int16_t> livering(kKidLiveRingFrames); // controls-43
@@ -145,7 +148,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -159,7 +162,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -1547,7 +1550,7 @@ static void BootFace(){
     delete page; delete eng; eng = new KidEngine(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -3505,7 +3508,7 @@ static void Signals42(){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->SetCardOk(false);
   eng->BeginSlotLoad();
@@ -5879,7 +5882,7 @@ static void Controls83Fixes(){
   delete page; delete eng; eng = new KidEngine(); page = new KidPage();
   hw.toggle = false;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   int on_sound = 0, loading = 0;
@@ -6244,73 +6247,108 @@ static void Controls88NoLoopSave(){
 // pad's knob 4 effect stays on it while another pad plays, its first hit
 // back included, with nothing reset (no pop).
 static bool SlotVoiceRinging(int slot){ for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && !v.is_temp && v.slot == slot && v.env_target > 0.f) return true; return false; }
+static int ChainOf(int slot){ for(int c = 0; c < kKidPadFxChains; c++) if(eng->pfx_[c].slot == slot && !eng->pfx_[c].dying) return c; return -1; }
+static bool PadCut(int slot){ for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && v.slot == slot && !v.is_temp && v.fast_release) return true; return false; }
 static void Controls91PadFx(){
-  printf("--- controls-91: a pad keeps its effect when another pad plays ---\n");
+  printf("--- controls-92: every ringing pad plays through its own effect ---\n");
   PowerOn(true);
   eng->SetTempoBpm(100.f);
-  Record(1300); KeepOn(0); Wait(2500);
-  Record(1300); KeepOn(1); Wait(2500);
+  for(int k = 0; k < 5; k++){ Record(1300); KeepOn(k); Wait(2500); }
   ClearWaiting(); Wait(300);
+  // Pad 1: an echo. Pad 2: a filter. Pads 3 to 5: echoes too.
   Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
   Check(eng->GetTempOrigin() == 0, "(pad 1 played: the knobs on it)");
   Turn(3, 90); Wait(3000);
   const float echo = eng->GetFxAmount(kFxEcho);
-  printf("  knob 4 %.3f: echo %.3f, warble %.3f\n", page->enc_values_[3], echo, eng->GetFxAmount(kFxWarble));
-  Check(echo > .3f && eng->FxSlot() < 0, "(knob 4 right: pad 1 has an echo)");
-  // Pad 1 ringing, then pad 2: pad 1's notes keep the echo, nothing resets.
-  Press(Key(0)); Wait(60);
-  float lo = 1.f; bool cut = false; float pre = eng->fx_cur_[kFxEcho];
-  Press(Key(1));
-  for(int i = 0; i < 300; i++){ Wait(1); lo = fminf(lo, eng->fx_cur_[kFxEcho]);
-    for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && v.slot == 0 && !v.is_temp && v.fast_release) cut = true; }
-  Release(Key(1)); Release(Key(0)); Wait(100);
-  Check(eng->GetTempOrigin() == 1 && eng->FxSlot() == 0, "pad 2 played: the knobs on pad 2, the echo stays on pad 1");
-  printf("  cut %d, lowest echo %.3f (%.3f), now %.3f\n", (int)cut, lo, echo, eng->GetFxAmount(kFxEcho));
-  Check(!cut && lo > pre - .005f && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f,
-        "Steve Dec 20 (\"there's a pop\"): pad 1's ringing note goes on through its echo, nothing reset");
-  Check(led_pth[4][0] + led_pth[4][1] + led_pth[4][2] < .05f, "knob 4 shows pad 2's effect: none (dark)");
-  Check(!eng->FxIsOn(), "pad 2 on CHOMPI has no effect of its own (a save bakes nothing of pad 1's into it)");
-  // Pad 1's first hit back: through its echo from the start.
-  Wait(500);
-  Press(Key(0)); Wait(3);
-  bool first = false; for(auto& v: eng->voices_) if(v.active && v.slot == 0 && !v.is_temp && v.env_target > 0.f) first = true;
-  const bool routed = eng->FxSlot() == 0 || eng->GetTempOrigin() == 0;
-  pre = eng->fx_cur_[kFxEcho]; lo = 1.f; for(int i = 0; i < 300; i++){ Wait(1); lo = fminf(lo, eng->fx_cur_[kFxEcho]); }
-  Release(Key(0)); Wait(200);
-  Check(first && routed, "Steve Dec 20 (\"the fx don't play the first time you hit the button\"): pad 1's first note back starts through its echo");
-  Check(eng->GetTempOrigin() == 0 && eng->FxSlot() < 0 && lo > pre - .005f && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f,
-        "the knobs back on pad 1, its echo on CHOMPI as it was, never reset on the way");
-  { float l = 0.f; for(int i = 0; i < 50; i++){ Wait(2); l = fmaxf(l, led_pth[4][0] + led_pth[4][1] + led_pth[4][2]); }
-    Check(l > .2f, "knob 4 lit for pad 1's echo again"); }
-  // A beat of the two: every hit of pad 1 has its echo, pad 2's none.
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  Check(eng->GetTempOrigin() == 1, "(pad 2 played: the knobs on it)");
+  Check(fabsf(eng->PadFxAmount(0, kFxEcho) - echo) < 1e-3f && eng->GetFxAmount(kFxEcho) < .001f,
+        "pad 1 keeps its echo as its own setting; knob 4 shows pad 2's (none)");
+  Turn(3, -40); Wait(3000);
+  const float filt = eng->GetFxAmount(kFxFilter);
+  printf("  pad 1 echo %.3f, pad 2 filter %.3f\n", echo, filt);
+  Check(echo > .3f && filt < .45f, "(pad 1 has an echo, pad 2 a filter)");
+  for(int k = 2; k < 5; k++){ Press(Key(k)); Wait(40); Release(Key(k)); Wait(300); Turn(3, 60 + 5 * k); Wait(2500); }
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Wait(14000);
+  printf("  chains after 14 s quiet: %d\n", eng->PadFxCount());
+  for(int c = 0; c < kKidPadFxChains; c++) if(eng->pfx_[c].slot >= 0) printf("   chain %d slot %d voices %d quiet %d pk %.5f warb %.3f lofi %.3f echo %.3f live %d\n", c, eng->pfx_[c].slot, eng->pfx_[c].voices, eng->pfx_[c].quiet, eng->pfx_[c].pk, eng->pfx_[c].cur[kFxWarble], eng->pfx_[c].cur[kFxLofi], eng->pfx_[c].cur[kFxEcho], eng->PadFxLiveSlot());
+  for(auto& v: eng->voices_) if(v.active || v.env > .0005f) printf("   voice slot %d temp %d env %.4f tgt %.2f held %d key %d\n", v.slot, (int)v.is_temp, v.env, v.env_target, (int)v.held, eng->VoicePadKey(v));
+  Check(eng->PadFxCount() == 0, "all quiet: no chain kept");
+  // Both at once: pad 1 ringing with its echo while pad 2 plays filtered.
+  Press(Key(0)); Wait(60); Press(Key(1)); Wait(40);
+  int c0 = ChainOf(0), c1 = ChainOf(1);
+  Check(c0 >= 0 && c1 >= 0 && c0 != c1, "Steve Dec 20 (\"the fx chains are parallel\"): pads 1 and 2 each ring through a chain of their own");
+  bool cut = false; float lo = 1.f;
+  for(int i = 0; i < 300; i++){ Wait(1); cut |= PadCut(0); c0 = ChainOf(0); if(c0 >= 0) lo = fminf(lo, eng->pfx_[c0].cur[kFxEcho]); else lo = 0.f; }
+  c1 = ChainOf(1);
+  printf("  pad 1 echo in its chain: lowest %.3f (%.3f); pad 2 filter %.3f\n", lo, echo, c1 >= 0 ? eng->pfx_[c1].cur[kFxFilter] : -1.f);
+  Check(!cut && lo > echo - .01f, "pad 1's ringing note keeps its echo while pad 2 plays (no pop, nothing reset)");
+  Check(c1 >= 0 && fabsf(eng->pfx_[c1].cur[kFxFilter] - filt) < .01f && eng->pfx_[c1].cur[kFxEcho] < .001f,
+        "pad 2 plays its own filter, no echo of pad 1's");
+  Check(eng->GetTempOrigin() == 1 && eng->GetFxAmount(kFxEcho) < .001f && !(eng->GetFxAmount(kFxFilter) > .499f),
+        "knob 4 is pad 2's; a save of pad 2 bakes only pad 2's filter");
+  Release(Key(1)); Release(Key(0));
+  Wait(14000);
+  Check(eng->PadFxCount() == 0, "once both stop and their echoes die out, their chains are let go");
+  // First hits: wet from the very first note.
+  Press(Key(0)); Wait(2);
+  c0 = ChainOf(0);
+  bool in0 = false; for(auto& v: eng->voices_) if(v.active && v.env_target > 0.f && eng->VoicePadKey(v) == 0) in0 = true;
+  Check(in0 && c0 >= 0 && fabsf(eng->pfx_[c0].cur[kFxEcho] - echo) < .01f,
+        "Steve Dec 20 (\"the fx don't play the first time you hit the button\"): pad 1's first hit starts through its echo");
+  Wait(40); Release(Key(0)); Wait(150);
+  Press(Key(1)); Wait(2);
+  c1 = ChainOf(1);
+  Check(c1 >= 0 && fabsf(eng->pfx_[c1].cur[kFxFilter] - filt) < .01f, "pad 2's first hit starts through its filter");
+  Wait(40); Release(Key(1)); Wait(150);
+  // A beat of the two: every hit of each keeps its own effect.
   bool every = true;
   for(int r = 0; r < 4; r++){
-    Press(Key(1)); Wait(40); Release(Key(1)); Wait(150);
-    Press(Key(0)); Wait(3);
-    if(!(eng->FxSlot() == 0 || eng->GetTempOrigin() == 0) || eng->fx_cur_[kFxEcho] < pre - .005f) every = false;
-    Wait(37); Release(Key(0)); Wait(150);
+    Press(Key(0)); Wait(3); c0 = ChainOf(0); if(c0 < 0 || eng->pfx_[c0].cur[kFxEcho] < echo - .01f) every = false;
+    Wait(37); Release(Key(0)); Wait(110);
+    Press(Key(1)); Wait(3); c1 = ChainOf(1); if(c1 < 0 || eng->pfx_[c1].cur[kFxFilter] > filt + .01f) every = false;
+    Wait(37); Release(Key(1)); Wait(110);
   }
-  Check(every, "a beat on pads 1 and 2: every hit of pad 1 has its echo");
-  // Knob 4's tap on pad 2 (dry already) leaves pad 1's echo.
+  Check(every, "a beat on pads 1 and 2: every hit plays with its own effect");
+  Wait(14000);
+  { g_proc_ns = 0; g_proc_blocks = 0; g_proc_max = 0; Wait(400);
+    printf("  (host) nothing playing: %.2f us a block, max %.1f us\n", g_proc_ns / 1000.0 / g_proc_blocks, g_proc_max / 1000.0); }
+  Press(Key(0)); Wait(30);
+  { g_proc_ns = 0; g_proc_blocks = 0; g_proc_max = 0; Wait(400);
+    printf("  (host) 1 pad in its chain: %.2f us a block, max %.1f us\n", g_proc_ns / 1000.0 / g_proc_blocks, g_proc_max / 1000.0); }
+  Release(Key(0)); Wait(14000);
+  // Four pads ringing, then a fifth: the one played longest ago is let go.
+  Press(Key(0)); Wait(30); Press(Key(1)); Wait(30); Press(Key(2)); Wait(30); Press(Key(3)); Wait(30);
+  Check(ChainOf(0) >= 0 && ChainOf(1) >= 0 && ChainOf(2) >= 0 && ChainOf(3) >= 0, "four pads ring through four chains");
+  { g_proc_ns = 0; g_proc_blocks = 0; g_proc_max = 0; Wait(400);
+    printf("  (host) 4 pads in 4 chains: %.2f us a block, max %.1f us\n", g_proc_ns / 1000.0 / g_proc_blocks, g_proc_max / 1000.0); }
+  Press(Key(4)); Wait(30);
+  printf("  after pad 5: chains %d %d %d %d %d, pad 1 cut %d\n", ChainOf(0), ChainOf(1), ChainOf(2), ChainOf(3), ChainOf(4), (int)PadCut(0));
+  bool gone0 = true; for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && eng->VoicePadKey(v) == 0) gone0 = false;
+  Check(ChainOf(4) >= 0 && ChainOf(0) < 0 && gone0, "Steve Dec 20 (\"drop the oldest played sample that's still ringing\"): pad 5 takes pad 1's chain, pad 1 stops");
+  Check(ChainOf(1) >= 0 && ChainOf(2) >= 0 && ChainOf(3) >= 0, "pads 2 to 4 ring on with their effects");
+  Release(Key(0)); Release(Key(1)); Release(Key(2)); Release(Key(3)); Release(Key(4));
+  Wait(14000);
+  // Running hot: two at most.
+  eng->load_avg_ = .9f;
+  Check(eng->PadFxLimit() == 2, "the audio interrupt running hot: two chains at most");
+  Press(Key(0)); Wait(30); Press(Key(1)); Wait(30); Press(Key(2)); Wait(30);
+  Check(eng->PadFxCount() == 2 && ChainOf(0) < 0 && ChainOf(2) >= 0, "running hot, a third pad takes the oldest one's chain");
+  Release(Key(0)); Release(Key(1)); Release(Key(2));
+  eng->load_avg_ = 0.f;
+  Wait(14000);
+  // Knob 4's tap on the pad in focus: its chain fades to dry; the other keeps its effect.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
   Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
-  Check(eng->FxSlot() == 0, "(pad 2 again)");
   Tap(KNOB4_SW); Wait(600);
-  Check(eng->FxSlot() == 0 && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f, "knob 4's tap on pad 2: pad 1 keeps its echo");
-  // Knob 4 turned on pad 2: the effect is pad 2's now.
-  Turn(3, -40); Wait(300);
-  printf("  knob 4 %.3f: echo %.3f, filter %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxEcho), eng->GetFxAmount(kFxFilter));
-  Check(eng->FxSlot() < 0 && eng->GetFxAmount(kFxEcho) < .001f && eng->GetFxAmount(kFxFilter) < .45f,
-        "knob 4 turned on pad 2: one effect at a time, it's pad 2's (a filter) now");
-  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
-  Check(eng->GetTempOrigin() == 0 && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f, "pad 1 played: its own echo comes back");
-  Check(eng->FxSlot() < 0, "(pad 1's echo is CHOMPI's own again)");
-  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
-  Check(eng->GetTempOrigin() == 1 && eng->FxSlot() < 0 && eng->GetFxAmount(kFxFilter) < .45f, "pad 2 has a filter of its own: it takes the effect over");
-  // Chromatic: CHOMPI's own effect.
-  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
-  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  Check(eng->GetFxAmount(kFxFilter) > .499f && fabsf(eng->PadFxAmount(0, kFxEcho) - echo) < 1e-3f, "knob 4's tap on pad 2: dry; pad 1 keeps its echo");
+  Wait(14000);
+  // Chromatic: CHOMPI's own effect; no pad chains.
   eng->SetPerKeyMode(false);
-  Check(eng->FxSlot() < 0, "out of per-key: no pad keeps an effect");
+  Press(Key(5)); Wait(40);
+  Check(eng->PadFxCount() == 0, "out of per-key: the keys play CHOMPI's sound through CHOMPI's effect, no pad chain");
+  Release(Key(5)); Wait(300);
   eng->SetPerKeyMode(true);
 }
 
