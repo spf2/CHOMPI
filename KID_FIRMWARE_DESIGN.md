@@ -240,6 +240,16 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-91
+
+Steve's controls-90 notes (Dec 20), numbered against the walkthrough.
+
+- **Knob 4, right (note 3)** ("echo should increase in duration as you keep turning right and should start faster"): the echo's first step is an eighth of a beat (was a quarter), then a quarter, half, three quarters, a beat, two beats where they fit the 1 s line. Each step gets the same stretch of the turn: the step goes by where the dial is in the echo's part, not by the amount, which rose on a quarter sine and rushed through the short steps.
+- **Knob 4, left (note 3)** ("the first fx (filter) is hard to use b/c the range on the knob is very short. give that some space"): the filter closes slowly, on an S curve, to its darkest 60% of the way out (about 17 slow clicks from dry, was 11), and opens again into the reverb by 90%. The reverb comes in from the filter's darkest.
+- **A pad keeps its effect (notes 5 and 6)** ("the fx are lost once you play another key ... there's a pop", "the fx don't play the first time you hit the button, so if yo're doing a beat with two samples, the live editing is totally lost"): per-key, when the focus moves from a pad with a knob 4 effect to a pad without one, CHOMPI's effect stays on the first pad (`fx_slot_`). Its ringing notes and every later hit on it play through the effect, and nothing is reset, so there is no pop. A pad's first note, started on its key before the focus lands, also goes through the effect once the focus is there. Knob 4 shows the pad in focus (dark for a pad with none). There is one effect chain: knob 4 turned on another pad, or a pad with its own effect coming into focus, takes it over. Knob 4's tap on a pad with no effect leaves the other pad's effect alone. A kept pad's effect is never baked into another pad's save. Out of per-key, it goes.
+- **The loops' window (note 9)** ("the chompi key isn't involved here. but both the leds above blue and yellow should flash"): yellow and blue blink together, green (white when there is no loop to keep). CHOMPI shows what it always does; pressed in the window, it blinks blue as before.
+- Notes 1 and 2 (knob light brightness) are answered, not changed.
+
 ### controls-90, per-key: a pad's sound is copied on the first turn
 
 Steve (Dec 19): "what's deal with extra copy in per key caused by making them editable?", then "Copy on first turn".

@@ -1979,15 +1979,16 @@ namespace chompi
                     // controls-36: on the loop, only the layer knob 4
                     // edits goes back to none.
                     const bool layer = engine_->FxBuf() >= 0;
+                    const bool kept = !layer && engine_->FxSlot() >= 0; // controls-91: this pad's dial is dry already; the other pad keeps its effect
                     for(int p = 0; p < kFxPages; p++)
                     {
                         fx_amount_pos_[p] = KidEngine::FxNeutral(p);
-                        engine_->SetFxAmount(p, fx_amount_pos_[p]);
+                        if(!kept) engine_->SetFxAmount(p, fx_amount_pos_[p]);
                     }
                     fx_page_ = 0;
                     engine_->SetFxPage(fx_page_);
                     enc_values_[3] = .5f; // controls-52: the dial back to dry, the middle
-                    if(layer) break;
+                    if(layer || kept) break;
                     engine_->ResetFxParams();
                     engine_->SetFxBypass(false);
                     break;
@@ -2770,8 +2771,14 @@ namespace chompi
         {
             seen_focus_ = engine_->FocusCount();
             loop_picked_ = false;
-            ApplySoundSettings(engine_->FocusSettings());
             const float d = engine_->FocusDial();
+            // controls-91: a pad with no effect of its own leaves the effect
+            // on the pad it stays on (knob 4 shows this pad's: none).
+            // A pad with an effect of its own sets it straight over the one
+            // playing (no dry gap between them).
+            const bool own = fabsf(d - .5f) > 1e-4f && engine_->FxBuf() < 0;
+            ApplySoundSettings(engine_->FocusSettings(), own || engine_->FxSlot() >= 0);
+            if(own) { engine_->ResetFxParams(); engine_->SetFxBypass(false); }
             if(fabsf(d - .5f) > 1e-4f && engine_->FxBuf() < 0)
             {
                 enc_values_[3] = d;
@@ -3069,9 +3076,9 @@ namespace chompi
         // controls-63: CHOMPI's effects back to dry, knob 4 (and its light)
         // with them when it's on CHOMPI now; if it's on a loop layer it
         // reads CHOMPI's dry effects when it comes back (FxKey changes).
-        void ResetSoundFxDry()
+        void ResetSoundFxDry(bool keep_chain = false)
         {
-            engine_->ResetSoundFx();
+            if(!keep_chain) engine_->ResetSoundFx();
             if(engine_->FxBuf() >= 0)
                 return;
             for(int p = 0; p < kFxPages; p++)
@@ -3079,10 +3086,10 @@ namespace chompi
             fx_page_ = 0;
             enc_values_[3] = .5f; // the dial's dry middle
         }
-        void ApplySoundSettings(const KidSoundSettings& st)
+        void ApplySoundSettings(const KidSoundSettings& st, bool keep_fx_chain = false)
         {
             SetKeysSpeedKnob(st.speed_knob);
-            ResetSoundFxDry();
+            ResetSoundFxDry(keep_fx_chain);
             last_settings_ = CurrentSoundSettings();
             engine_->SetCurrentSettings(last_settings_);
         }
@@ -3972,20 +3979,36 @@ namespace chompi
         static constexpr float kFxOuterIn = .375f;  // the outer effect starts here (the inner's peak)
         static constexpr int kFxDialSegs = 4;
         static float FxDialV(bool right, float x) { const float d = kFxDryHalf + x * (.5f - kFxDryHalf); return right ? .5f + d : .5f - d; }
+        // controls-91 (Steve Dec 20: "the first fx (filter) is hard to use
+        // b/c the range on the knob is very short. give that some space.
+        // it's not bad to turn that knob a lot"): on the left the filter
+        // takes most of the turn. It closes slowly from dry to its
+        // darkest at x .6 (about 17 slow clicks, was 11), on an S curve
+        // so it doesn't jump off dry, and opens again into the reverb by
+        // x .9. The reverb comes in from the filter's darkest.
+        static constexpr float kFxLInnerEnd = .9f;
+        static constexpr float kFxLOuterIn = .6f;
         static FxDialSeg FxDial(int i)
         {
             const float n = KidEngine::FxNeutral(kFxFilter);
             const FxDialSeg t[kFxDialSegs] = {
                 {kFxWarble, 0.f, .85f, FxDialV(true, 0.f), FxDialV(true, kFxOuterIn)},
                 {kFxEcho, 0.f, .85f, FxDialV(true, kFxInnerEnd), FxDialV(true, 1.f)}, // controls-80 ("the echo is too weak"): was .55
-                {kFxFilter, n, .12f, FxDialV(false, 0.f), FxDialV(false, kFxOuterIn)}, // the filter's open is .5; lower is darker
-                {kFxReverb, 0.f, .8f, FxDialV(false, kFxInnerEnd), FxDialV(false, 1.f)},
+                {kFxFilter, n, .12f, FxDialV(false, 0.f), FxDialV(false, kFxLOuterIn)}, // the filter's open is .5; lower is darker
+                {kFxReverb, 0.f, .8f, FxDialV(false, kFxLInnerEnd), FxDialV(false, 1.f)},
             };
             return t[i < 0 ? 0 : (i >= kFxDialSegs ? kFxDialSegs - 1 : i)];
         }
         // How deep each of a side's two effects is at x (0..1).
         static float FxInnerCurve(float x) { return x < kFxInnerEnd ? sinf(3.14159265f * x / kFxInnerEnd) : 0.f; }
         static float FxOuterCurve(float x) { return x > kFxOuterIn ? sinf(1.57079633f * (x - kFxOuterIn) / (1.f - kFxOuterIn)) : 0.f; }
+        static float FxLInnerCurve(float x)
+        {
+            if(x < kFxLOuterIn) return .5f - .5f * cosf(3.14159265f * x / kFxLOuterIn);
+            if(x < kFxLInnerEnd) return .5f + .5f * cosf(3.14159265f * (x - kFxLOuterIn) / (kFxLInnerEnd - kFxLOuterIn));
+            return 0.f;
+        }
+        static float FxLOuterCurve(float x) { return x > kFxLOuterIn ? sinf(1.57079633f * (x - kFxLOuterIn) / (1.f - kFxLOuterIn)) : 0.f; }
         static void FxDialAmounts(float v, float* a, int* seg, float* frac)
         {
             for(int p = 0; p < kFxPages; p++) a[p] = KidEngine::FxNeutral(p);
@@ -3997,7 +4020,7 @@ namespace chompi
             x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
             const int ii = right ? 0 : 2, io = ii + 1;
             const FxDialSeg di = FxDial(ii), dout = FxDial(io);
-            const float ci = FxInnerCurve(x), co = FxOuterCurve(x);
+            const float ci = right ? FxInnerCurve(x) : FxLInnerCurve(x), co = right ? FxOuterCurve(x) : FxLOuterCurve(x);
             const float ni = KidEngine::FxNeutral(di.page), no = KidEngine::FxNeutral(dout.page);
             a[di.page] = ni + (di.hi - ni) * ci;
             a[dout.page] = no + (dout.hi - no) * co;
@@ -4916,19 +4939,11 @@ namespace chompi
             }
             else if(store_failed) // controls-42: the settings save, a fault
                 SetPthLedFloat(kPthChompi, FaultOn(meta_until) ? 1.f : 0.f, 0.f, 0.f);
-            else if(armed && !chompi_press_lights && pick_mode_ == PickMode::LOOPS)
-            {
-                // controls-89: the loops' window: CHOMPI blinks green, the
-                // loop it would put on CHOMPI (white with no loop heard);
-                // once the loop is there it blinks blue (the BRING window).
-                if(((now_ - loop_send_t0_) / 250) % 2 == 0)
-                {
-                    if(lc_pending_ || LoopCanGo())
-                        SetPthLedFloat(kPthChompi, kLoopR, kLoopG, kLoopB);
-                    else
-                        SetPthLedFloat(kPthChompi, 1.f, 1.f, 1.f);
-                }
-            }
+            // controls-91 (Steve Dec 20: "the chompi key isn't involved here.
+            // but both the leds above blue and yellow should flash"): in the
+            // loops' window CHOMPI shows what it always does; yellow and
+            // blue blink (below). Pressed, CHOMPI blinks blue (the BRING
+            // window, controls-89).
             else if((sending && !send_loop_) || picking
                     || (armed && !chompi_press_lights && pick_mode_ == PickMode::BRING))
             {
@@ -4982,12 +4997,24 @@ namespace chompi
                 SetPthLedFloat(kPthChompi, kSampleR * lv, kSampleG * lv, kSampleB * lv);
             }
 
+            // controls-91: the loops' window (the yellow+blue chord): yellow
+            // and blue blink together, crisp, green (white with no loop to
+            // keep: a tap can only bring one back or clear).
+            const bool loops_win = armed && !chompi_press_lights && pick_mode_ == PickMode::LOOPS;
+            float lwr = 0.f, lwg = 0.f, lwb = 0.f;
+            if(loops_win && ((now_ - loop_send_t0_) / 250) % 2 == 0)
+            {
+                if(lc_pending_ || LoopCanGo()) { lwr = kLoopR; lwg = kLoopG; lwb = kLoopB; }
+                else lwr = lwg = lwb = 1.f;
+            }
             // ---- play LED (PTH 7): teal while playing, dim when a loop exists ----
             // A loop peeled to silence shows as no loop (controls-21).
             // controls-82 (Steve Dec 18, light audit: "dark too"): blue is
             // dark, and green only while held on a loop (yellow already
             // shows there's one).
-            if(loop_held_ && loop_turned_)
+            if(loops_win)
+                SetPthLedFloat(kPthPlay, lwr, lwg, lwb);
+            else if(loop_held_ && loop_turned_)
             {
                 // Hold blue + turn knob 6 (controls-32, on blue since
                 // controls-41): green as bright as the loop's volume.
@@ -5000,7 +5027,9 @@ namespace chompi
             // ---- loop LED (PTH 8) ----
             // controls-31: a quick bright green flash when auto beat has
             // just put a take's hits on the beat.
-            if(yellow_preview_ != 0
+            if(loops_win)
+                SetPthLedFloat(kPthLoop, lwr, lwg, lwb);
+            else if(yellow_preview_ != 0
                && (yellow_pending_
                    || (yellow_holding_ && !yellow_song_hold_ && now_ - yellow_press_time_ < kLayerShowMs)))
             {
@@ -5325,7 +5354,7 @@ namespace chompi
                     float ri, gi, bi, ro, go, bo;
                     FxColor(FxDial(ii).page, 1.f, &ri, &gi, &bi);
                     FxColor(FxDial(ii + 1).page, 1.f, &ro, &go, &bo);
-                    const float ci = FxInnerCurve(x), co = FxOuterCurve(x);
+                    const float ci = right ? FxInnerCurve(x) : FxLInnerCurve(x), co = right ? FxOuterCurve(x) : FxLOuterCurve(x);
                     r = std::min(1.f, ci * ri + co * ro);
                     g = std::min(1.f, ci * gi + co * go);
                     b = std::min(1.f, ci * bi + co * bo);

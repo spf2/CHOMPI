@@ -706,7 +706,10 @@ static constexpr float kKidWarbleTop = .85f;   // controls-80: the dial's strong
 // its amount, on the beat: a 16th, an 8th, a dotted 8th, a beat, two
 // beats (those that fit the 1 s line). The amount's range (0..its dial
 // top) is cut into that many equal zones.
-static constexpr float kKidEchoBeats[5] = {.25f, .5f, .75f, 1.f, 2.f};
+// controls-91 (Steve Dec 20: "echo should increase in duration as you keep
+// turning right and should start faster"): an eighth of a beat first.
+static constexpr int kKidEchoSteps = 6;
+static constexpr float kKidEchoBeats[kKidEchoSteps] = {.125f, .25f, .5f, .75f, 1.f, 2.f};
 static constexpr float kKidEchoTop = .85f;      // the dial's echo at its strongest
 static constexpr float kKidEchoXfadeSec = .03f; // a new time crossfades in, no pitch glide
 static constexpr float kKidEchoWet = .8f;      // was .5
@@ -1461,7 +1464,7 @@ public:
     {
         const size_t bf = EchoBeatFrames();
         int n = 0;
-        while(n < 5 && (float)bf * kKidEchoBeats[n] <= (float)(kKidDelayFrames - 4)) n++;
+        while(n < kKidEchoSteps && (float)bf * kKidEchoBeats[n] <= (float)(kKidDelayFrames - 4)) n++;
         return n < 1 ? 1 : n;
     }
     // The step an echo amount sits on (-1: no echo).
@@ -1469,7 +1472,12 @@ public:
     {
         if(a <= .001f) return -1;
         const int n = EchoZones();
-        const int z = (int)(a * (1.f / kKidEchoTop) * (float)n);
+        // controls-91: each step gets the same turn of the dial. The dial
+        // brings the echo in on a quarter sine (KidPage::FxOuterCurve), so
+        // going by the amount itself rushed through the short steps and
+        // sat on the longest for most of the turn.
+        const float t = asinf(fminf(1.f, a * (1.f / kKidEchoTop))) * (2.f / 3.14159265f);
+        const int z = (int)(t * (float)n);
         return z < 0 ? 0 : (z >= n ? n - 1 : z);
     }
     // Its time, in frames (fits the line).
@@ -1561,7 +1569,25 @@ public:
             loop_changed_ = true; // no longer the loop on its key
             return;
         }
+        if(fx_slot_ >= 0) DropFxSlot(false); // controls-91: knob 4 takes the effect over for CHOMPI's pad
         fx_amount_[page % kFxPages] = daisysp::fclamp(v, 0.f, 1.f);
+    }
+    // controls-91 (Steve Dec 20: "the fx are lost once you play another
+    // key. so play key 1, change fx, that works ... but then if you play
+    // key 2 there's a pop", and "the fx don't play the first time you hit
+    // the button, so if yo're doing a beat with two samples, the live
+    // editing is totally lost"): per-key, when the focus leaves a pad
+    // with an effect on knob 4 for a pad without one, CHOMPI's effect
+    // stays that pad's. Its ringing notes, and every hit on it after,
+    // play through the effect (fx_slot_), with nothing reset (no pop).
+    // There is one effect chain: knob 4 turned on another pad, or a pad
+    // with an effect of its own coming into focus, takes it over.
+    inline int FxSlot() const { return fx_slot_; }
+    void DropFxSlot(bool to_dry)
+    {
+        fx_slot_ = -1;
+        if(to_dry)
+            for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
     }
     inline float GetFxAmount(int page) const
     {
@@ -1576,6 +1602,7 @@ public:
     // layer's are its own and stay.
     void ResetSoundFx()
     {
+        fx_slot_ = -1;
         for(int p = 0; p < kFxPages; p++) fx_amount_[p] = FxNeutral(p);
         fx_page_ = 0;
         fx_bypassed_ = false;
@@ -1621,7 +1648,11 @@ public:
     inline float GetLoopVolTarget() const { return loop_vol_target_; }
 
     // ---- keyboard mode --------------------------------------------------------
-    inline void SetPerKeyMode(bool per_key) { per_key_mode_ = per_key; }
+    inline void SetPerKeyMode(bool per_key)
+    {
+        if(!per_key && fx_slot_ >= 0) DropFxSlot(true); // controls-91: CHOMPI's own (dry) effect again
+        per_key_mode_ = per_key;
+    }
     inline bool GetPerKeyMode() const { return per_key_mode_; }
     // controls-28: the pad a fresh take waiting on CHOMPI plays on in
     // per-key mode (-1: none). Set by the page each pass.
@@ -1841,7 +1872,11 @@ public:
         TempUnalias(false);
     }
     // A key's audio is about to change: CHOMPI takes its own copy first.
-    inline void SlotWillChange(int s) { if(temp_alias_ == s) TempUnalias(true); }
+    inline void SlotWillChange(int s)
+    {
+        if(temp_alias_ == s) TempUnalias(true);
+        if(fx_slot_ == s) DropFxSlot(true); // controls-91: its effect goes with it
+    }
 
     // ---- controls-87: per-key, the knobs follow the last pad played ----
     // (Steve Dec 18: "it's just natural to start playing with the knobs and
@@ -1928,6 +1963,8 @@ public:
             k.attack = p.atk; k.decay = p.dec;
             k.settings.speed_knob = p.speed;
             p.parked = 1;
+            // controls-91: its effect stays on it (fx_slot_).
+            if(fabsf(p.dial - .5f) > 1e-4f && !fx_bypassed_ && FxIsOn()) fx_slot_ = o;
         }
     }
     // Just copied onto CHOMPI: the edits it had come back, and the page
@@ -1987,6 +2024,7 @@ public:
         const bool ok = CopySlotToTemp(s, false, true); // controls-90: copied on the first edit
         focus_slot_ = -1;
         if(!ok) return;
+        if(fx_slot_ == s) fx_slot_ = -1; // controls-91: its effect is CHOMPI's own again
         BeginDryLoad(s);
         RestorePend(s);
         focus_count_++;
@@ -8725,7 +8763,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-90";
+    static constexpr const char* kKidFwTag = "controls-91";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9335,6 +9373,12 @@ public:
         float mix_l[64], mix_r[64];
         float loop_l[64], loop_r[64];
         float chm_l[64], chm_r[64]; // controls-32: the voices playing what's on CHOMPI
+        // controls-91: a pad's own notes that aren't on CHOMPI's copy also
+        // go through its effect: the pad the effect stays on (fx_slot_),
+        // else, per-key, the pad in focus while its sound is its key's own
+        // (its first note starts on its key, before the focus lands).
+        int fx_route = fx_slot_;
+        if(fx_route < 0 && per_key_mode_ && temp_waiting_ && TempIsSlotAudio()) fx_route = temp_origin_;
         last_block_ = size;
         if(size > 64) size = 64;
         isr_blocks_ = isr_blocks_ + 1;
@@ -9474,7 +9518,8 @@ public:
             // controls-76 (Steve Dec 15, knob 4 went dark while the echo
             // played on): CHOMPI's effect stays on CHOMPI's sound while the
             // loop has the knobs, played live, never baked in.
-            const bool on_chompi = voice.is_temp || voice.sine;
+            const bool on_chompi = voice.is_temp || voice.sine
+                                   || (fx_route >= 0 && voice.slot == fx_route && voice.stream_ch < 0);
             float* vl = on_chompi ? chm_l : mix_l;
             float* vr = on_chompi ? chm_r : mix_r;
             float vpk = 0.f; // controls-78: how loud this voice is, for its key
@@ -11263,7 +11308,7 @@ public:
     inline uint32_t BakeCount() const { return bake_count_; }
     bool FxIsOn() const
     {
-        if(fx_bypassed_) return false;
+        if(fx_bypassed_ || fx_slot_ >= 0) return false; // controls-91: a kept pad's effect is never baked into CHOMPI's
         for(int p = 0; p < kFxPages; p++)
             if(fabsf(fx_amount_[p] - FxNeutral(p)) > .001f) return true;
         return false;
@@ -11648,6 +11693,7 @@ private:
         temp_meta_ = dry_meta_;
         temp_meta_.volume = vol;
         temp_meta_.source = KidSlotSource::EMPTY;
+        fx_slot_ = -1; // controls-91: the pad in focus has its own effect
         for(int p = 0; p < kFxPages; p++) fx_amount_[p] = dry_amt_[p];
         chompi_fx_dial_ = dry_dial_;
         dry_restore_dial_ = dry_dial_;
@@ -11830,6 +11876,7 @@ private:
     float dry_amt_[kFxPages] = {0.f, 0.f, 0.f, 0.f, .5f};
     float dry_dial_ = .5f;
     float chompi_fx_dial_ = .5f;
+    volatile int fx_slot_ = -1; // controls-91: the pad CHOMPI's effect stays on (per-key), -1: CHOMPI's own
     float dry_restore_dial_ = .5f;
     uint32_t dry_restore_count_ = 0;
     bool dry_stashed_ = false, dry_write_pending_ = false, dry_writing_ = false, dry_loading_ = false;

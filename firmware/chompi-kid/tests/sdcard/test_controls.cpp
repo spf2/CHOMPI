@@ -2472,9 +2472,9 @@ static void FxStack(){
   Check(!On(kFxWarble) && On(kFxEcho), "further: just the echo");
   page->enc_values_[3] = 1.f; page->ApplyKnob(3); Wait(20);
   Check(fabsf(eng->GetFxAmount(kFxEcho) - .85f) < 1e-3f && !On(kFxWarble), "all the way right: the echo at its strongest (controls-80: .85, was .55)");
-  { page->enc_values_[3] = KidPage::FxDialV(false, KidPage::kFxOuterIn); page->ApplyKnob(3); Wait(20);
-    Check(fabsf(eng->GetFxAmount(kFxFilter) - .12f) < 1e-3f && !On(kFxReverb), "left the same: the filter at its darkest a third of the way, then opening as the reverb comes in");
-    page->enc_values_[3] = KidPage::FxDialV(false, .6f); page->ApplyKnob(3); Wait(20);
+  { page->enc_values_[3] = KidPage::FxDialV(false, KidPage::kFxLOuterIn); page->ApplyKnob(3); Wait(20);
+    Check(fabsf(eng->GetFxAmount(kFxFilter) - .12f) < 1e-3f && !On(kFxReverb), "left: the filter at its darkest (controls-91: further out), then opening as the reverb comes in");
+    page->enc_values_[3] = KidPage::FxDialV(false, .75f); page->ApplyKnob(3); Wait(20);
     Check(On(kFxFilter) && On(kFxReverb), "between them: both"); }
   page->enc_values_[3] = 0.f; page->ApplyKnob(3); Wait(20);
   Check(fabsf(eng->GetFxAmount(kFxReverb) - .8f) < 1e-3f && !On(kFxFilter), "all the way left: the reverb at its strongest");
@@ -2492,9 +2492,9 @@ static void FxStack(){
     int on = 0; for(int p = 0; p < kFxPages; p++) if(fabsf(eng->GetFxAmount(p) - KidEngine::FxNeutral(p)) > 1e-3f) on++;
     char w[120]; snprintf(w, sizeof w, "range %d: just its one effect", i);
     Check(on == 1 && fabsf(eng->GetFxAmount(pages[i]) - KidEngine::FxNeutral(pages[i])) > .05f, w); }
-  { DialTo(2, .2f); Wait(20); const float lo = led_pth[4][0] + led_pth[4][1] + led_pth[4][2]; DialTo(2, .9f); Wait(20);
+  { DialTo(kFxWarble, .2f); Wait(20); const float lo = led_pth[4][0] + led_pth[4][1] + led_pth[4][2]; DialTo(kFxWarble, .9f); Wait(20); // controls-91: the warble (the reverb now comes in late)
     const float hi = led_pth[4][0] + led_pth[4][1] + led_pth[4][2];
-    Check(hi > lo + .2f, "further into a range: the same colour, brighter"); }
+    printf("  range light %.3f -> %.3f\n", lo, hi); Check(hi > lo + .2f, "further into a range: the same colour, brighter"); }
   DialTo(4, .9f); Wait(50);
   Check(eng->GetFxAmount(kFxFilter) < .3f, "the far left darkens the filter");
   Check(eng->GetFxAmount(kFxLofi) == KidEngine::FxNeutral(kFxLofi), "no crunch anywhere on the dial");
@@ -5452,25 +5452,27 @@ static void Controls81Echo(){
   eng->SetTempoBpm(100.f);
   auto white = [&](){ const float* c = led_pth[4]; return c[0] > .9f && c[1] > .9f && c[2] > .9f; };
   // From the dry middle, right click by click to the end of the dial.
-  std::vector<float> secs; int blinks = 0;
+  std::vector<float> secs; std::vector<int> turns; int blinks = 0;
   for(int i = 0; i < 140; i++)
   {
     Turn(3, 1); Wait(5);
     if(white()) blinks++;
     Wait(90);
     const float e = eng->GetFxAmount(kFxEcho);
-    if(e > .001f){ const float t = eng->GetChompiEchoSec(); if(secs.empty() || fabsf(secs.back() - t) > .001f) secs.push_back(t); }
+    if(e > .001f){ const float t = eng->GetChompiEchoSec(); if(secs.empty() || fabsf(secs.back() - t) > .001f){ secs.push_back(t); turns.push_back(0); } turns.back()++; }
   }
-  printf("  echo times:"); for(float t : secs) printf(" %.3f", t); printf(" (%d blinks)\n", blinks);
-  bool up = secs.size() == 4;
+  printf("  echo times:"); for(size_t i = 0; i < secs.size(); i++) printf(" %.3f (%d)", secs[i], turns[i]); printf(" (%d blinks)\n", blinks);
+  bool up = secs.size() == 5;
   for(size_t i = 1; i < secs.size(); i++) if(secs[i] <= secs[i - 1]) up = false;
-  Check(up, "Steve Dec 17 (\"stretch the echo the more you turn\"): 4 times, each longer, as the echo turns up (100 BPM: 2 beats don't fit)");
-  Check(secs.size() == 4 && fabsf(secs[0] - .15f) < .002f && fabsf(secs[3] - .6f) < .002f, "a 16th to a beat of 100 BPM (0.15 to 0.6 s)");
+  Check(up, "Steve Dec 17 (\"stretch the echo the more you turn\"): 5 times, each longer, as the echo turns up (100 BPM: 2 beats don't fit)");
+  Check(secs.size() == 5 && fabsf(secs[0] - .075f) < .002f && fabsf(secs[4] - .6f) < .002f, "controls-91 (Steve Dec 20: \"should start faster\"): an eighth of a beat to a beat of 100 BPM (0.075 to 0.6 s)");
+  { bool even = turns.size() == 5; for(size_t i = 0; i + 1 < turns.size(); i++) if(turns[i] < 6 || turns[i] > 13) even = false;
+    Check(even, "controls-91 (\"increase in duration as you keep turning right\"): each step gets a similar stretch of the turn, not most of it on the longest"); }
   Check(blinks == 0, "controls-86 (Steve Dec 18: \"bright white states in the middle of the fx when turning right\"): no white blink on a step");
   Check(fabsf(eng->GetChompiEchoSec() - .6f) < .002f, "(the end of the dial: a beat)");
   // At 130 BPM two beats fit: 5 steps.
   eng->SetTempoBpm(130.f); Wait(50);
-  Check(eng->EchoZones() == 5 && fabsf(eng->GetChompiEchoSec() - 120.f / 130.f) < .003f, "at 130 BPM two beats fit the line: the top step is 2 beats");
+  Check(eng->EchoZones() == kKidEchoSteps && fabsf(eng->GetChompiEchoSec() - 120.f / 130.f) < .003f, "at 130 BPM two beats fit the line: the top step is 2 beats");
   eng->SetTempoBpm(100.f); Wait(50);
   // A loop's layer echo, under blue: the loop's beat.
   Turn(3, -200); Wait(100);
@@ -5480,7 +5482,7 @@ static void Controls81Echo(){
   Press(PLAY); Wait(100);
   Turn(3, 200); Wait(200);
   const float lb = (float)eng->loop_bf_ / 48000.f;
-  Check(eng->GetLayerFx(1, kFxEcho) > .5f && fabsf(eng->GetLoopEchoSec() - lb * (eng->EchoZones() == 5 ? 2.f : 1.f)) < .003f,
+  Check(eng->GetLayerFx(1, kFxEcho) > .5f && fabsf(eng->GetLoopEchoSec() - lb * (eng->EchoZones() == kKidEchoSteps ? 2.f : 1.f)) < .003f,
         "a layer's echo turned all the way under blue: the loop's echo on the loop's beat");
   Release(PLAY); Wait(200);
 }
@@ -6085,8 +6087,15 @@ static void Controls89Chord(){
   Chord();
   Check(LoopWin() && eng->IsLoopPlaying() && eng->GetLoopState() == KidLoopState::PLAYING,
         "the chord opens the loops' window; the loop plays on, no layer, no stop");
-  { int green = 0, other = 0; for(int i = 0; i < 600; i++){ Wait(1); if(ch[1] > .2f && ch[0] < .05f && ch[2] < ch[1]) green++; else if(ch[0] + ch[1] + ch[2] > .1f) other++; }
-    Check(green > 100 && other == 0, "CHOMPI blinks green in the window"); }
+  { const float* bl = led_pth[KidPage::kPthPlay];
+    auto G = [](const float* c){ return c[1] > .2f && c[0] < .05f && c[2] < c[1]; };
+    int both = 0, apart = 0, dark = 0, chl = 0; float c0[3] = {ch[0], ch[1], ch[2]};
+    for(int i = 0; i < 600; i++){ Wait(1); const bool gy = G(y), gb = G(bl);
+      if(gy && gb) both++; else if(gy != gb) apart++; else if(y[0] + y[1] + y[2] < .02f && bl[0] + bl[1] + bl[2] < .02f) dark++;
+      if(fabsf(ch[0] - c0[0]) + fabsf(ch[1] - c0[1]) + fabsf(ch[2] - c0[2]) > .05f || G(ch)) chl++; }
+    printf("  window: yellow+blue green %d, dark %d, apart %d, CHOMPI changed %d\n", both, dark, apart, chl);
+    Check(both > 100 && dark > 100 && apart == 0, "controls-91 (Steve Dec 20: \"both the leds above blue and yellow should flash\"): yellow and blue blink green together in the window");
+    Check(chl == 0, "controls-91 (\"the chompi key isn't involved here\"): CHOMPI doesn't blink in the window"); }
   Check(Dark(led_smt[KidPage::led_map[Key(4)]]), "no loop saved yet: the keys are dark");
   Press(Key(4)); Wait(40); Release(Key(4)); Wait(1500);
   Check(eng->LoopSlotHas(4) && FileExists("loop_3.lay") && !eng->SlotHasRecording(4) && !FileExists("key_3.wav"),
@@ -6132,7 +6141,9 @@ static void Controls89Chord(){
   Check(eng->IsLoopEmpty(), "(the loop cleared)");
   Chord();
   Check(LoopWin(), "with loops saved, the chord opens the window with the looper empty");
-  { int white = 0; for(int i = 0; i < 600; i++){ Wait(1); if(White(ch)) white++; } Check(white > 100, "CHOMPI blinks white: no loop to put on it"); }
+  { int white = 0, chw = 0; const float* bl = led_pth[KidPage::kPthPlay];
+    for(int i = 0; i < 600; i++){ Wait(1); if(White(y) && White(bl)) white++; if(White(ch)) chw++; }
+    Check(white > 100 && chw == 0, "controls-91: yellow and blue blink white: no loop to keep (CHOMPI out of it)"); }
   Chord();
   Hold(Key(6), 2300); Wait(800);
   Check(!eng->LoopSlotHas(6) && !FileExists(LName(6)), "the looper empty: a 2 s hold clears a saved loop");
@@ -6227,6 +6238,80 @@ static void Controls88NoLoopSave(){
   Check(eng->SlotHasRecording(5) && eng->slots_[5].Length() < eng->loop_end_frame_ - eng->loop_start_frame_ && eng->LoopUnkept() && eng->GetLoopPad() < 0,
         "CHOMPI's tap, then a dark key: the take is saved there, never the loop");
   Check(!KidLoopSaveOn(), "(loop saving stays parked)");
+}
+
+// controls-91 (Steve Dec 20, his controls-90 notes 5 and 6): per-key, a
+// pad's knob 4 effect stays on it while another pad plays, its first hit
+// back included, with nothing reset (no pop).
+static bool SlotVoiceRinging(int slot){ for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && !v.is_temp && v.slot == slot && v.env_target > 0.f) return true; return false; }
+static void Controls91PadFx(){
+  printf("--- controls-91: a pad keeps its effect when another pad plays ---\n");
+  PowerOn(true);
+  eng->SetTempoBpm(100.f);
+  Record(1300); KeepOn(0); Wait(2500);
+  Record(1300); KeepOn(1); Wait(2500);
+  ClearWaiting(); Wait(300);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Check(eng->GetTempOrigin() == 0, "(pad 1 played: the knobs on it)");
+  Turn(3, 90); Wait(3000);
+  const float echo = eng->GetFxAmount(kFxEcho);
+  printf("  knob 4 %.3f: echo %.3f, warble %.3f\n", page->enc_values_[3], echo, eng->GetFxAmount(kFxWarble));
+  Check(echo > .3f && eng->FxSlot() < 0, "(knob 4 right: pad 1 has an echo)");
+  // Pad 1 ringing, then pad 2: pad 1's notes keep the echo, nothing resets.
+  Press(Key(0)); Wait(60);
+  float lo = 1.f; bool cut = false; float pre = eng->fx_cur_[kFxEcho];
+  Press(Key(1));
+  for(int i = 0; i < 300; i++){ Wait(1); lo = fminf(lo, eng->fx_cur_[kFxEcho]);
+    for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && v.slot == 0 && !v.is_temp && v.fast_release) cut = true; }
+  Release(Key(1)); Release(Key(0)); Wait(100);
+  Check(eng->GetTempOrigin() == 1 && eng->FxSlot() == 0, "pad 2 played: the knobs on pad 2, the echo stays on pad 1");
+  printf("  cut %d, lowest echo %.3f (%.3f), now %.3f\n", (int)cut, lo, echo, eng->GetFxAmount(kFxEcho));
+  Check(!cut && lo > pre - .005f && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f,
+        "Steve Dec 20 (\"there's a pop\"): pad 1's ringing note goes on through its echo, nothing reset");
+  Check(led_pth[4][0] + led_pth[4][1] + led_pth[4][2] < .05f, "knob 4 shows pad 2's effect: none (dark)");
+  Check(!eng->FxIsOn(), "pad 2 on CHOMPI has no effect of its own (a save bakes nothing of pad 1's into it)");
+  // Pad 1's first hit back: through its echo from the start.
+  Wait(500);
+  Press(Key(0)); Wait(3);
+  bool first = false; for(auto& v: eng->voices_) if(v.active && v.slot == 0 && !v.is_temp && v.env_target > 0.f) first = true;
+  const bool routed = eng->FxSlot() == 0 || eng->GetTempOrigin() == 0;
+  pre = eng->fx_cur_[kFxEcho]; lo = 1.f; for(int i = 0; i < 300; i++){ Wait(1); lo = fminf(lo, eng->fx_cur_[kFxEcho]); }
+  Release(Key(0)); Wait(200);
+  Check(first && routed, "Steve Dec 20 (\"the fx don't play the first time you hit the button\"): pad 1's first note back starts through its echo");
+  Check(eng->GetTempOrigin() == 0 && eng->FxSlot() < 0 && lo > pre - .005f && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f,
+        "the knobs back on pad 1, its echo on CHOMPI as it was, never reset on the way");
+  { float l = 0.f; for(int i = 0; i < 50; i++){ Wait(2); l = fmaxf(l, led_pth[4][0] + led_pth[4][1] + led_pth[4][2]); }
+    Check(l > .2f, "knob 4 lit for pad 1's echo again"); }
+  // A beat of the two: every hit of pad 1 has its echo, pad 2's none.
+  bool every = true;
+  for(int r = 0; r < 4; r++){
+    Press(Key(1)); Wait(40); Release(Key(1)); Wait(150);
+    Press(Key(0)); Wait(3);
+    if(!(eng->FxSlot() == 0 || eng->GetTempOrigin() == 0) || eng->fx_cur_[kFxEcho] < pre - .005f) every = false;
+    Wait(37); Release(Key(0)); Wait(150);
+  }
+  Check(every, "a beat on pads 1 and 2: every hit of pad 1 has its echo");
+  // Knob 4's tap on pad 2 (dry already) leaves pad 1's echo.
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  Check(eng->FxSlot() == 0, "(pad 2 again)");
+  Tap(KNOB4_SW); Wait(600);
+  Check(eng->FxSlot() == 0 && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f, "knob 4's tap on pad 2: pad 1 keeps its echo");
+  // Knob 4 turned on pad 2: the effect is pad 2's now.
+  Turn(3, -40); Wait(300);
+  printf("  knob 4 %.3f: echo %.3f, filter %.3f\n", page->enc_values_[3], eng->GetFxAmount(kFxEcho), eng->GetFxAmount(kFxFilter));
+  Check(eng->FxSlot() < 0 && eng->GetFxAmount(kFxEcho) < .001f && eng->GetFxAmount(kFxFilter) < .45f,
+        "knob 4 turned on pad 2: one effect at a time, it's pad 2's (a filter) now");
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Check(eng->GetTempOrigin() == 0 && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f, "pad 1 played: its own echo comes back");
+  Check(eng->FxSlot() < 0, "(pad 1's echo is CHOMPI's own again)");
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  Check(eng->GetTempOrigin() == 1 && eng->FxSlot() < 0 && eng->GetFxAmount(kFxFilter) < .45f, "pad 2 has a filter of its own: it takes the effect over");
+  // Chromatic: CHOMPI's own effect.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  eng->SetPerKeyMode(false);
+  Check(eng->FxSlot() < 0, "out of per-key: no pad keeps an effect");
+  eng->SetPerKeyMode(true);
 }
 
 // controls-90 (Steve Dec 19: "Copy on first turn"): per-key, a pad played
@@ -6415,6 +6500,7 @@ int main(){
   if(getenv("ONLY84C")){ FxCost(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84X")){ EchoClearChunks(); SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY87")){ Controls87Focus(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY91")){ Controls81Echo(); Controls91PadFx(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY90")){ Controls90LazyCopy(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY89")){ Controls89Chord(); Controls89LongCopy(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY88")){ Controls88NoLoopSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6507,6 +6593,7 @@ int main(){
   Controls89Chord();
   Controls89LongCopy();
   Controls90LazyCopy();
+  Controls91PadFx();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
