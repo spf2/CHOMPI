@@ -1709,7 +1709,7 @@ static void SilentLoop(){
   Record(1300); KeepOn(3); Wait(2500);
   Tap(LOOP); Tap(Key(3)); Wait(1500); Tap(LOOP); Wait(2000);
   int slot=-1;
-  Check(page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE, "a loop just recorded: picked, the trim knobs leave it");
+  Check(page->loop_picked_ && page->GetTrimTarget(&slot)!=KidPage::TrimTarget::LOOP, "a loop just recorded: picked, never trimmed (controls-95: the trim knobs stay on the sound)");
   MuteAll(); Wait(240);
   Check(eng->IsLoopSilent(), "every layer muted: silence");
   Check(!page->loop_picked_ && page->GetTrimTarget(&slot)!=KidPage::TrimTarget::LOOP, "the pick drops with nothing of the loop heard");
@@ -1783,11 +1783,11 @@ static void LoopOrSound(){
   const float* y = led_pth[KidPage::kPthLoop];
   auto YellowLow = [&](){ float lo = 1.f; for(int i = 0; i < 1000; i++){ Wait(1); lo = fminf(lo, y[1]); } return lo; };
   int slot=-1;
-  Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE,
-        "a loop just recorded: the knobs are on it (no trim), the sound stays on CHOMPI");
+  Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP,
+        "a loop just recorded: yellow lit, the sound stays on CHOMPI, and (controls-95, Steve Dec 20: \"trim and speed dont\") knobs 1 to 3 stay on it");
   float yhi = 0.f; for(int i = 0; i < 2000; i++){ Wait(1); yhi = fmaxf(yhi, y[1]); } // controls-41: an unsaved loop breathes
   Check(DimBlue(c) && yhi > .6f, "yellow is lit; CHOMPI dim blue: its saved sound is still there to edit (controls-82)");
-  Check(Dark(led_pth[2]) && Dark(led_pth[3]), "the loop has the knobs: knobs 2 and 3 dark (a turn does nothing)");
+  Check(WhiteL(led_pth[2]) && WhiteL(led_pth[3]), "controls-95: knobs 2 and 3 lit, on CHOMPI's sound");
   Check(Dark(led_pth[4]), "knob 4 dry on the loop's newest layer: dark (Steve Dec 18: no light at dry)");
   RecordPaused(1300);
   Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound recorded: CHOMPI blue, the knobs edit it");
@@ -1801,8 +1801,8 @@ static void LoopOrSound(){
   Check(eng->TempWaiting() && page->loop_picked_ && eng->GetLoopLayerCount() == 2, "a layer recorded: the knobs go to the loop; the sound isn't thrown away");
   const float ls0 = eng->GetLoopTrimStartFrac();
   Turn(1,8); Wait(100);
-  Check(page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE && eng->GetLoopTrimStartFrac() == ls0,
-        "knob 2 on the loop: no trim, the loop stays its bars");
+  Check(page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP && eng->GetLoopTrimStartFrac() == ls0,
+        "knob 2 after a layer: the loop stays its bars; controls-95: it trims CHOMPI's sound");
   { const float t0 = eng->GetTempTrimStart(); Tap(CHOMPI); Wait(3500);
     Check(!page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP && eng->GetTempTrimStart() == t0,
           "a CHOMPI tap and no key: its sound is back under the knobs");
@@ -6594,6 +6594,104 @@ static void Controls94(){
   Check(!eng->SlotPending(0) || !eng->pend_[0].parked || true, "(nothing written to the pad's sound)");
 }
 
+
+// controls-95 (Steve Dec 20, on controls-94: "first time it's playing dry
+// after switching keys. also if mash a bunch of keys then the fx knob led
+// doesn't come back on"; "changing pitch of note sometimes doesn't work
+// when making loops"; "even without loop"; "led dark too"; "fx work, but
+// trim and speed dont").
+static void Controls95(){
+  printf("--- controls-95: pads keep their effects through a mash; knobs 1 to 3 on the pad after a loop ---\n");
+  PowerOn(true);
+  for(int k = 0; k < 4; k++){ Record(1300); KeepOn(k); Wait(2500); }
+  ClearWaiting(); Wait(300);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+  Turn(3, 90); Wait(800);
+  const float echo = eng->GetFxAmount(kFxEcho);
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(400);
+  Turn(3, -40); Wait(800);
+  const float filt = eng->GetFxAmount(kFxFilter);
+  Check(echo > .3f && filt < .45f, "(pad 1 has an echo, pad 2 a filter)");
+  // A mash: pads pressed faster than the knobs can follow the focus.
+  for(int r = 0; r < 20; r++){ int k = (r * 7) % 4; Press(Key(k)); Wait(5 + r % 3); Release(Key(k)); Wait(3); }
+  for(int r = 0; r < 10; r++){ Press(Key(r % 4)); Wait(2); }
+  Wait(50); for(int k = 0; k < 4; k++) Release(Key(k));
+  Wait(800);
+  printf("  after the mash: pad 1 echo %.3f, pad 2 filter %.3f\n", eng->PadFxAmount(0, kFxEcho), eng->GetTempOrigin() == 1 ? eng->GetFxAmount(kFxFilter) : eng->PadFxAmount(1, kFxFilter));
+  Check(eng->SlotPending(0) && eng->SlotPending(1) && (eng->GetTempOrigin() == 0 || fabsf(eng->PadFxAmount(0, kFxEcho) - echo) < 1e-3f),
+        "Steve Dec 20 (\"if mash a bunch of keys\"): pads 1 and 2 keep their effects through a mash");
+  Check(!eng->SlotPending(2) && !eng->SlotPending(3), "the pads with no edits get none from the mash");
+  // Each pad's first hit after the mash: its own effect.
+  Press(Key(2)); Wait(40); Release(Key(2)); Wait(400);
+  Press(Key(0)); Wait(2);
+  int c0 = ChainOf(0);
+  Check(c0 >= 0 && fabsf(eng->pfx_[c0].cur[kFxEcho] - echo) < .01f, "Steve Dec 20 (\"first time it's playing dry after switching keys\"): pad 1's first hit plays its echo");
+  Wait(40); Release(Key(0)); Wait(400);
+  { const float* k4 = led_pth[4];
+    printf("  pad 1 in focus: knob 4 %.3f, light %.2f %.2f %.2f\n", page->enc_values_[3], k4[0], k4[1], k4[2]);
+    Check(eng->GetTempOrigin() == 0 && fabsf(eng->GetFxAmount(kFxEcho) - echo) < 1e-3f && !Dark(k4),
+          "pad 1 back in focus: knob 4 on its echo, and its light on"); }
+  Press(Key(1)); Wait(2);
+  const int c1 = ChainOf(1);
+  Check(c1 >= 0 && fabsf(eng->pfx_[c1].cur[kFxFilter] - filt) < .01f, "pad 2's first hit plays its filter");
+  Wait(40); Release(Key(1)); Wait(400);
+  // Knob 1 bends a pad that has an effect.
+  Turn(0, 5); Wait(300);
+  Press(Key(1)); Wait(100);
+  const float sp = eng->VoiceSpeedForKey(Key(1));
+  Release(Key(1)); Wait(300);
+  printf("  pad 2 (filter) after knob 1: speed %.3f\n", sp);
+  Check(fabsf(sp) > 1.03f && !Dark(led_pth[1]), "Steve Dec 20 (\"there's an fx, but the pitch won't bend\"): knob 1 bends a pad with an effect, its light on");
+  // Per-key, a loop on its way and just made: knobs 1 to 4 on the pad.
+  Tap(KNOB1_SW); Wait(300);
+  Press(Key(2)); Wait(40); Release(Key(2)); Wait(400);
+  Turn(2, -100); Wait(100);
+  Tap(LOOP); Wait(100);
+  { const float k0 = page->enc_values_[0]; Turn(0, 4); Wait(200);
+    printf("  armed: knob 1 %.3f -> %.3f\n", k0, page->enc_values_[0]);
+    Check(page->enc_values_[0] > k0 + .01f && !Dark(led_pth[1]), "Steve Dec 20 (\"changing pitch of note sometimes doesn't work when making loops\"): yellow tapped, knob 1 still bends the pad"); }
+  Press(Key(3)); Wait(300); Release(Key(3)); Wait(800); Tap(LOOP); Wait(800);
+  if(!eng->IsLoopPlaying()){ WaitTakeClose(); Wait(500); }
+  Check(eng->IsLoopPlaying(), "(per-key: a loop just recorded, playing)");
+  Press(Key(2)); Wait(40); Release(Key(2)); Wait(400);
+  Check(eng->GetTempOrigin() == 2, "(pad 3 in focus)");
+  const float t0 = eng->GetTempTrimStart();
+  Turn(0, 5); Wait(300); Turn(1, 8); Wait(300);
+  Press(Key(2)); Wait(100);
+  const float sp3 = eng->VoiceSpeedForKey(Key(2));
+  Release(Key(2)); Wait(300);
+  printf("  loop playing: pad 3 speed %.3f, trim %.3f -> %.3f\n", sp3, t0, eng->GetTempTrimStart());
+  Check(fabsf(sp3) > 1.03f && !Dark(led_pth[1]), "knob 1 bends the pad with a loop playing");
+  Check(eng->GetTempTrimStart() > t0 + .01f && !Dark(led_pth[2]), "knob 2 trims the pad with a loop playing");
+  Turn(3, 60); Wait(400);
+  const float e3 = eng->GetFxAmount(kFxEcho);
+  Check(e3 > .1f && !eng->fx_on_loop_, "(knob 4 on pad 3 too)");
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+  Press(Key(2)); Wait(2);
+  const int c2 = ChainOf(2);
+  Check(eng->SlotPending(2) && c2 >= 0 && fabsf(eng->pfx_[c2].cur[kFxEcho] - e3) < .01f,
+        "an effect set with a loop playing stays on the pad: its first hit back plays it");
+  Wait(40); Release(Key(2)); Wait(400);
+  // Chromatic: a loop just made (yellow lit) leaves knobs 1 to 3 on CHOMPI's sound.
+  PowerOn(false);
+  Record(1300); Wait(2500);
+  Check(eng->TempWaiting(), "(chromatic: a take on CHOMPI)");
+  Turn(2, -100); Wait(100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  if(!eng->IsLoopPlaying()){ WaitTakeClose(); Wait(500); }
+  printf("  chromatic: loop playing %d, yellow lit %d, CHOMPI waiting %d\n", (int)eng->IsLoopPlaying(), (int)page->loop_picked_, (int)eng->TempWaiting());
+  { const float k0 = page->enc_values_[0], ct = eng->GetTempTrimStart();
+    Turn(0, 5); Wait(300); Turn(1, 8); Wait(300);
+    Check(page->loop_picked_ && page->enc_values_[0] > k0 + .01f && !Dark(led_pth[1]),
+          "chromatic, a loop just made: knob 1 bends CHOMPI's sound (was dead until CHOMPI was tapped)");
+    Check(eng->GetTempTrimStart() > ct + .01f, "and knob 2 trims it"); }
+  // Under held blue, knob 1 is still the layer's pitch.
+  Press(PLAY); Wait(100); Turn(0, 2); Wait(100);
+  const int L = eng->GetLoopLayerCount() - 1;
+  Check(L >= 0 && eng->GetLayerShift(L) != 0, "under held blue, knob 1 moves the layer's pitch");
+  Release(PLAY); Wait(300);
+}
+
 static void Controls87Focus(){
   printf("--- controls-87: per-key, the knobs follow the last pad played ---\n");
   PowerOn(true);
@@ -6697,6 +6795,7 @@ static void Controls87Focus(){
 int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
+  if(getenv("ONLY95")){ Controls95(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY94")){ Controls94(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_DIAL")){ FxStack(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY80K")){ Controls80Knob1(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6816,6 +6915,7 @@ int main(){
   Controls91PadFx();
   Controls93();
   Controls94();
+  Controls95();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

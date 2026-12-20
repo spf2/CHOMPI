@@ -240,6 +240,13 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-95, pads keep their effects through a quick switch; knobs 1 to 3 stay on the sound when a loop is made
+
+Steve Dec 20, on controls-94: "first time it's playing dry after switching keys. also if mash a bunch of keys then the fx knob led doesn't come back on when i hit a key again"; "changing pitch of note sometimes doesn't work when making loops"; "even without loop, i have a situation where there's an fx, but the pitch won't bend"; "led dark too"; "fx work, but trim and speed dont".
+
+- Quick switches: when a pad came into focus, the page put the knobs on it on its next pass. A second pad pressed before that pass saved the knobs as they still stood (the pad before's, or dry) as the first pad's edits, so its effect was lost: its next hit played dry and knob 4's light stayed dark on it. The engine now leaves a pad's kept edits alone until the page has put the knobs on it (ParkFocus waits on fx_live_ok_).
+- A loop made: tapping yellow (and a loop or layer just recorded, yellow lit) took knobs 1 to 3 off the sound until CHOMPI or another pad was tapped: knob 1 didn't bend, the trims did nothing, their lights went dark, while knob 4 (controls-94) still worked. Like knob 4, knobs 1 to 3 now stay on the sound being played; the loop is theirs only under held blue (knob 1 = the layer's pitch, as before). A loop is still never trimmed. Knob 4 turns with yellow lit now also count as the pad's edit, so the pad keeps them.
+
 ### controls-94, a new pad starts at its own pitch; knob 4 is the sound's, the loop's only under blue
 
 - **No glide from the last pad (Steve Dec 20, #2: "after bending one sample, then playing another sample, i hear a quick ramp down to the second samples tone").** Per-key, knob 1 follows the pad in focus. When the focus moved, the pad just pressed joined the knob while the knob was still at the old pad's bend, then glided (about 40 ms) to its own speed. Now the knob jumps to the new pad's speed the moment its notes join it (`JumpSpeedKnob`, `speed_jump_`), with no crossfade, since nothing on the knob is sounding at the old speed. Same for a sound brought onto CHOMPI.

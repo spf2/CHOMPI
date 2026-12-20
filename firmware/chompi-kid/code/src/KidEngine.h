@@ -1972,6 +1972,12 @@ public:
             return;
         // Its dry take still on the way: the edits kept stay as they were.
         if(dry_loading_ && dry_load_slot_ == o) return;
+        // controls-95 (Steve Dec 20: "if mash a bunch of keys then the fx
+        // knob led doesn't come back on"; "first time it's playing dry after
+        // switching keys"): the page hasn't put the knobs on this pad yet
+        // (ApplyFocus), so what they hold is the last pad's. Its edits kept
+        // stay as they were; they mustn't be overwritten with those.
+        if(!fx_live_ok_) return;
         KidPendEdit& p = pend_[o];
         if(!TempEdited())
         {
@@ -2039,8 +2045,8 @@ public:
         if(focus_slot_ >= 0) { focus_slot_ = slot; return true; } // chord: the last one
         if(temp_waiting_ && temp_origin_ == slot) return false;    // already
         if(TempLong() && TempVoicesSounding()) return false;
-        fx_live_ok_ = false; // controls-92: knob 4 is the next pad's once it has its settings
         ParkFocus();
+        fx_live_ok_ = false; // controls-92: knob 4 is the next pad's once it has its settings
         AbortDryLoad();
         const int back = (temp_waiting_ && dry_swap_wait_ == false && TempIsSlotAudio())
                              ? temp_origin_ : -1;
@@ -8858,7 +8864,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-94";
+    static constexpr const char* kKidFwTag = "controls-95";
     void QueueLog(const char* line)
     {
 #if !KID_LOG

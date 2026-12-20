@@ -1055,7 +1055,7 @@ namespace chompi
                         }
                     }
                     if(tap && k == 0 && !loop_held_ && !KnobOneIsTempo()
-                       && ((engine_->TempWaiting() && !loop_picked_) || SynthPicked()))
+                       && (engine_->TempWaiting() || SynthPicked())) // controls-95
                         TapReset(0, now);
                     if(tap && k == 4 && PurpleIsTempo())
                     {
@@ -1125,7 +1125,9 @@ namespace chompi
             // the rest); .01 per increment.
             // controls-46 (Steve: "Sounds right"): a turn on a sound
             // brought from a key is an unsaved edit, so CHOMPI breathes.
-            if(!loop_picked_ && !loop_held_ && !yellow_holding_ && !yellow_knob_
+            // controls-95: on the sound being played even right after a
+            // loop or layer was made (knob 4's rule since controls-94).
+            if(!loop_held_ && !yellow_holding_ && !yellow_knob_
                && encoderID <= 3
                && !(encoderID == 0 && KnobOneIsTempo()))
                 engine_->MarkTempEdited();
@@ -1174,8 +1176,12 @@ namespace chompi
                     tempo_pos_ = daisysp::fclamp(tempo_pos_ + (float)turns * .01f, 0.f, 1.f);
                     ApplyKnob(0);
                 }
-                else if((!engine_->TempWaiting() && !SynthPicked()) || loop_picked_)
+                else if(!engine_->TempWaiting() && !SynthPicked())
                 {
+                    // controls-95 (Steve Dec 20: "changing pitch of note
+                    // sometimes doesn't work when making loops"): a loop
+                    // just made no longer takes knob 1 off the sound; the
+                    // loop's pitch is under held blue.
                     // controls-34: the loop's speed is the big knob, so
                     // with the loop under the knobs knob 1 rests.
                     // controls-24: knob 1 edits only what's on CHOMPI (or
@@ -1866,7 +1872,7 @@ namespace chompi
         }
         void ResetKnob(int k)
         {
-            if(!loop_picked_ && k != 4 && k != 5 && !(k == 0 && KnobOneIsTempo()))
+            if(!(loop_held_ && k <= 3) && k != 4 && k != 5 && !(k == 0 && KnobOneIsTempo())) // controls-95
                 engine_->MarkTempEdited(); // controls-46
             switch(k)
             {
@@ -1878,7 +1884,7 @@ namespace chompi
                         tempo_pos_ = .5f; // 60 + .5*80 = 100 BPM
                         ApplyKnob(0);
                     }
-                    else if((engine_->TempWaiting() && !loop_picked_) || SynthPicked()) // controls-24: only CHOMPI's sound
+                    else if(engine_->TempWaiting() || SynthPicked()) // controls-24: only CHOMPI's sound (controls-95: loop or not)
                     {
                         // controls-57 (Steve Dec 14: "no way to set to
                         // chromatic when reversed"): backwards, the reset is
@@ -2908,7 +2914,7 @@ namespace chompi
         // picked, and the picked key is empty.
         bool SynthPicked() const
         {
-            if(engine_->TempWaiting() || engine_->IsRecording() || loop_picked_)
+            if(engine_->TempWaiting() || engine_->IsRecording())
                 return false;
             // Per-key: empty pads are silent, so there's no synth.
             if(engine_->GetPerKeyMode())
@@ -3216,7 +3222,9 @@ namespace chompi
             // on CHOMPI; the bar count sets a loop's length): the loop is
             // never trimmed, and while blue is held (the layer mixer) the
             // trim knobs are dead.
-            if(loop_picked_ || loop_held_)
+            // controls-95: a loop just made no longer takes them off the
+            // sound (only held blue does), as knob 4 since controls-94.
+            if(loop_held_)
                 return TrimTarget::NONE;
             // The waiting temp recording (BOTH modes).
             if(engine_->TempWaiting())
@@ -3366,8 +3374,9 @@ namespace chompi
         {
             *slot_out = -1;
             // The loop has no fades: picked, the fade page is inert; and
-            // nothing while blue is held (controls-51).
-            if(loop_picked_ || loop_held_)
+            // nothing while blue is held (controls-51; controls-95: held
+            // blue only, a loop just made leaves them on the sound).
+            if(loop_held_)
                 return EnvTarget::NONE;
             // The waiting temp recording (BOTH modes).
             if(engine_->TempWaiting())
@@ -4114,7 +4123,6 @@ namespace chompi
         {
             if(loop_held_) return true;
             if(engine_->IsLoopEmpty() || engine_->IsLoopSilent()) return false;
-            if(loop_picked_) return true;
             return !engine_->TempWaiting() && !engine_->IsRecording() && engine_->GetEditSlot() < 0;
         }
         int TrimLayer() const
@@ -5205,8 +5213,8 @@ namespace chompi
                 }
                 else if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
                     amt = 0.f; // CHOMPI recording: at rest
-                else if((!engine_->TempWaiting() && !SynthPicked()) || loop_picked_)
-                    lit = false; // knob 1 has nothing to turn
+                else if(!engine_->TempWaiting() && !SynthPicked())
+                    lit = false; // knob 1 has nothing to turn (controls-95: loop or not)
                 else
                 {
                     const float v = enc_values_[0];
