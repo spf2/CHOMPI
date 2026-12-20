@@ -181,6 +181,17 @@ class FxEngine
         std::fill(&buffer_[0], &buffer_[size], 0);
         write_ptr_ = 0;
     }
+    // controls-93: Clear a part at a time (n words from at), so a whole
+    // line isn't cleared inside one audio block. True once it's all done.
+    bool ClearPart(size_t& at, size_t n)
+    {
+        const size_t e = at + n < size ? at + n : size;
+        if(at < e) std::fill(&buffer_[at], &buffer_[e], 0);
+        at = e;
+        if(at < size) return false;
+        write_ptr_ = 0;
+        return true;
+    }
 
     struct Empty
     {

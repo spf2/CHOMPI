@@ -156,6 +156,10 @@ class Reverb {
   inline void Clear() {
     engine_.Clear();
   }
+  // controls-93: a part of Clear (see FxEngine::ClearPart).
+  inline bool ClearPart(size_t& at, size_t n) {
+    return engine_.ClearPart(at, n);
+  }
   
  private:
   typedef FxEngine<32768, FORMAT_16_BIT> E;

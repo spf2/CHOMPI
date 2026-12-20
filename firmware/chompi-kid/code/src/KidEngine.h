@@ -617,7 +617,13 @@ struct KidLookLim
         const float aim = top * .98f;
         for(size_t i = 0; i < n; i++)
         {
-            const float xl = il[i], xr = ir[i];
+            // controls-93 (Steve Dec 20: a pop, then "all keys are silent
+            // until reboot"): a junk sample (huge, or not a number) set
+            // the peak so high the gain stayed near zero for minutes.
+            // Nothing real is ever this loud: it plays as silence.
+            float xl = il[i], xr = ir[i];
+            if(!(fabsf(xl) < 64.f)) xl = 0.f;
+            if(!(fabsf(xr) < 64.f)) xr = 0.f;
             const float a = fmaxf(fabsf(xl), fabsf(xr));
             if(a >= env) { env = a; hold = kHold; }
             else if(hold > 0) hold--;
@@ -729,6 +735,8 @@ static constexpr int kKidPadFxMin = 2;
 static constexpr float kKidPadFxLoadCap = .8f;   // over this share of a block: 2 chains
 static constexpr float kKidPadFxQuietSec = 1.1f;
 static constexpr float kKidPadFxFadeSec = .005f; // a dropped pad fades out this fast
+// controls-93: a reverb's 32768-word line is cleared this much a block.
+static constexpr size_t kKidRevClearPart = 4096;
 
 // Main-loop code that runs rarely: kept small (the ISR's stays fast).
 #define KID_SMALL __attribute__((noinline, optimize("Os")))
@@ -1515,7 +1523,19 @@ public:
         }
         loop_tap_.want = EchoFrames(mx);
     }
-    struct EchoTap { volatile float want = 0.f; float cur = 0.f, old = 0.f, x = 1.f; };
+    // controls-93: written counts the frames put in the line since it was
+    // last let go (Forget). A read further back than that plays silence,
+    // so an echo line never has to be cleared (a whole line cleared
+    // inside one audio block took longer than the block: a load spike).
+    struct EchoTap
+    {
+        volatile float want = 0.f;
+        float cur = 0.f, old = 0.f, x = 1.f;
+        uint32_t written = 0;
+        inline void Forget() { written = 0; }
+        inline void Wrote() { if(written < kKidDelayFrames) written++; }
+        inline float Gate(float d) const { return (d + 2.f) <= (float)written ? 1.f : 0.f; }
+    };
     // ISR: one read of an echo line at its tap's time, crossfading from
     // the old time when it has just stepped.
     inline InterpolatedDelayLine::AudioSample TapRead(InterpolatedDelayLine& d, EchoTap& t, float xstep)
@@ -1528,14 +1548,18 @@ public:
         }
         const float c = t.cur > 0.f ? t.cur : delay_time_ * sr_;
         InterpolatedDelayLine::AudioSample a = d.Read(c);
+        const float g = t.Gate(c);
         if(t.x < 1.f)
         {
             const InterpolatedDelayLine::AudioSample o = d.Read(t.old);
-            const float x = t.x;
-            a.l = (int16_t)((float)o.l * (1.f - x) + (float)a.l * x);
-            a.r = (int16_t)((float)o.r * (1.f - x) + (float)a.r * x);
+            const float go = t.Gate(t.old) * (1.f - t.x);
+            const float ga = g * t.x;
+            a.l = (int16_t)((float)o.l * go + (float)a.l * ga);
+            a.r = (int16_t)((float)o.r * go + (float)a.r * ga);
             t.x = fminf(1.f, t.x + xstep);
+            return a;
         }
+        if(g < 1.f) a.l = a.r = 0;
         return a;
     }
     inline float GetChompiEchoSec() const { return chompi_tap_.cur / sr_; }
@@ -1851,7 +1875,9 @@ public:
         if(keep)
         {
             const size_t n = temp_.length_frames;
+            main_busy_ = true;
             std::copy(&slots_[s].mem[0], &slots_[s].mem[n * 2], &temp_own_[0]);
+            main_busy_ = false;
             temp_copies_++;
         }
         temp_.mem = temp_own_;
@@ -2253,11 +2279,17 @@ public:
         while(request_fifo.Pop(&req))
         {
             if(req.type_ == KidKeyRequest::Type::START)
+            {
+                NoteIsr(kIsrNote);
                 StartVoice(req.key_, req.midi_note_, req.stream_ch_);
+            }
             else if(req.type_ == KidKeyRequest::Type::STOP)
                 StopVoice(req.key_);
             else if(req.type_ == KidKeyRequest::Type::RETEMP)
+            {
+                NoteIsr(kIsrFocus);
                 RetargetTempVoices(req.key_);
+            }
             else
             {
                 for(size_t i = 0; i < kKidMaxPoly; i++)
@@ -2580,7 +2612,10 @@ public:
             if(loop_blank_from_ > 0 && loop_blank_from_ < loop_.Length())
                 FadeLoopTail(loop_blank_from_, loop_.Length());
             loop_blank_from_ = 0;
+            main_busy_ = true;
             RunFirstTakeAutoBeat();
+            ComputeWaveform(&loop_, loop_wave_peaks_); // controls-93: was in the ISR
+            main_busy_ = false;
             // controls-51 (Steve Dec 14: "the loop that plays back is far
             // shorter than what i recorded"): no auto trim of the loop's
             // end. A loop is its bar count, rests and all.
@@ -2590,10 +2625,12 @@ public:
             auto_trim_pending_ = false;
             if(temp_waiting_ && !temp_.Empty())
             {
+                main_busy_ = true;
                 RunAutoTrim();
                 CleanHiss();
                 RunPitchDetect();
                 MarkTakeNote();
+                main_busy_ = false;
             }
         }
     }
@@ -4810,6 +4847,7 @@ public:
     void StopLoopRecord()
     {
         if(loop_state_ != KidLoopState::RECORDING) return;
+        NoteIsr(kIsrLoop);
         loop_state_ = KidLoopState::PLAYING;
         loop_pos_ = 0.f;
         close_pending_ = false;
@@ -4842,7 +4880,9 @@ public:
         loop_start_beat_ = 0;
         loop_end_beat_ = (bf > 0) ? (int)(loop_.Length() / bf) : 0;
         if(loop_end_beat_ < 1) loop_end_beat_ = 1;
-        ComputeWaveform(&loop_, loop_wave_peaks_);
+        // controls-93: its waveform is drawn by the main loop (below). Read
+        // here, in the audio interrupt, the whole loop took 35 blocks' time
+        // (the 3525% in Steve's load log, Dec 20, as the first take closed).
         // Trailing dead air (a late tap on yellow) is trimmed from the
         // main loop — the scan must never run in the audio ISR.
         loop_trim_pending_ = true;
@@ -8763,7 +8803,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-92";
+    static constexpr const char* kKidFwTag = "controls-93";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9003,21 +9043,35 @@ public:
         const double sum = load_sum_;
         const float pk = load_peak_;
         const int pp = load_peak_pads_, pl = load_peak_layers_;
+        const uint32_t tg = load_peak_tag_;
         load_blocks_ = 0;
         load_sum_ = 0.0;
         load_peak_ = 0.f;
         load_log_ms_ = now;
-        char line[128];
+        char line[192];
         if(!load_log_started_)
         {
             snprintf(line, sizeof(line), "--- boot, firmware %s, up to %d pad chains ---\r\n", kKidFwTag, kKidPadFxChains);
             AppendLoadLog(line);
             load_log_started_ = true;
         }
+        // controls-93: what the peak block was doing: a note starting, a
+        // pad chain starting, one taken from an older pad, the focus
+        // moving to another pad, a reverb being cleared, a loop or layer
+        // closing, the main loop busy reading or copying audio.
+        char what[64];
+        what[0] = 0;
+        static const char* const names[] = {"note", "chain", "steal", "focus", "clear", "loop", "main"};
+        for(int b = 0; b < 7; b++)
+            if(tg & (1u << b))
+            {
+                strncat(what, what[0] ? " " : "; ", sizeof(what) - strlen(what) - 1);
+                strncat(what, names[b], sizeof(what) - strlen(what) - 1);
+            }
         snprintf(line, sizeof(line),
-                 "%lus: avg %d%% peak %d%% (%d pads, %d layers) | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
+                 "%lus: avg %d%% peak %d%% (%d pads, %d layers%s) | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
                  (unsigned long)(now / 1000), (int)(100.0 * sum / (double)(n ? n : 1) + .5),
-                 (int)(pk * 100.f + .5f), pp, pl, (int)(load_boot_peak_ * 100.f + .5f),
+                 (int)(pk * 100.f + .5f), pp, pl, what, (int)(load_boot_peak_ * 100.f + .5f),
                  (int)load_boot_pads_, (int)load_boot_layers_, (unsigned long)load_over_);
         AppendLoadLog(line);
     }
@@ -11234,15 +11288,25 @@ private:
     // the loop's volume. It rings on 8 s after the last reverb is turned
     // down, then is cleared. A keep's mixdown borrows it (mix_job_): the
     // loop's reverb drops out meanwhile.
+    size_t lrev_clear_at_ = 0;
+    bool lrev_clearing_ = false;
+    void StepLoopRevClear()
+    {
+        if(!lrev_clearing_) return;
+        NoteIsr(kIsrClear);
+        lrev_clearing_ = !lrev_->ClearPart(lrev_clear_at_, kKidRevClearPart);
+    }
     __attribute__((noinline))
     void RunLoopReverb(float* ll, float* lr, size_t size)
     {
         if(lrev_ == nullptr || mix_job_) return;
         if(LoopFxGateShut())
         {
-            if(lrev_on_) lrev_->Clear(); // paused: the tail is gone, once
+            // paused: the tail is gone (controls-93: a part a block)
+            if(lrev_on_) { lrev_clear_at_ = 0; lrev_clearing_ = true; }
             lrev_on_ = false;
             lrev_tail_ = 0;
+            StepLoopRevClear();
             return;
         }
         if(lrev_target_ > .001f)
@@ -11251,13 +11315,21 @@ private:
         {
             if(lrev_on_)
             {
-                lrev_->Clear();
+                lrev_clear_at_ = 0;
+                lrev_clearing_ = true;
                 lrev_on_ = false;
             }
+            StepLoopRevClear();
             return;
         }
         else
             lrev_tail_ -= (int32_t)size;
+        if(lrev_clearing_) // back before it was all cleared: the rest now
+        {
+            NoteIsr(kIsrClear);
+            lrev_->ClearPart(lrev_clear_at_, 1u << 20);
+            lrev_clearing_ = false;
+        }
         lrev_on_ = true;
         const float out = loop_vol_;
         for(size_t i = 0; i < size; i++)
@@ -11289,7 +11361,7 @@ private:
         if(!ldel_ok_) return;
         if(LoopFxGateShut())
         {
-            if(lbus_on_) ldel_.FullClear(); // paused: the echo is gone, once
+            if(lbus_on_) loop_tap_.Forget(); // paused: the echo is gone, once
             lbus_on_ = false;
             lbus_lvl_ = 0.f;
             lbus_tail_ = 0;
@@ -11302,7 +11374,7 @@ private:
         {
             if(lbus_on_)
             {
-                ldel_.FullClear();
+                loop_tap_.Forget(); // controls-93: was a whole-line clear
                 lbus_on_ = false;
                 lbus_lvl_ = 0.f;
             }
@@ -11327,6 +11399,7 @@ private:
                 (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                 (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
             ldel_.Write(w);
+            loop_tap_.Wrote();
             ll[i] += dl * out * lfx_gate_;
             lr[i] += dr * out * lfx_gate_;
         }
@@ -11339,18 +11412,10 @@ private:
     // once inside the audio block whenever the echo turned off, far longer
     // than a block, so the sound dropped out with a pop. It is cleared a
     // little each block instead, while the echo is off.
-    static constexpr size_t kDelClearChunk = 1024;
-    size_t del_clear_at_ = 0;
-    bool del_clear_ = false;
-    void StartDelClear() { del_clear_ = true; del_clear_at_ = 0; }
-    void StepDelClear(bool all)
-    {
-        if(!del_clear_) return;
-        const size_t n = all ? del_.MaxSize() : kDelClearChunk;
-        del_.ClearRange(del_clear_at_, n);
-        del_clear_at_ += n;
-        if(del_clear_at_ >= del_.MaxSize()) del_clear_ = false;
-    }
+    // controls-93: no clearing at all now; the line is let go (its tap
+    // reads silence until written again), even when the echo comes back
+    // at once (84 then cleared the rest of the line in one block).
+    void StartDelClear() { chompi_tap_.Forget(); }
     struct PadFx
     {
         int slot = -1;      // the pad it plays, -1: free
@@ -11359,7 +11424,6 @@ private:
         bool ok = false;    // has its memory
         bool echo_on = false;
         int voices = 0;     // notes in it this block
-        uint32_t written = 0;  // echo frames written since it was taken
         int32_t quiet = 0;     // frames with no notes and nothing heard
         float gain = 1.f;
         float pk = 0.f;     // its loudest this block
@@ -11427,6 +11491,8 @@ public:
     // block, from chompi_main).
     void NoteAudioLoad(float x)
     {
+        const uint32_t tag = isr_tag_ | (main_busy_ ? kIsrMain : 0u);
+        isr_tag_ = 0;
         load_last_ = x;
         load_avg_ = load_avg_ + (x - load_avg_) * .01f;
         load_sum_ += x;
@@ -11437,6 +11503,7 @@ public:
             load_peak_ = x;
             load_peak_pads_ = PadFxCount();
             load_peak_layers_ = lvl_count_;
+            load_peak_tag_ = tag;
         }
         if(x > load_boot_peak_)
         {
@@ -11446,6 +11513,10 @@ public:
         }
     }
     inline float AudioLoadAvg() const { return load_avg_; }
+    // controls-93: what a block did, for the load log.
+    static constexpr uint32_t kIsrNote = 1, kIsrChain = 2, kIsrSteal = 4, kIsrFocus = 8,
+                              kIsrClear = 16, kIsrLoop = 32, kIsrMain = 64;
+    inline void NoteIsr(uint32_t t) { isr_tag_ = isr_tag_ | t; }
     inline float AudioLoadPeak() const { return load_boot_peak_; }
 private:
     static bool FxAllNeutral(const float* a)
@@ -11469,11 +11540,12 @@ private:
     }
     void PadFxTake(PadFx& x, int s, bool fresh, int live)
     {
+        NoteIsr(kIsrChain);
         x.slot = s;
         x.next = -1;
         x.dying = false;
         x.gain = 1.f;
-        x.written = 0;
+        x.tap.Forget();
         x.quiet = 0;
         x.echo_on = false;
         x.tap.want = 0.f;
@@ -11527,6 +11599,7 @@ private:
         }
         if(old_c < 0) return -1;
         PadFx& o = pfx_[old_c];
+        NoteIsr(kIsrSteal);
         for(size_t i = 0; i < kKidMaxPoly; i++)
         {
             KidVoice& u = voices_[i];
@@ -11539,37 +11612,6 @@ private:
         o.dying = true;
         o.next = s;
         return fresh ? -2 : -1;
-    }
-    // ISR: an echo read gated to what this chain has written since it was
-    // taken, so a reused line never plays an old pad's echo.
-    inline float PadTapGate(const PadFx& x, float d) const
-    {
-        return (d + 2.f) <= (float)x.written ? 1.f : 0.f;
-    }
-    inline InterpolatedDelayLine::AudioSample PadTapRead(PadFx& x, float xstep)
-    {
-        EchoTap& t = x.tap;
-        if(t.x >= 1.f && t.want > 0.f && t.want != t.cur)
-        {
-            t.old = t.cur > 0.f ? t.cur : t.want;
-            t.cur = t.want;
-            t.x = 0.f;
-        }
-        const float c = t.cur > 0.f ? t.cur : delay_time_ * sr_;
-        InterpolatedDelayLine::AudioSample a = x.del.Read(c);
-        float g = PadTapGate(x, c);
-        if(t.x < 1.f)
-        {
-            const InterpolatedDelayLine::AudioSample o = x.del.Read(t.old);
-            const float go = PadTapGate(x, t.old) * (1.f - t.x);
-            const float ga = g * t.x;
-            a.l = (int16_t)((float)o.l * go + (float)a.l * ga);
-            a.r = (int16_t)((float)o.r * go + (float)a.r * ga);
-            t.x = fminf(1.f, t.x + xstep);
-            return a;
-        }
-        if(g < 1.f) a.l = a.r = 0;
-        return a;
     }
     // ISR, after the notes: each chain's effect on its pad's notes, into
     // the mix; then the shared reverb; then chains let go.
@@ -11592,7 +11634,7 @@ private:
             f.on &= 7;
             const float e = fx_bypassed_ ? 0.f : x.cur[kFxEcho];
             const bool echo = !fx_bypassed_ && (e > .001f || t[kFxEcho] > .001f);
-            if(!echo) x.written = 0; // what's in the line is old from here
+            if(!echo) x.tap.Forget(); // what's in the line is old from here
             else if(!x.dying) x.tap.want = EchoFrames(t[kFxEcho]);
             x.echo_on = echo;
             const float rv = fx_bypassed_ ? 0.f : x.cur[kFxReverb];
@@ -11602,20 +11644,24 @@ private:
             const float fb = e * .6f;
             const float wet = e * kKidEchoWet;
             float pk = 0.f;
+            bool bad = false;
             for(size_t i = 0; i < size; i++)
             {
                 float l = x.l[i], r = x.r[i];
                 if(f.on) LayerFxSample(f, l, r);
+                // controls-93: a chain that goes wrong plays silence and
+                // starts over; it never sends junk on into the mix.
+                if(!(fabsf(l) < 64.f) || !(fabsf(r) < 64.f)) { l = r = 0.f; bad = true; }
                 if(echo)
                 {
-                    const InterpolatedDelayLine::AudioSample d = PadTapRead(x, xstep);
+                    const InterpolatedDelayLine::AudioSample d = TapRead(x.del, x.tap, xstep);
                     const float dl = s162f(d.l), dr = s162f(d.r);
                     const float din = (l + r) * .5f + dr * fb;
                     const InterpolatedDelayLine::AudioSample w = {
                         (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                         (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
                     x.del.Write(w);
-                    if(x.written < kKidDelayFrames) x.written++;
+                    x.tap.Wrote();
                     l = l * (1.f - wet * .5f) + dl * wet;
                     r = r * (1.f - wet * .5f) + dr * wet;
                 }
@@ -11632,6 +11678,15 @@ private:
                 mix_l[i] += l;
                 mix_r[i] += r;
                 pk = fmaxf(pk, fmaxf(fabsf(l), fabsf(r)));
+            }
+            if(bad)
+            {
+                x.filt.Init(sr_);
+                x.filt.SetControl(x.cur[kFxFilter]);
+                x.filt.SetRes(filter_res_);
+                x.w->Init(sr_);
+                x.tap.Forget();
+                pad_fx_resets_++;
             }
             // Let go: dropped and faded out; or no notes and quiet long
             // enough for its echo to have died; or set back to no effect
@@ -11674,19 +11729,26 @@ private:
             prev_tail_ = (int32_t)(sr_ * 8.f);
         else if(prev_tail_ <= 0)
         {
-            if(prev_on_)
-            {
-                prev_->Clear();
-                prev_on_ = false;
-            }
+            // controls-93: cleared a part each block (all of it at once
+            // was most of a block).
+            if(prev_on_) { prev_on_ = false; prev_clear_at_ = 0; prev_clearing_ = true; }
+            if(prev_clearing_) { NoteIsr(kIsrClear); prev_clearing_ = !prev_->ClearPart(prev_clear_at_, kKidRevClearPart); }
             return;
         }
         else
             prev_tail_ -= (int32_t)size;
+        if(prev_clearing_) // back before it was all cleared: the rest now
+        {
+            NoteIsr(kIsrClear);
+            prev_->ClearPart(prev_clear_at_, 1u << 20);
+            prev_clearing_ = false;
+        }
         prev_on_ = true;
         for(size_t i = 0; i < size; i++)
         {
             float sl = prsend_l_[i], sr = prsend_r_[i];
+            if(!(fabsf(sl) < 64.f)) sl = 0.f; // controls-93: never junk into it
+            if(!(fabsf(sr) < 64.f)) sr = 0.f;
             prev_->Process(&sl, &sr);
             mix_l[i] += sl;
             mix_r[i] += sr;
@@ -11698,7 +11760,6 @@ private:
     {
         for(int p = 0; p < kFxPages; p++) daisysp::fonepole(fx_cur_[p], fx_amount_[p], .002f);
         if(fx_echo_on_) { StartDelClear(); fx_echo_on_ = false; }
-        StepDelClear(false);
         if(fx_rev_on_) { reverb_->Clear(); fx_rev_on_ = false; }
     }
 public:
@@ -11895,9 +11956,6 @@ private:
     {
         if(fx_bypassed_)
             return; // all FX off, amounts preserved
-        // controls-84: the echo line clears a chunk a block while it's off;
-        // all at once only if the echo comes back before it's done.
-        StepDelClear(fx_echo_on_);
         bool any = false;
         for(int p = 0; p < kFxPages; p++)
         {
@@ -11924,8 +11982,7 @@ private:
         // on knob 4, 0.1..1 s, default 0.375 s).
         const float e = fx_cur_[kFxEcho];
         const bool echo = e > .001f || fx_amount_[kFxEcho] > .001f;
-        if(!echo && fx_echo_on_) StartDelClear(); // turned down: no replay (a chunk a block)
-        if(echo && !fx_echo_on_) StepDelClear(true); // back before it's clear: finish now
+        if(!echo && fx_echo_on_) StartDelClear(); // turned down: no replay
         fx_echo_on_ = echo;
         // Reverb: a big space, the wet share up to kKidReverbMix.
         const float rv = fx_cur_[kFxReverb];
@@ -11955,6 +12012,7 @@ private:
                     (int16_t)f2s16(daisysp::fclamp(din, -1.f, 1.f)),
                     (int16_t)f2s16(daisysp::fclamp(dl, -1.f, 1.f))};
                 del_.Write(w);
+                chompi_tap_.Wrote();
                 l[i] = l[i] * (1.f - wet * .5f) + dl * wet;
                 r[i] = r[i] * (1.f - wet * .5f) + dr * wet;
             }
@@ -12308,6 +12366,9 @@ private:
     uint32_t hit_seq_ = 0;
     volatile bool fx_live_ok_ = true;
     daisysp::Reverb* prev_ = nullptr; // the pads' shared reverb (a send)
+    uint32_t pad_fx_resets_ = 0; // controls-93: chains that went wrong and started over
+    size_t prev_clear_at_ = 0;  // controls-93: cleared a part a block
+    bool prev_clearing_ = false;
     float prsend_l_[64], prsend_r_[64];
     bool prev_on_ = false;
     int32_t prev_tail_ = 0;
@@ -12316,6 +12377,10 @@ private:
     volatile float load_last_ = 0.f;
     volatile int load_peak_pads_ = 0, load_peak_layers_ = 0, load_boot_pads_ = 0, load_boot_layers_ = 0;
     volatile uint32_t load_blocks_ = 0, load_over_ = 0;
+    // controls-93: what each block did that costs (kIsr*), so the log can
+    // say what its peak block was doing.
+    volatile uint32_t isr_tag_ = 0, load_peak_tag_ = 0;
+    volatile bool main_busy_ = false; // the main loop is reading or copying a lot of audio
     double load_sum_ = 0.0;
     uint32_t load_log_ms_ = 0;
     bool load_log_started_ = false;
@@ -12843,7 +12908,7 @@ private:
     uint8_t     meta_check_[128] __attribute__((aligned(32)));
     alignas(32) FIL log_file_;
     KID_FIL_PAD(log_file_pad_);
-    char        log_buf_[128] __attribute__((aligned(32)));
+    char        log_buf_[192] __attribute__((aligned(32)));
     static constexpr int kLogQueue = 8;
     char        log_q_[kLogQueue][96];
     volatile int log_q_head_ = 0;

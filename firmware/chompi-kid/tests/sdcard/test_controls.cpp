@@ -3974,7 +3974,8 @@ static void Pause57(){
   printf("  after 0.7 s paused: peak %.5f\n", late);
   Check(eng->GetLoopState() == KidLoopState::PAUSED && late < 1e-4f, "paused: no echo rings on");
   bool any = false; for(auto& x : ldel) if(x.l || x.r) { any = true; break; }
-  Check(!any && !eng->lbus_on_, "and the echo is cleared, so a resume starts clean");
+  (void)any; // controls-93: the line isn't cleared; its tap lets it go
+  Check(eng->loop_tap_.written == 0 && !eng->lbus_on_, "and the echo is let go (reads nothing), so a resume starts clean");
   Tap(PLAY); Wait(600);
   Check(eng->IsLoopPlaying() && eng->lfx_gate_ > .99f, "blue again: the loop and its effects come back");
 }
@@ -5895,23 +5896,24 @@ static void Controls83Fixes(){
 // right on synth"): the echo's 1 s line was cleared all at once inside an
 // audio block when the echo turned off, too long for a block on the device.
 static void EchoClearChunks(){
-  printf("--- controls-84: the echo line clears a little each block ---\n");
+  printf("--- controls-93: an echo line is let go, never cleared ---\n");
   PowerOn(false);
   Press(Key(7)); Wait(300);
   for(int i = 0; i < 40 && eng->GetFxAmount(kFxEcho) < .5f; i++){ Turn(3, 3); Wait(40); }
   Wait(500);
-  Check(eng->fx_echo_on_ && !eng->del_clear_, "synth, knob 4 right: the echo is on");
+  Check(eng->fx_echo_on_ && eng->chompi_tap_.written > 1000, "synth, knob 4 right: the echo is on, its line filling");
   for(int i = 0; i < 60 && eng->GetFxAmount(kFxEcho) > 0.f; i++){ Turn(3, -3); Wait(20); }
   for(int i = 0; i < 3000 && eng->fx_echo_on_; i++) Wait(1);
-  Check(!eng->fx_echo_on_ && eng->del_clear_ && eng->del_clear_at_ < eng->del_.MaxSize(), "turned back below the echo: its line starts clearing, not all at once");
-  const size_t a0 = eng->del_clear_at_; Wait(1);
-  Check(eng->del_clear_at_ > a0 && eng->del_clear_at_ - a0 <= 2 * 2 * KidEngine::kDelClearChunk, "a chunk a block");
-  Wait(1000);
-  Check(!eng->del_clear_, "within a second it's all clear");
+  Check(!eng->fx_echo_on_ && eng->chompi_tap_.written == 0, "turned back below the echo: its line is let go at once (nothing to clear)");
   for(int i = 0; i < 60 && !eng->fx_echo_on_; i++){ Turn(3, 3); Wait(20); }
-  for(int i = 0; i < 60 && eng->fx_echo_on_; i++){ Turn(3, -3); Wait(1); }
+  Wait(500);
+  for(int i = 0; i < 60 && eng->GetFxAmount(kFxEcho) > 0.f; i++){ Turn(3, -3); Wait(1); }
+  for(int i = 0; i < 3000 && eng->fx_echo_on_; i++) Wait(1);
   for(int i = 0; i < 60 && !eng->fx_echo_on_; i++){ Turn(3, 3); Wait(1); }
-  Check(eng->fx_echo_on_ && !eng->del_clear_, "echo back before the line was clear: it finishes clearing first (no old echo)");
+  const float c = eng->chompi_tap_.cur > 0.f ? eng->chompi_tap_.cur : eng->delay_time_ * 48000.f;
+  printf("  echo back: written %u frames since it came back (tap %.0f)\n", eng->chompi_tap_.written, c);
+  Check(eng->fx_echo_on_ && eng->chompi_tap_.written < (uint32_t)kKidDelayFrames / 4,
+        "echo back at once: it plays only what it has heard since (the old line's audio is never read)");
   Release(Key(7)); Tap(KNOB4_SW); Wait(300);
 }
 
@@ -6247,6 +6249,7 @@ static void Controls88NoLoopSave(){
 // pad's knob 4 effect stays on it while another pad plays, its first hit
 // back included, with nothing reset (no pop).
 static bool SlotVoiceRinging(int slot){ for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && !v.is_temp && v.slot == slot && v.env_target > 0.f) return true; return false; }
+static bool FxAllNeutralT(int s){ for(int p = 0; p < kFxPages; p++) if(fabsf(eng->PadFxAmount(s, p) - KidEngine::FxNeutral(p)) > .001f) return false; return true; }
 static int ChainOf(int slot){ for(int c = 0; c < kKidPadFxChains; c++) if(eng->pfx_[c].slot == slot && !eng->pfx_[c].dying) return c; return -1; }
 static bool PadCut(int slot){ for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && v.slot == slot && !v.is_temp && v.fast_release) return true; return false; }
 static void Controls91PadFx(){
@@ -6350,6 +6353,77 @@ static void Controls91PadFx(){
   Check(eng->PadFxCount() == 0, "out of per-key: the keys play CHOMPI's sound through CHOMPI's effect, no pad chain");
   Release(Key(5)); Wait(300);
   eng->SetPerKeyMode(true);
+}
+
+// controls-93 (Steve Dec 20, on controls-92: knob 4 right on a pad "pops
+// and all keys are silent until reboot"; "only 2 keys are breathing even
+// tho i've edited fx on many"; his load log's 3525% as a loop closed).
+static void Controls93(){
+  printf("--- controls-93: a pad's warble from junk memory, edits kept, no long blocks ---\n");
+  // The pads' warbles live in fast RAM that power on leaves as it was.
+  memset(test_pad_warb(), 0xFF, sizeof(chompi::Warble) * kKidPadFxChains);
+  PowerOn(true);
+  eng->SetTempoBpm(100.f);
+  for(int k = 0; k < 6; k++){ Record(1300); KeepOn(k); Wait(2500); }
+  ClearWaiting(); Wait(300);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+  for(int i = 0; i < 6 && eng->GetFxAmount(kFxWarble) < .05f; i++){ Turn(3, 4); Wait(60); }
+  Wait(400);
+  printf("  pad 1: warble %.3f echo %.3f\n", eng->GetFxAmount(kFxWarble), eng->GetFxAmount(kFxEcho));
+  Check(eng->GetFxAmount(kFxWarble) > .02f, "(pad 1: knob 4 turned right, onto the warble)");
+  bool fin = true; out_peak = 0.f;
+  Press(Key(0));
+  for(int i = 0; i < 400; i++){ Wait(1); for(size_t j = 0; j < BS; j++) if(!(fabsf(outb[0][j]) <= 1.01f)) fin = false; }
+  Release(Key(0)); Wait(300);
+  printf("  pad 1 with its warble: peak %.3f, limiter peak %.3f, chain restarts %u\n", out_peak, eng->out_lim_.env, eng->pad_fx_resets_);
+  Check(fin && out_peak > .01f && eng->out_lim_.env < 2.f && eng->pad_fx_resets_ == 0,
+        "Steve Dec 20 (\"pops and all keys are silent until reboot\"): pad 1 plays through its warble, nothing junk comes out");
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
+  for(int i = 0; i < 6 && eng->GetFxAmount(kFxWarble) < .05f; i++){ Turn(3, 4); Wait(60); }
+  Wait(300);
+  out_peak = 0.f;
+  Press(Key(0)); Wait(30); Press(Key(1)); Wait(300); Release(Key(0)); Release(Key(1)); Wait(200);
+  Check(out_peak > .01f && eng->out_lim_.env < 2.f, "two pads with warbles, together: both heard");
+  out_peak = 0.f; Press(Key(5)); Wait(200); Release(Key(5)); Wait(200);
+  Check(out_peak > .01f, "a dry pad after them is heard (nothing silenced)");
+  // The output limiter: a junk sample can't hold the sound down.
+  { float l[BS], r[BS];
+    for(size_t j = 0; j < BS; j++){ l[j] = j == 3 ? NAN : (j == 5 ? 1e30f : .1f); r[j] = j == 4 ? INFINITY : .1f; }
+    eng->out_lim_.Run(l, r, l, r, BS, 1.f);
+    Check(eng->out_lim_.env < 2.f && std::isfinite(eng->out_lim_.g) && eng->out_lim_.g > .5f,
+          "a junk sample into the output limiter plays as silence; the gain stays up"); }
+  Wait(14000);
+  // Knob 4 edits on several pads: each keeps them (and breathes), also
+  // after a beat across them.
+  for(int k = 0; k < 5; k++){
+    Press(Key(k)); Wait(40); Release(Key(k)); Wait(300);
+    Turn(3, (k & 1) ? -30 : 40 + 6 * k); Wait(600);
+  }
+  Press(Key(5)); Wait(40); Release(Key(5)); Wait(400);
+  int kept = 0; for(int k = 0; k < 5; k++) kept += eng->SlotPending(k) && !FxAllNeutralT(k) ? 1 : 0;
+  printf("  knob 4 set on pads 1 to 5: %d keep it\n", kept);
+  Check(kept == 5, "Steve Dec 20 (\"only 2 keys are breathing even tho i've edited fx on many\"): five pads given an effect all keep it and breathe");
+  for(int r = 0; r < 3; r++) for(int k = 0; k < 6; k++){ Press(Key(k)); Wait(40); Release(Key(k)); Wait(120); }
+  Wait(400);
+  kept = 0; for(int k = 0; k < 5; k++) kept += eng->SlotPending(k) && !FxAllNeutralT(k) ? 1 : 0;
+  printf("  after a beat across pads 1 to 6: %d keep it\n", kept);
+  Check(kept == 5, "a beat across them (each hit puts the knobs on it): every one keeps its effect");
+  Wait(14000);
+  // A loop's close: its waveform drawn by the main loop, not in the audio block.
+  PowerOn(false);
+  eng->SetTempoBpm(100.f); eng->SetLoopBars(4);
+  Tap(LOOP); Wait(200);
+  for(int i = 0; i < 4; i++){ Press(Key(7)); Wait(80); Release(Key(7)); Wait(520); }
+  g_proc_max = 0;
+  { uint64_t base = 0; for(int i = 0; i < 20000 && FirstTake(); i++){ Wait(1); if(i == 50){ base = g_proc_max; } } 
+    const uint64_t at = g_proc_max; Wait(60);
+    float pk = 0.f; for(size_t s2 = 0; s2 < kKidWaveSlices; s2++) pk = fmaxf(pk, eng->loop_wave_peaks_[s2]);
+    printf("  (host) longest block while the take ran %.1f us, through its close %.1f us; waveform peak %.2f\n", base / 1000.0, at / 1000.0, pk);
+    Check(pk > .1f, "the loop's waveform is drawn just after it closes");
+    // (Read in the block, a 4-bar loop's waveform took about 1.4 ms here,
+    // and 35 blocks' time on the device.)
+    Check(at < 600000, "closing the take adds no long audio block"); }
+  Tap(PLAY); Wait(300);
 }
 
 // controls-90 (Steve Dec 19: "Copy on first turn"): per-key, a pad played
@@ -6538,6 +6612,7 @@ int main(){
   if(getenv("ONLY84C")){ FxCost(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY84X")){ EchoClearChunks(); SynthFxPops(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY87")){ Controls87Focus(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY93")){ EchoClearChunks(); Pause57(); Controls93(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY91")){ Controls81Echo(); Controls91PadFx(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY90")){ Controls90LazyCopy(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY89")){ Controls89Chord(); Controls89LongCopy(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6632,6 +6707,7 @@ int main(){
   Controls89LongCopy();
   Controls90LazyCopy();
   Controls91PadFx();
+  Controls93();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

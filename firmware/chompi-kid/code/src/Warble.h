@@ -27,6 +27,15 @@ class Warble
         del_r_.SetDelay(10u);
         freq_ctrl_ = 0.f;
         mix_ = mix_target_ = 0.f;
+        // controls-93 (Steve Dec 20: knob 4 right on a pad "pops and all
+        // keys are silent until reboot"): every field set here. The pads'
+        // warbles sit in fast RAM the start-up code doesn't zero, and the
+        // wobble's position (l_) was never set, so it started as junk:
+        // the delay read far off its line and a huge value went out.
+        lstart_ = lend_ = l_ = 100.f;
+        coeff_ = 0.f;
+        xfade = xfade_target = 0.f;
+        done_ = 0;
     }
     void
     Process(float in_left, float in_right, float *out_left, float *out_right)

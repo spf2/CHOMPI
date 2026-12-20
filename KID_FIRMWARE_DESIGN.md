@@ -240,6 +240,16 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-93, knob 4 right on a pad no longer silences everything; no long audio blocks
+
+Steve's controls-92 notes (Dec 20): knob 4 turned right on a pad "pops and all keys are silent until reboot", and a pad hit with that effect did the same. His load log (kid_load.txt) showed peaks past 100% and a 3525% block as a loop's first take closed.
+
+- **The silence:** the pads' warbles sit in D2 RAM, which power on doesn't zero, and Warble::Init never set the wobble's position (l_ and friends). It started as junk, the warble's delay read far off its line, and a huge value reached the output limiter, whose peak then held the gain near zero for minutes. Warble::Init now sets every field. Two nets behind it: a pad chain whose output goes non-finite or huge plays silence and starts over, and the output limiter (and the pads' reverb) take any sample over 64 as silence.
+- **The 3525% block:** the loop's waveform was read in the audio interrupt as the first take closed (the whole loop, about 35 blocks' time). The main loop draws it now, with the auto beat, two blocks after the close.
+- **Big clears out of the audio block:** an echo line is never cleared now. Its tap counts what's been written since it was let go and reads silence past that (CHOMPI's echo, the loop's echo, the pads' echoes alike). 84's "finish clearing now" when CHOMPI's echo came back, and the loop echo's whole-line clear, are gone. The pads' reverb and the loop's reverb clear 4096 words a block (the rest at once only if they're needed again before they're done).
+- **The load log** says what the peak block was doing: note (a note starting), chain (a pad chain starting), steal (one taken from an older pad), focus (the focus moving to a pad), clear (a reverb part cleared), loop (a take closing), main (the main loop copying or reading a lot of audio, which shares the memory bus).
+- **Edits kept (his "only 2 keys are breathing"):** not reproduced; in tests five pads given knob 4 settings all keep them and breathe, also after a beat across them. Edits are RAM only, so a power off (his reboot after the silence) drops them.
+
 ### controls-92, every ringing pad has its own effect chain
 
 Steve (Dec 20): "the goal here is we want to be able to tune two samples and play them against each other wet in per-key mode", then "the samples can play in parallel, so it makes sense that the fx chains are parallel. once they stop sounding then they can be discarded ... let's say it's 4 and usr plays a 5th. i'd just drop the oldest played sample that's still ringing", and "Add the logging".
