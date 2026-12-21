@@ -3583,7 +3583,7 @@ namespace chompi
             TrimFileToKnobs(target, a, b, ss, se);
             return has;
         }
-        static constexpr float kTrimLitGain = 3.f;
+        static constexpr float kTrimBase = .5f; // controls-98: steady trim colour; the flash is full
         // controls-97: the trim knobs' yellow (as the brackets on the keys)
         // and their white pass flashes.
         static constexpr float kTrimYG = .7f;
@@ -5336,8 +5336,21 @@ namespace chompi
                     // trim"): yellow, the trim brackets' colour on the keys,
                     // full with the sound untouched and dimmer the more is
                     // cut on that side: how much sound is left there.
-                    const float c2 = kLiveFloor + (1.f - kLiveFloor) * (1.f - std::min(1.f, kTrimLitGain * std::max(0.f, enc_values_[1] - h2)));
-                    const float c3 = kLiveFloor + (1.f - kLiveFloor) * (1.f - std::min(1.f, kTrimLitGain * std::max(0.f, h3 - enc_values_[2])));
+                    // controls-98 (Steve Dec 21: "they should be whiter when
+                    // more of the note plays, yellower as it closes down",
+                    // and the two "aren't balanced"): colour, not
+                    // brightness. Each knob is white with none of the sound
+                    // cut on its side and full yellow once it has cut half
+                    // of it (where the two would meet). Both measure on the
+                    // sound's own length, start to end of what's heard (97
+                    // measured on the whole file, a third of it = fully
+                    // dim, so a sound with silence after it left knob 3
+                    // still until it reached the sound): the same cut gives
+                    // the same colour either side; trimming silence keeps it
+                    // white.
+                    const float half = .5f * std::max(1e-3f, h3 - h2);
+                    const float t2 = std::min(1.f, std::max(0.f, enc_values_[1] - h2) / half);
+                    const float t3 = std::min(1.f, std::max(0.f, h3 - enc_values_[2]) / half);
                     // controls-97 (Steve: "a white waveform that moves from
                     // one dial to the next", "Add it and build"): a quick
                     // white flash on knob 2 as the sound starts playing,
@@ -5358,10 +5371,13 @@ namespace chompi
                     if(e != tf_ends_) { tf_ends_ = e; tf3_on_ = true; tf3_ms_ = tnow; }
                     if(tf2_on_ && tnow - tf2_ms_ >= kTrimFlashMs) tf2_on_ = false;
                     if(tf3_on_ && tnow - tf3_ms_ >= kTrimFlashMs) tf3_on_ = false;
+                    // The flash is full white; the steady colour sits at
+                    // kTrimBase so a flash on an untrimmed (white) knob
+                    // still shows.
                     if(tf2_on_) SetPthLedFloat(2, 1.f, 1.f, 1.f);
-                    else SetPthLedFloat(2, c2, kTrimYG * c2, 0.f);
+                    else SetPthLedFloat(2, kTrimBase, kTrimBase * (1.f - (1.f - kTrimYG) * t2), kTrimBase * (1.f - t2));
                     if(tf3_on_) SetPthLedFloat(3, 1.f, 1.f, 1.f);
-                    else SetPthLedFloat(3, c3, kTrimYG * c3, 0.f);
+                    else SetPthLedFloat(3, kTrimBase, kTrimBase * (1.f - (1.f - kTrimYG) * t3), kTrimBase * (1.f - t3));
                 }
             }
 

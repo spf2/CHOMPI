@@ -96,7 +96,10 @@ static void Tap(uint16_t id){
   Press(id); Wait(60); Release(id); Wait(60); }
 static bool Dark(const float* c){ return c[0] + c[1] + c[2] == 0.f; }
 // controls-97: the trim knobs' yellow, the brackets' colour.
-static bool TrimYellow(const float* c){ return c[0] > .2f && c[2] < .01f && fabsf(c[1] - .7f * c[0]) < .05f; }
+// controls-98: the trim knobs' steady colour, white (none cut) to yellow
+// (half the sound cut); TrimTint is how far toward yellow, 0..1.
+static float TrimTint(const float* c){ return c[0] > 1e-4f ? 1.f - c[2] / c[0] : -1.f; }
+static bool TrimYellow(const float* c){ const float t = TrimTint(c); return c[0] > .3f && c[0] < .7f && t >= -.01f && t <= 1.01f && fabsf(c[1] - c[0] * (1.f - .3f * t)) < .03f; }
 // controls-82 (Steve Dec 18: "we want chompi lit (but dimmer) if there's a
 // sound there you can start editing"): steady dim blue, about .4.
 static bool DimBlue(const float* c); static bool BrightBlue(const float* c);
@@ -778,7 +781,7 @@ static void Knobs(){
       // a turn that can't move it further does.
       Check(page->nope_.led != 2, "trimmed into the sound: no amber");
       Wait(600); const float* c = led_pth[2];
-      Check(TrimYellow(c), "knob 2 yellow, dimmer the more it trims (controls-97)");
+      Check(TrimYellow(c), "knob 2 in the trim colours (controls-98)");
       int k = 0; bool early = false;
       for(; k < 300 && page->enc_values_[1] > 0.f; k++){ Turn(1, -1); Wait(5); if(page->nope_.led == 2) early = true; }
       Check(!early && page->enc_values_[1] == 0.f, "back to the very start of the file: still no amber");
@@ -789,11 +792,11 @@ static void Knobs(){
       // controls-86 (Steve Dec 18: "instead of fading in/out with trim
       // level, they seem fade out, then back in again, while still turning
       // same way"): from the file's start back in, it never dims.
-      Wait(600); { float prev = 2.f; bool mono = true; float hi = 0.f;
-        for(int i = 0; i < k + 40; i++){ Turn(1, 1); Wait(5); const float m = led_pth[2][0];
-          hi = std::max(hi, m); if(m > prev + .005f) mono = false; prev = m; }
-        printf("  knob 2 turned right from the file start: %.2f to %.2f\n", hi, prev);
-        Check(mono && prev < hi - .1f, "turning knob 2 right from the start: never brightens, dimmer as it trims more (controls-97)");
+      Wait(600); { float prev = -2.f; bool mono = true; float lo = 2.f;
+        for(int i = 0; i < k + 40; i++){ Turn(1, 1); Wait(5); const float m = TrimTint(led_pth[2]);
+          lo = std::min(lo, m); if(m < prev - .005f) mono = false; prev = m; }
+        printf("  knob 2 turned right from the file start: tint %.2f to %.2f\n", lo, prev);
+        Check(mono && prev > lo + .1f, "turning knob 2 right from the start: never whiter, yellower as it trims more (controls-98)");
         for(int i = 0; i < 40; i++){ Turn(1, -1); Wait(5); } }
       Wait(20); }
     Turn(1, -3); Wait(100);
@@ -1495,7 +1498,7 @@ static void TrimLights(){
   printf("  brackets: %d yellow keys, start %.2f/%.2f, end %.2f/%.2f\n", yel, y0[0], y0[1], y1[0], y1[1]);
   Check(yel==2 && fabsf(y0[1]/y0[0]-y1[1]/y1[0])<.02f, "the start and end brackets are the same colour, yellow");
   Wait(450);
-  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]) && fabsf(led_pth[2][1]/led_pth[2][0] - y0[1]/y0[0]) < .02f, "knob 2's and knob 3's rings match too (yellow, controls-97: Steve Dec 21)");
+  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]) && fabsf(y0[1]/y0[0] - .7f) < .02f, "knob 2's and knob 3's rings in the trim colours, their full yellow the brackets' (controls-98: Steve Dec 21)");
   Press(Key(7)); int seen=0; for(int i=0;i<1500;i++){ Wait(1); scan(&yel,&blue,y0,y1); if(blue>0) seen++; } Release(Key(7)); Wait(2000);
   Check(seen>100, "a long sound shows the tape head, clean blue");
   // A short sound (0.6 s): no tape head.
@@ -6638,14 +6641,28 @@ static void Controls97Lights(){
   Record(2000); Wait(400);
   Check(eng->TempWaiting(), "(a 2 s take waiting on CHOMPI)");
   Wait(100);
-  const float y2 = led_pth[2][0], y3 = led_pth[3][0];
   printf("  untrimmed: knob 2 %.2f %.2f %.2f, knob 3 %.2f %.2f %.2f\n", led_pth[2][0], led_pth[2][1], led_pth[2][2], led_pth[3][0], led_pth[3][1], led_pth[3][2]);
-  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]), "Steve Dec 21 (\"dimmer yellow with more trim\"): knobs 2 and 3 yellow, as the brackets on the keys");
-  Check(y2 > .9f && y3 > .9f, "full with nothing cut");
+  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]) && TrimTint(led_pth[2]) < .02f && TrimTint(led_pth[3]) < .02f, "Steve Dec 21 (\"whiter when more of the note plays\"): untrimmed, knobs 2 and 3 white");
+  { // Balanced: the same share of the sound cut on either side, the same
+    // colour (Steve Dec 21: "they aren't balanced").
+    float ss = 0.f, se = 1.f; page->TrimSoundEdges(KidPage::TrimTarget::TEMP, 0, &ss, &se);
+    const float s0 = eng->temp_meta_.start_trim, e0 = eng->temp_meta_.end_trim;
+    auto set = [&](float k1, float k2){ eng->temp_meta_.start_trim = k1; eng->temp_meta_.end_trim = 1.f - k2; Wait(50); };
+    const float cut = .25f * (se - ss);
+    set(ss + cut, se - cut);
+    const float a = TrimTint(led_pth[2]), b = TrimTint(led_pth[3]);
+    printf("  sound %.2f..%.2f of the file, a quarter cut each side: knobs at %.2f %.2f, tint %.2f and %.2f\n", ss, se, page->enc_values_[1], page->enc_values_[2], a, b);
+    Check(fabsf(a - .5f) < .05f && fabsf(b - .5f) < .05f, "a quarter of the sound cut on either side: both halfway to yellow");
+    set(ss + 2.f * cut, se - 2.f * cut);
+    Check(TrimTint(led_pth[2]) > .97f && TrimTint(led_pth[3]) > .97f, "half cut each side (they meet): both full yellow");
+    if(ss > .02f){ set(ss * .5f, se); Check(TrimTint(led_pth[2]) < .02f, "cutting only the silence before the sound: still white"); }
+    if(se < .98f){ set(ss, se + .5f * (1.f - se)); Check(TrimTint(led_pth[3]) < .02f, "cutting only the silence after the sound: still white"); }
+    eng->temp_meta_.start_trim = s0; eng->temp_meta_.end_trim = e0; Wait(50);
+  }
   Turn(1, 20); Turn(2, -20); Wait(1200);
-  printf("  trimmed: knob 2 %.2f, knob 3 %.2f\n", led_pth[2][0], led_pth[3][0]);
-  Check(TrimYellow(led_pth[2]) && led_pth[2][0] < y2 - .1f, "knob 2 dimmer as it cuts the start");
-  Check(TrimYellow(led_pth[3]) && led_pth[3][0] < y3 - .1f, "knob 3 dimmer as it cuts the end");
+  printf("  trimmed: knob 2 tint %.2f, knob 3 tint %.2f\n", TrimTint(led_pth[2]), TrimTint(led_pth[3]));
+  Check(TrimYellow(led_pth[2]) && TrimTint(led_pth[2]) > .1f, "knob 2 yellower as it cuts the start");
+  Check(TrimYellow(led_pth[3]) && TrimTint(led_pth[3]) > .1f, "knob 3 yellower as it cuts the end");
   Tap(KNOB2_SW); Tap(KNOB3_SW); Wait(1200);
   // Played through: knob 2 flashes at the start, knob 3 at the end.
   int f2, f3, n2, n3;
@@ -6654,7 +6671,7 @@ static void Controls97Lights(){
   printf("  a tap on a %.2f s sound: knob 2 flash at %d ms (%d), knob 3 at %d ms (%d)\n", secs, f2, n2, f3, n3);
   Check(f2 >= 0 && f2 < 60 && n2 == 1, "Steve Dec 21 (\"a white waveform that moves from one dial to the next\"): knob 2 flashes white as the sound starts");
   Check(f3 > 900 && n3 == 1, "and knob 3 as it reaches its end");
-  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]), "then both back to yellow");
+  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]), "then both back to their trim colour");
   Wait(500);
   // Held past its end.
   WatchFlashes(5, 4500, 5500, &f2, &f3, &n2, &n3);
@@ -6667,7 +6684,7 @@ static void Controls97Lights(){
   WatchFlashes(5, 40, 1500, &f2, &f3, &n2, &n3);
   printf("  a short sound: knob 2 flashes %d, knob 3 %d\n", n2, n3);
   Check(n2 == 0 && n3 == 0, "a sound under a second: no flashes (they'd flicker)");
-  Check(TrimYellow(led_pth[2]), "(still yellow)");
+  Check(TrimYellow(led_pth[2]), "(still the trim colour)");
 }
 static void Controls97(){
   printf("--- controls-97: every ringing note counts; a late block cuts the oldest ---\n");

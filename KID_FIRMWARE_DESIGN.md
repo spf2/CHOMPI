@@ -240,6 +240,13 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-98, trim knobs white to yellow, balanced
+
+Steve Dec 21, on 97: "the knob colors for trim aren't right yet. they should be whiter when more of the note plays, yellower as it closes down. also they aren't balanced - it seems that the left is mapped to the whole spectrum of 15 keys, but it should be balanced with right trim."
+
+- **Colour, not brightness.** Knobs 2 and 3 on CHOMPI's sound sit at half brightness (`kTrimBase` .5) and move from white (nothing of the sound cut on that side) to the brackets' yellow (1, .7, 0) once that side has cut half the sound, where the two would meet. The white pass flashes stay full white, so they still show on an untrimmed (white) knob.
+- **Balanced.** Both knobs measure on the sound's own length, from where it starts to where it ends (its auto-trim edges), not the file: the same share cut gives the same colour on either side, and trimming silence before or after the sound keeps the knob white. 97 measured on the whole file from those edges, a third of the file = fully dim, so on a take with silence after it knob 3 stayed put until it reached the sound and then dimmed fast.
+
 ### controls-97, a safety valve for overload; trim knobs yellow with white flashes
 
 Steve, Dec 21, on 96: "playing chords over 10 layers with fx does make it fuzz out", and the device hung (his load log: at 371 to 381 s, 0 pads and 10 layers, notes went from 15% to 37% to 59% of a block over a 41% loop; late blocks 1, then 96, then 13529 in ten seconds, and nothing logged after). He picked "Safety valve" from three ways to stay under the limit (the others: no effects on layers, fewer layers).
