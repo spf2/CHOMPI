@@ -1362,7 +1362,14 @@ namespace chompi
                 // layer, turn black: that layer's volume. It
                 // was press-and-turn on black.
                 // controls-48: the layer's level as heard, 0 to full.
-                engine_->SetLayerMix(sel_layer_, VolGain(VolStep(VolPos(engine_->GetLayerMix(sel_layer_)), turns * kLoopVolCoarse))); // controls-76: dB steps (controls-96: 3 dB a click)
+                // controls-99: up to +12 dB past full (a quiet take made louder)
+                {
+                    const float before = LayerVolPos(engine_->GetLayerMix(sel_layer_));
+                    const float pos = LayerVolStep(before, turns * kLoopVolCoarse);
+                    engine_->SetLayerMix(sel_layer_, LayerVolGain(pos)); // controls-76: dB steps (controls-96: 3 dB a click)
+                    if(pos == before && turns != 0 && !(nope_.led == kPthVol && nope_.pth))
+                        Nope(kPthVol, true); // at either end: amber, as the other knobs do
+                }
                 loop_turned_ = true;
                 return true;
             }
@@ -1385,6 +1392,8 @@ namespace chompi
             if(encoderID == 4 && PurpleIsTempo())
             {
                 // controls-78: the first take's tempo, armed or recording.
+                // controls-99: from where the last loop left it (his tempo).
+                tempo_pos_ = daisysp::fclamp((engine_->GetTempoBpm() - 60.f) / 80.f, 0.f, 1.f);
                 tempo_pos_ = daisysp::fclamp(tempo_pos_ + (float)turns * .01f, 0.f, 1.f);
                 engine_->SetTempoBpm(60.f + tempo_pos_ * 80.f);
                 loop_turned_ = true;
@@ -2109,6 +2118,13 @@ namespace chompi
             }
             const bool was_armed = engine_->IsLayerArmed(); // controls-53
             ToggleLoopRecord();
+            if(heard && ls == KidLoopState::PLAYING && engine_->GetLoopState() == KidLoopState::PLAYING
+               && !engine_->IsLayerArmed())
+            {
+                // controls-99: refused (ten levels): amber, and it doesn't
+                // count toward a double tap (that would delete a layer).
+                return;
+            }
             if(heard && ls == KidLoopState::PLAYING)
             {
                 // A second tap within 0.4 s takes this layer and the one
@@ -2360,9 +2376,16 @@ namespace chompi
                     // playing loop takes a layer.
                     if(engine_->IsLoopSilent() || engine_->IsLoopStopping())
                         engine_->StartLoopRecord();
+                    else if(engine_->StartOverdub()) // controls-45: muted layers stay, muted
+                        loop_vol_ = engine_->GetLoopVolTarget(); // controls-99: folded in, back to full
                     else
-                        engine_->StartOverdub(); // controls-45: muted layers stay, muted;
-                                                 // controls-48: a full loop drops its oldest
+                    {
+                        // controls-99 (Steve Dec 21: "there should be a amber
+                        // blink instead of silently failing to record"):
+                        // ten levels, or the looper busy: amber.
+                        Nope(kPthLoop, true);
+                        return;
+                    }
                     FocusLoop();
                     break;
                 case KidLoopState::OVERDUBBING: engine_->StopOverdub(); FocusLoop(); break; // like TAPE: yellow turns layering off
@@ -5571,7 +5594,9 @@ namespace chompi
                 // volume of - green for loop, blue for sample"): under held
                 // blue the knob sets the loop's volume (or the picked
                 // layer's), so its light is green at that volume.
-                const float lv = VolPos(LayerPicked() ? engine_->GetLayerMix(sel_layer_) : loop_vol_);
+                // controls-99: a picked layer's light spans its whole range,
+                // full at +12 dB.
+                const float lv = LayerPicked() ? LayerVolPos(engine_->GetLayerMix(sel_layer_)) / kLayerPosMax : VolPos(loop_vol_);
                 const float br = kRingFloor + (1.f - kRingFloor) * lv;
                 SetPthLedFloat(kPthVol, kLoopR * br, kLoopG * br, kLoopB * br);
             }
@@ -6038,6 +6063,22 @@ namespace chompi
         static float VolStep(float pos, int turns)
         {
             return daisysp::fclamp(roundf(pos / kVolStep + (float)turns) * kVolStep, 0.f, 1.f);
+        }
+        // controls-99: a picked layer's volume goes past full, to +12 dB
+        // (1.3 on this scale: 40 dB per 1.0).
+        static constexpr float kLayerPosMax = 1.3f;
+        static float LayerVolGain(float pos)
+        {
+            return pos < kVolStep * .5f ? 0.f : powf(10.f, 2.f * (std::min(pos, kLayerPosMax) - 1.f));
+        }
+        static float LayerVolPos(float g)
+        {
+            if(g <= 0.f) return 0.f;
+            return daisysp::fclamp(roundf((1.f + .5f * log10f(g)) / kVolStep) * kVolStep, kVolStep, kLayerPosMax);
+        }
+        static float LayerVolStep(float pos, int turns)
+        {
+            return daisysp::fclamp(roundf(pos / kVolStep + (float)turns) * kVolStep, 0.f, kLayerPosMax);
         }
         bool KnobShift(int k) const
         {

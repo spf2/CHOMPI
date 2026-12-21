@@ -4210,6 +4210,7 @@ public:
         played_n_ = 0;
         played_bf_ = 0;
         rec_last_ = 0;
+        key_last_ = 0;
         loop_blank_from_ = 0;
         loop_trim_pending_ = false;
         // controls-30: a fresh loop can start from a stopped (or
@@ -4288,11 +4289,20 @@ public:
                     if(fabsf(o - roundf(o / P) * P) > .15f * P) P = 0.f;
                 }
             }
+            // controls-99 (Steve Dec 21: "i'm still finding it really hard
+            // to hit 4 drum slaps and get a 4 beat measure", "i get 4
+            // knocks, then it pauses for 4"; then "the "most loopers"
+            // thing sounds like what we want"): his beat is the beat, as
+            // he plays it, 40 to 240 BPM. It used to be pulled to within
+            // half an octave of the knob's tempo, so quick slaps (over 140
+            // BPM) counted as half beats: four of them filled half a bar.
+            // Once he has a beat, a stray press that only a finer grid
+            // explains (half beats) doesn't split it.
+            if(P > 0.f && played_bf_ > 0 && P < .75f * (float)played_bf_) P = 0.f;
             if(P > 0.f)
             {
-                const float b = (float)bf;
-                while(P < b * .7071f) P *= 2.f;
-                while(P > b * 1.4142f) P *= .5f;
+                while(P < sr_ * kHisBeatMin) P *= 2.f;
+                while(P > sr_ * kHisBeatMax) P *= .5f;
                 played_bf_ = (size_t)(P + .5f);
             }
         }
@@ -4317,10 +4327,13 @@ public:
         int maxb = (int)(loop_.capacity_frames / bar);
         if(maxb > loop_bars_) maxb = loop_bars_;
         maxb = maxb >= 4 ? 4 : (maxb >= 2 ? 2 : 1);
-        int kb = (int)(rec_last_ / bar);
+        // controls-99: its length counts the bars he played keys in (a key
+        // held on counts); a sound ringing on past a bar line only keeps
+        // the take open, and rings over the start.
+        int kb = (int)(key_last_ / bar);
         int pw = 1;
         while(pw < kb + 1 && pw < maxb) pw *= 2;
-        int cb = kb + 2;
+        int cb = (int)(rec_last_ / bar) + 2;
         if(cb > maxb) cb = maxb;
         if(cb < pw) cb = pw;
         L = (size_t)pw * bar;
@@ -4440,6 +4453,8 @@ public:
         onset_count_ = n + 1;
         return n;
     }
+    static constexpr float kHisBeatMin = .25f; // s: 240 BPM (controls-99)
+    static constexpr float kHisBeatMax = 1.5f; // s: 40 BPM
     static size_t BarBeatsFloor(size_t m)
     {
         return m >= 4 ? (m / 4) * 4 : (m >= 2 ? 2 : 1);
@@ -5017,6 +5032,9 @@ public:
         close_beat_found_ = false;
         loop_close_block_ = isr_blocks_;
         loop_tempo_bpm_ = loop_bf_ > 0 ? sr_ * 60.f / (float)loop_bf_ : tempo_bpm_;
+        // controls-99: the metronome follows him from here (the next
+        // count-in, the echo), as near as the tempo knob reaches.
+        if(loop_beat_found_) SetTempoBpm(loop_tempo_bpm_);
         // Trim window = the whole loop; trims shrink it later (fine, like a sample).
         loop_start_frame_ = 0;
         loop_end_frame_ = loop_.Length();
@@ -5048,11 +5066,23 @@ public:
     {
         return lvl_count_ >= kKidLoopLevels;
     }
-    KID_SMALL void StartOverdub()
+    // controls-99 (Steve Dec 21: "it shoudl stop me from making another
+    // layer after maxing out"): ten levels is the most. A full loop takes
+    // no new layer (no rolling off the oldest); false, and yellow blinks
+    // amber. Deleting a layer frees its place. False too when the looper
+    // can't take one now.
+    // controls-99 (Steve Dec 21: "i've turned down the loop volume so it
+    // plays loud live, but then gets recorded super quiet ... i wanted the
+    // new loop to be loud against the quieter older layers"): the loop
+    // volume is folded into the layers there now, and the loop volume goes
+    // back to full, so they sound the same and the new layer plays back as
+    // loud as it was played.
+    KID_SMALL bool StartOverdub()
     {
-        if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return;
-        if(LoopLocked()) return; // controls-26: its levels are being written
-        if(LoopLayersFull()) DropOldestLevel(); // controls-48: FIFO
+        if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return false;
+        if(LoopLocked()) return false; // controls-26: its levels are being written
+        if(LoopLayersFull()) return false; // controls-99: no FIFO
+        FoldLoopVol();
         RefitLoopLength(); // controls-53: the oldest may have been the longest
         loop_changed_ = true; // a layer: no longer the loop on its key
         beat_orig_ = nullptr; // controls-40: a layer may need its buffer
@@ -5073,7 +5103,9 @@ public:
         lvl_on_++;
         lay_overdub_ = nb;
         PostLayerPlan();
+        fold_new_ = 1.f;
         BeginOverdubPlay();
+        return true;
     }
     void BeginOverdubPlay()
     {
@@ -5110,14 +5142,17 @@ public:
     void LayerTargets(float* g) const
     {
         for(int i = 0; i < lvl_count_; i++)
-            g[i] = (lay_mask_ & (1u << i)) ? std::min(1.f, LoopAgeGain(lvl_count_ - 1 - i) * LvlVol(i)) : 0.f;
+            g[i] = (lay_mask_ & (1u << i)) ? std::min(kLayerMixMax, LoopAgeGain(lvl_count_ - 1 - i) * LvlVol(i)) : 0.f;
     }
     // Hand the ISR the layers as they are now (it swaps them in at the
     // start of its next block, keeping each buffer's own fade).
     void PostLayerPlan()
     {
-        plan_ready_ = false;
+        // controls-99: a fold the ISR hasn't taken yet rides on this plan.
+        const bool unapplied = __atomic_exchange_n(&plan_ready_flag_, false, __ATOMIC_SEQ_CST);
         std::atomic_signal_fence(std::memory_order_seq_cst);
+        plan_.fold = (unapplied ? plan_.fold : 1.f) * fold_new_;
+        fold_new_ = 1.f;
         int n = lvl_count_;
         LayerTargets(plan_.target);
         for(int i = 0; i < n; i++)
@@ -5131,12 +5166,19 @@ public:
         plan_.count = n;
         plan_.overdub = lay_overdub_;
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        plan_ready_ = true;
+        plan_ready_flag_ = true;
     }
     // ISR, at the top of Process().
     void ApplyLayerPlan()
     {
-        if(!plan_ready_) return;
+        if(!plan_ready_flag_) return;
+        // controls-99: the loop volume folded into the layers, in the same
+        // block: what's there sounds the same.
+        if(plan_.fold != 1.f)
+        {
+            for(int j = 0; j < isr_count_; j++) isr_gain_[j] *= plan_.fold;
+            loop_vol_ = plan_.fold > 0.f ? std::min(1.f, loop_vol_ / plan_.fold) : 1.f;
+        }
         float g[kKidLoopBuffers];
         const int n = plan_.count;
         for(int i = 0; i < n; i++)
@@ -5153,12 +5195,23 @@ public:
         }
         isr_count_ = n;
         isr_overdub_mem_ = plan_.overdub;
-        plan_ready_ = false;
+        plan_ready_flag_ = false;
     }
     // controls-48 (FIFO): a full loop drops its oldest level, on or muted,
     // to make room for a new layer. It fades out over the ISR's 10 ms
     // glide (it was the quietest), and its buffer is the next mixdown's
     // once it has (PollLoopDrop). The mixdown's buffer takes its place.
+    // controls-99: the loop volume into each layer's own volume, the loop
+    // volume back to full; the ISR does the same to what it plays.
+    void FoldLoopVol()
+    {
+        const float v = loop_vol_target_;
+        if(v >= .9999f) return;
+        if(v <= 0.f) return; // a silent loop stays as it is
+        for(int i = 0; i < lvl_count_; i++) LvlVol(i) *= v;
+        loop_vol_target_ = 1.f;
+        fold_new_ *= v;
+    }
     void DropOldestLevel()
     {
         int16_t* old = lvl_mem_[0];
@@ -5242,7 +5295,7 @@ public:
     // 10 ms glide), the ISR lets go of it.
     void PollLoopDrop()
     {
-        if(drop_mem_ != nullptr && (int32_t)(isr_blocks_ - drop_block_) >= 64 && !plan_ready_)
+        if(drop_mem_ != nullptr && (int32_t)(isr_blocks_ - drop_block_) >= 64 && !plan_ready_flag_)
         {
             drop_mem_ = nullptr;
             PostLayerPlan();
@@ -6596,18 +6649,21 @@ public:
     }
     // controls-48 (Steve Dec 13: "what of a layer is decaying and you want
     // to bring it back?"): knob 6 sets a picked layer's level as heard,
-    // 0 to full (0 dB, never more). Its own volume is that over its age
+    // 0 to full (0 dB, never more). controls-99 (Steve Dec 21: "if you have a
+    // quiet layer, it's hard to make it louder after the fact"; "yes that
+    // works" to boost past full): up to kLayerMixMax (+12 dB), the output
+    // limiter catching the peaks. Its own volume is that over its age
     // step, so it still steps down as newer layers come, and drops out in
     // its turn.
     float GetLayerMix(int i) const
     {
         if(i < 0 || i >= lvl_count_) return 0.f;
-        return std::min(1.f, LoopAgeGain(lvl_count_ - 1 - i) * LvlVol(i));
+        return std::min(kLayerMixMax, LoopAgeGain(lvl_count_ - 1 - i) * LvlVol(i));
     }
     void SetLayerMix(int i, float lvl)
     {
         if(i < 0 || i >= lvl_count_) return;
-        SetLayerVol(i, daisysp::fclamp(lvl, 0.f, 1.f) / LoopAgeGain(lvl_count_ - 1 - i));
+        SetLayerVol(i, daisysp::fclamp(lvl, 0.f, kLayerMixMax) / LoopAgeGain(lvl_count_ - 1 - i));
     }
     float GetLoopLayerGain(int i) const
     {
@@ -9994,6 +10050,12 @@ public:
         // --- looper first record: the record tap (the voices as heard) ---
         if(loop_state_ == KidLoopState::RECORDING)
         {
+            // controls-99: a key still held counts toward the loop's
+            // length; a sound only ringing on keeps it open, no longer.
+            bool held = false;
+            for(size_t v = 0; v < kKidMaxPoly && !held; v++)
+                held = voices_[v].active && voices_[v].env_target > 0.f;
+            if(held && !close_pending_) key_last_ = loop_.Length() + size;
             for(size_t i = 0; i < size; i++)
             {
                 if(loop_.Length() >= loop_.capacity_frames)
@@ -11005,6 +11067,7 @@ private:
         {
             LogLoopOnset(loop_.Length());
             rec_last_ = loop_.Length(); // controls-98
+            key_last_ = loop_.Length(); // controls-99
         }
 
         KidVoice& voice = voices_[free_idx];
@@ -12976,6 +13039,7 @@ private:
     // A layer's own volume rides on its age step, up to enough to bring
     // the oldest back to full (the result is capped at full).
     static constexpr float kLayerVolMax = 32.f;
+    static constexpr float kLayerMixMax = 3.98107f; // controls-99: +12 dB as heard
     // Kept on the card as a byte: 1 + vol x100 up to 2 (as before
     // controls-48), then 202..255 in equal steps of loudness from 2 to 32.
     static uint8_t LayerVolCode(float v)
@@ -12998,9 +13062,11 @@ private:
         float target[kKidLoopBuffers] = {};
         int count = 0;
         int16_t* overdub = nullptr;
+        float fold = 1.f; // controls-99: loop volume folded into the layers
     };
     LayerPlan plan_;
-    volatile bool plan_ready_ = false;
+    bool plan_ready_flag_ = false; // the ISR's flag (atomic exchange on post)
+    float fold_new_ = 1.f; // controls-99: a fold for the next plan
     int16_t* isr_mem_[kKidLoopBuffers] = {};
     float isr_gain_[kKidLoopBuffers] = {};
     float isr_target_[kKidLoopBuffers] = {};
@@ -13166,6 +13232,7 @@ private:
     int last_saved_slot_ = -1;      // controls-44: the key saved last, -1 none
     int loop_bars_ = 4;             // controls-98: the longest the first take can be, in bars
     volatile size_t rec_last_ = 0;  // controls-98: frame of the take's last key or sound
+    volatile size_t key_last_ = 0;  // controls-99: frame of its last key down (or held)
     bool loop_bars_fixed_ = false;  // host tests: the first take fixed at loop_bars_
     uint32_t auto_close_count_ = 0; // first takes the bar count closed
     static constexpr float kAutoCloseLeadSec = .05f;

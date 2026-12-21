@@ -710,16 +710,17 @@ static void Layers(){
   MuteAll();
   Check(!page->LoopCanGo(), "with every level off there's nothing to send");
   ToggleLayers({0});
-  // Ten levels at most (controls-48): an 11th pushes the oldest out.
+  // Ten levels at most (controls-48); controls-99 (Steve Dec 21: "it
+  // shoudl stop me from making another layer after maxing out"): an 11th
+  // isn't taken, amber.
   while(eng->GetLoopLayerCount() < 10){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
   Check(eng->GetLoopLayerCount() == 10, "the first loop + 9 layers (muted ones count)");
-  { const int16_t* second = eng->GetLoopLevelMem(1);
+  { const int16_t* first = eng->GetLoopLevelMem(0);
     Press(LOOP); Wait(60); Release(LOOP); Wait(20);
     const bool amber = Amber(led_pth[KidPage::kPthLoop]);
     Wait(600);
-    Check(!amber && eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == second && eng->GetLoopState() == KidLoopState::OVERDUBBING,
-          "an 11th layer records; the oldest level drops out, no amber");
-    Tap(LOOP); Wait(450); }
+    Check(amber && eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == first && eng->GetLoopState() == KidLoopState::PLAYING,
+          "controls-99: an 11th layer isn't taken: amber, the oldest stays"); }
   // At empty, yellow starts a new loop and the old one is gone.
   MuteAll();
   Check(eng->IsLoopSilent(), "all muted");
@@ -1975,10 +1976,11 @@ static void FreshLoop(){
 // knob", then "Even loudness steps"): the fade is each level's age.
 static void LoopFade(){
   LoopSaveParked parked; // controls-88: exercises the parked loop save
-  printf("--- rolling tape: each level a step quieter by age, FIFO at 10 (controls-48) ---\n");
+  printf("--- rolling tape: each level a step quieter by age, ten at most (controls-48, 99) ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  eng->SetLoopVol(1.f); page->loop_vol_ = 1.f; // controls-99: no fold to muddle the age steps
   { float g[10]; eng->LayerTargets(g);
     Check(eng->GetLoopLayerCount() == 1 && fabsf(g[0] - 1.f) < 1e-4f, "a loop alone plays at full"); }
   for(int i = 0; i < 3; i++){ Tap(LOOP); Press(Key(9 + i)); Wait(200); Release(Key(9 + i)); Wait(1500); Tap(LOOP); Wait(300); }
@@ -2021,34 +2023,17 @@ static void LoopFade(){
     Check(stopped && eng->GetLoopLayerCount() == 5 && pk > 0, "a new layer records one pass, then stops by itself");
     const float* y = led_pth[KidPage::kPthLoop];
     Wait(60); Check(!(y[0] > .5f && y[1] < .1f), "and yellow's red is off"); }
-  // Fill to ten, the oldest muted: it's -9 dB, and an 11th pushes it out.
+  // Fill to ten: the oldest is -9 dB.
   while(eng->GetLoopLayerCount() < 10){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
   { float g[10]; eng->LayerTargets(g);
     Check(eng->GetLoopLayerCount() == 10 && fabsf(20.f * log10f(g[0]) + 9.f) < .05f && g[9] == 1.f, "controls-76: ten levels: the oldest -9 dB"); }
   // A fading layer brought back: hold blue, tap it, turn black up.
   Press(PLAY); Wait(100); PickKey(2); Turn(5, 200); Wait(50);
-  Check(fabsf(eng->GetLoopLayerGain(2) - 1.f) < 1e-3f && fabsf(eng->GetLayerMix(2) - 1.f) < 1e-3f,
-        "a faded layer, picked under blue, comes back to full with knob 6 (and no further)");
+  Check(fabsf(eng->GetLoopLayerGain(2) - KidEngine::kLayerMixMax) < 1e-3f && fabsf(eng->GetLayerMix(2) - KidEngine::kLayerMixMax) < 1e-3f,
+        "a faded layer, picked under blue, comes back with knob 6, past full to +12 dB (controls-99)");
   Release(PLAY); Wait(100);
-  ToggleLayers({1});
-  { const int on = eng->GetLoopLayersOn();
-    int16_t* first = (int16_t*)eng->GetLoopLevelMem(0); const int16_t* second = eng->GetLoopLevelMem(1);
-    const int16_t* mix = eng->loop_mix_mem_;
-    Press(LOOP); Wait(60); Release(LOOP); Wait(2);
-    Check(eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == second && eng->GetLoopLevelMem(9) == mix
-          && eng->loop_mix_mem_ == first && eng->GetLoopLayersOn() == on && !eng->GetLoopLayerOn(0),
-          "an 11th: the oldest drops, the muted one is now oldest (still muted), the new layer takes the spare buffer");
-    bool fading = false; for(int k = 0; k < eng->isr_count_; k++) if(eng->isr_mem_[k] == first) fading = eng->isr_target_[k] == 0.f;
-    Check(fading && eng->LoopLocked(), "the dropped level glides out (no click), and nothing writes its buffer meanwhile");
-    Wait(100);
-    bool gone = true; for(int k = 0; k < eng->isr_count_; k++) if(eng->isr_mem_[k] == first) gone = false;
-    Check(gone && !eng->LoopLocked() && eng->isr_count_ == 10, "then it's let go");
-    Check(fabsf(eng->GetLayerMix(1) - .8913f) < 2e-3f, "the brought-back layer still ages: one step older, 1 dB down from full");
-    Press(Key(10)); Wait(100); Release(Key(10)); Wait(1100); Tap(LOOP); Wait(300); }
-  // The 11th (muted oldest) drops too, mute and all.
-  { Tap(LOOP); Wait(150);
-    Check(eng->GetLoopLayerCount() == 10 && eng->GetLoopLayerOn(0) && eng->GetLoopLayersOn() == 10, "a muted oldest level drops in its turn");
-    Press(Key(10)); Wait(100); Release(Key(10)); Wait(1100); Tap(LOOP); Wait(300); }
+  Tap(LOOP); Wait(150);
+  Check(eng->GetLoopLayerCount() == 10 && eng->GetLoopState() == KidLoopState::PLAYING, "controls-99: still ten: yellow takes no 11th");
   // Kept with ten levels and reopened: the tenth's volume and bend come back.
   eng->SetLayerVol(9, .4f); eng->SetLayerVol(0, 1.5f);
   eng->SetLayerBend(9, 2.f); eng->SnapLayerBend(9); Wait(100);
@@ -2304,6 +2289,7 @@ static void LayerVol(){
   PowerOn(false);
   Turn(2, -100); // the synth short
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  eng->SetLoopVol(1.f); page->loop_vol_ = 1.f; // controls-99: no fold to muddle the age steps
   Wait(450); Tap(LOOP); Press(Key(12)); Wait(200); Release(Key(12)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 2, "(a loop and one layer)");
   Press(PLAY); Wait(100);
@@ -2334,11 +2320,11 @@ static void LayerVol(){
   Check(fabsf(eng->GetLoopLayerGain(1) - g1) < .001f && fabsf(eng->GetLoopLayerGain(0) - eng->GetLayerMix(0)) < .001f,
         "the layer plays at its new level, the other as it was");
   Turn(5, 140); Wait(50);
-  Check(fabsf(eng->GetLayerMix(0) - 1.f) < .001f && fabsf(eng->GetLoopLayerGain(0) - 1.f) < .001f, "up to full, never past it");
+  Check(fabsf(dB(eng->GetLayerMix(0)) - 12.f) < .05f && fabsf(dB(eng->GetLoopLayerGain(0)) - 12.f) < .05f, "controls-99: up past full to +12 dB, no further");
   Turn(5, -18); Wait(50);
   Release(PLAY); Wait(100);
   const float m0 = eng->GetLayerMix(0);
-  Check(page->sel_layer_ < 0 && fabsf(dB(m0) + 18.f) < .3f, "letting go of blue ends the pick; the layer keeps its level");
+  Check(page->sel_layer_ < 0 && fabsf(dB(m0) + 6.f) < .3f, "letting go of blue ends the pick; the layer keeps its level");
   { const float l0 = eng->GetLayerVol(0), v = eng->GetLoopVolTarget();
     Press(KNOB6_SW); Wait(50); Turn(5, -10); Release(KNOB6_SW); Wait(100);
     Check(eng->GetLayerVol(0) == l0 && eng->GetLoopVolTarget() == v, "press and turn on knob 6 no longer sets a layer's or the loop's volume");
@@ -2377,6 +2363,7 @@ static void LayerVol(){
           && fabsf(eng->GetLoopVolTarget() - .8f) < 1e-4f && eng->GetPlayVol() == 1.f && eng->master_vol_target_ == mv2,
           "controls-76: a tap on knob 6: layers back at their recorded level (tape fade kept), loop and keys to start, master as it was"); }
   // controls-76: a double tap on a layer key deletes that layer.
+  eng->SetLoopVol(1.f); page->loop_vol_ = 1.f; // controls-99: no fold to muddle the age steps
   Wait(450); Tap(LOOP); Press(Key(10)); Wait(200); Release(Key(10)); Wait(1500); Tap(LOOP); Wait(300);
   Check(eng->GetLoopLayerCount() == 3, "(three levels)");
   { const int16_t* keep0 = eng->GetLoopLevelMem(0); const int16_t* keep2 = eng->GetLoopLevelMem(2);
@@ -2652,14 +2639,14 @@ static void NoTapClose(){
   for(int i = 0; i < 300; i++){ Wait(1); if(Amber(led_pth[KidPage::kPthPlay])) amber = true; }
   Check(FirstTake() && !amber, "a blue tap while the first take records does nothing, and no amber");
   WaitTakeClose();
-  Check(eng->IsLoopPlaying() && eng->loop_.Length() == want, "and it still closes at the bar count");
+  Check(eng->IsLoopPlaying() && eng->loop_.Length() == eng->AutoCloseFrames(), "and it still closes at the bar count");
   // Beat 1 played again as the take ends is faded out of the loop's end.
   const int again[] = {0, 600, 1200, 1800, 4720};
   L = AutoLoopTake(again, 5, 0);
   { const size_t a = (size_t)(4.71f * 48000); float pk = 0;
     for(size_t f = a; f < L; f++) pk = fmaxf(pk, fabsf(eng->loop_.mem[f * 2] / 32768.f));
     printf("  beat 1 played again at 4.72 s: loop %.3f s, end peak %.4f\n", L/48000.f, pk);
-    Check(L > (size_t)(4.70f * 48000) && L <= want && pk < .02f, "playing the first key again as it closes doesn't add a beat; it's faded out of the end"); }
+    Check(L > (size_t)(4.70f * 48000) && L <= eng->AutoCloseFrames() && pk < .02f, "playing the first key again as it closes doesn't add a beat; it's faded out of the end"); }
   // Yellow before the first note still cancels.
   PowerOn(false);
   Tap(LOOP); Wait(200); Tap(LOOP); Wait(100);
@@ -4330,9 +4317,7 @@ static void Align59(){
     Layer({340}, &p, &mv);
     printf("  10th layer: %d layers, moved %.1f ms\n", eng->GetLoopLayerCount(), mv[0] / 48.);
     Check(eng->GetLoopLayerCount() == 10 && eng->GetLayerAlignCount() == c0 + 1 && mv[0] < -15 * 48, "the 10th layer is lined up too");
-    p.clear(); mv.clear();
-    Layer({940}, &p, &mv);
-    Check(eng->GetLoopLayerCount() == 10 && eng->GetLayerAlignCount() == c0 + 2 && mv[0] < -15 * 48, "and the 11th, as the oldest drops");
+    // controls-99: no 11th (ten at most; yellow blinks amber)
   }
   { LoopHeard(); // short blips, quiet: just that it plays
     Check(eng->IsLoopPlaying() && out_peak > .002f, "(the loop plays on)"); }
@@ -4576,10 +4561,13 @@ static void Controls71(){
   L = AutoLoopTake(fast, 9, 0);
   printf("  hits every 0.55 s: loop %.3f s\n", L/48000.f);
   Check(labs((long)L - 8 * 26400) < 480, "a faster steady beat: 8 of his beats, and his 9th hit is beat 1 again");
-  // Every other beat (1.2 s): the knob's octave is kept, 2 bars of 0.6 s.
+  // controls-99 (Steve Dec 21: four knocks make a bar, "the "most loopers"
+  // thing sounds like what we want"): hits 1.2 s apart are his beat, not
+  // every other beat of the knob's (it used to keep the knob's octave).
   const int half[] = {0, 1200, 2400, 3600};
   L = AutoLoopTake(half, 4, 0);
-  Check(labs((long)L - (long)knob) < 480, "hits every other beat: 2 bars at that beat (not 2 bars of 1.2 s beats)");
+  printf("  hits every 1.2 s: loop %.3f s, beat %.3f s\n", L/48000.f, eng->loop_bf_/48000.f);
+  Check(labs((long)eng->loop_bf_ - 57600) < 120 && labs((long)L - 8 * 57600) < 480, "hits 1.2 s apart: that's his beat, 2 bars of it (controls-99)");
   // Not steady: the knob's bar count, as before.
   const int odd[] = {0, 400, 1500, 1750, 3100, 3300};
   L = AutoLoopTake(odd, 6, 0);
@@ -4588,6 +4576,7 @@ static void Controls71(){
   // Steady first, then one stray press: his beat stays.
   const int stray[] = {0, 640, 1280, 1920, 2560, 2900, 3840, 4480};
   L = AutoLoopTake(stray, 8, 0);
+  printf("  steady then a stray press: loop %.3f s, beat %.3f s\n", L/48000.f, eng->loop_bf_/48000.f);
   Check(labs((long)L - 8 * 30720) < 480, "a stray press after a steady start keeps his beat");
   // Fewer than 4 presses: the knob's too.
   const int two[] = {0, 640};
@@ -6822,6 +6811,114 @@ static size_t Take98(const int* at_ms, int n, int hold_ms, uint32_t* closed_ms =
   Wait(500);
   return eng->IsLoopPlaying() ? eng->loop_.Length() : 0;
 }
+// controls-99 (Steve Dec 21: "i can't seem to record a new layer even after
+// deleting some. also there should be a amber blink instead of silently
+// failing to record"; "it shoudl stop me from making another layer after
+// maxing out"): ten levels is the most; a yellow tap then blinks amber and
+// records nothing. Deleting a layer frees its place.
+static void LayerLimit(){
+  printf("--- controls-99: at ten levels yellow blinks amber; a deleted layer frees a place ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  WaitTakeClose(); Wait(300);
+  Check(eng->IsLoopPlaying(), "(a loop)");
+  for(int g = 0; g < 40 && eng->GetLoopLayerCount() < 10; g++){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
+  Check(eng->GetLoopLayerCount() == 10, "(ten levels)");
+  { const int16_t* first = eng->GetLoopLevelMem(0);
+    Press(LOOP); Wait(60); Release(LOOP);
+    bool amber = false; for(int i = 0; i < 300 && !amber; i++){ Wait(1); amber = Amber(led_pth[KidPage::kPthLoop]); }
+    Press(Key(10)); Wait(100); Release(Key(10)); Wait(1500);
+    printf("  full: amber %d, levels %d, state %d\n", (int)amber, eng->GetLoopLayerCount(), (int)eng->GetLoopState());
+    Check(amber && eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == first && eng->GetLoopState() == KidLoopState::PLAYING,
+          "ten levels: a yellow tap blinks amber; no layer records, the oldest stays"); }
+  Wait(600);
+  Press(PLAY); Wait(100); Tap(LayerKey(3)); Wait(100); Tap(LayerKey(3)); Wait(600);
+  Tap(LayerKey(5)); Wait(100); Tap(LayerKey(5)); Wait(600); Release(PLAY); Wait(600);
+  Check(eng->GetLoopLayerCount() == 8, "two layers deleted under blue: eight left");
+  for(int round = 0; round < 2; round++){
+    const int n = eng->GetLoopLayerCount();
+    Tap(LOOP); Wait(50);
+    const bool amber = Amber(led_pth[KidPage::kPthLoop]);
+    Press(Key(10)); Wait(100); Release(Key(10));
+    for(int i = 0; i < 6000 && eng->GetLoopState() != KidLoopState::PLAYING; i++) Wait(1);
+    Wait(450);
+    const int16_t* m = eng->GetLoopLevelMem(eng->GetLoopLayerCount() - 1);
+    int pk = 0; for(size_t j = 0; j < eng->loop_.Length() * 2; j++) pk = std::max(pk, abs((int)m[j]));
+    printf("  after deleting, round %d: amber %d, levels %d -> %d, peak %d\n", round, (int)amber, n, eng->GetLoopLayerCount(), pk);
+    Check(!amber && eng->GetLoopLayerCount() == n + 1 && pk > 0, round ? "and the second freed place takes one more" : "a freed place: a new layer records"); }
+  Press(LOOP); Wait(60); Release(LOOP);
+  { bool amber = false; for(int i = 0; i < 300 && !amber; i++){ Wait(1); amber = Amber(led_pth[KidPage::kPthLoop]); }
+    Check(amber && eng->GetLoopLayerCount() == 10, "full again: amber again"); }
+}
+// controls-99 (Steve Dec 21: "i wanted the new loop to be loud against the
+// quieter older layers"; "yes that works" to a picked layer going past
+// full): the loop volume he turned down goes into the layers there when a
+// new one starts, so the new one plays back as loud as he played it; and a
+// picked layer's volume goes up to +12 dB.
+static void LayerLoud(){
+  printf("--- controls-99: a new layer as loud as played; a quiet layer turned up past full ---\n");
+  PowerOn(false);
+  Turn(2, -100);
+  Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
+  WaitTakeClose(); Wait(300);
+  Press(PLAY); Wait(100); Turn(5, -4); Wait(50); Release(PLAY); Wait(1500);
+  const float v = eng->GetLoopVolTarget();
+  const float heard0 = eng->GetLoopLayerGain(0) * v;
+  printf("  loop volume turned down to %.3f (%.1f dB)\n", v, 20.f * log10f(v));
+  Check(v < .6f, "(the loop volume turned down)");
+  Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10));
+  for(int i = 0; i < 6000 && eng->GetLoopState() != KidLoopState::PLAYING; i++) Wait(1);
+  Wait(1500);
+  const float v1 = eng->GetLoopVolTarget();
+  const float heard0b = eng->GetLoopLayerGain(0) * v1, heard1 = eng->GetLoopLayerGain(1) * v1;
+  printf("  after a layer: loop volume %.3f, first loop heard %.3f (was %.3f), new layer heard %.3f\n", v1, heard0b, heard0 * .8913f, heard1);
+  Check(eng->GetLoopLayerCount() == 2 && fabsf(v1 - 1.f) < 1e-4f && fabsf(eng->loop_vol_ - 1.f) < 1e-3f, "a new layer: the loop volume goes back to full");
+  Check(fabsf(heard0b - heard0 * .8913f) < 2e-3f, "the first loop sounds as it did (one age step down, as always)");
+  Check(fabsf(heard1 - 1.f) < 1e-3f, "the new layer plays back as loud as it was played");
+  { const float* vl = led_pth[KidPage::kPthVol];
+    Press(PLAY); Wait(100); PickKey(0);
+    const float lit0 = vl[1];
+    Turn(5, 200); Wait(500); // past the top's amber blink
+    const float mix = eng->GetLayerMix(0);
+    printf("  first loop turned all the way up: %.2f dB, light %.2f -> %.2f\n", 20.f * log10f(mix), lit0, vl[1]);
+    Check(fabsf(20.f * log10f(mix) - 12.f) < .05f, "a picked layer turns up past full, to +12 dB");
+    Check(vl[1] > lit0 && vl[1] > .9f, "its light: full at the top");
+    Turn(5, 1); Wait(20);
+    bool amber = false; for(int i = 0; i < 300 && !amber; i++){ Wait(1); amber = Amber(vl); }
+    Check(amber && fabsf(20.f * log10f(eng->GetLayerMix(0)) - 12.f) < .05f, "past the top: amber, it stays at +12 dB");
+    Release(PLAY); Wait(300); }
+}
+// Probe: four knocks at a spacing, with a short or a ringing sound.
+static size_t Knocks4(int gap_ms, bool ring, float* beat_s){
+  PowerOn(false);
+  eng->SetLoopBarsAuto();
+  if(!ring) Turn(2, -100); // the synth short
+  Tap(LOOP); Wait(200);
+  for(int i = 0; i < 4; i++){ Press(Key(7)); Wait(40); Release(Key(7)); if(i < 3) Wait(gap_ms - 40); }
+  for(int i = 0; i < 20000 && FirstTake(); i++) Wait(1);
+  Wait(300);
+  if(beat_s) *beat_s = eng->loop_bf_ / 48000.f;
+  return eng->IsLoopPlaying() ? eng->loop_.Length() : 0;
+}
+// controls-99 (Steve Dec 21: "i'm still finding it really hard to hit 4
+// drum slaps and get a 4 beat measure", "i get 4 knocks, then it pauses for
+// 4"; then the first loop setting the tempo, "sounds like what we want"):
+// four steady knocks, quick or slow, make one bar at his beat.
+static void KnockProbe(){
+  printf("--- controls-99: four knocks make one bar, at his tempo ---\n");
+  const int gaps[] = {250, 330, 400, 500, 600, 700, 800, 900, 1100};
+  bool all = true, beats = true;
+  for(int r = 0; r < 2; r++) for(int g : gaps){ float b = 0; const size_t L = Knocks4(g, r == 1, &b);
+    printf("  knocks %4d ms apart, %s: loop %.2f s = %.2f knocks, beat %.3f s\n", g, r ? "ringing" : "short  ", L / 48000.f, L / 48000.f / (g / 1000.f), b);
+    if(fabsf(L / 48000.f / (g / 1000.f) - 4.f) > .05f) all = false;
+    if(fabsf(b - g / 1000.f) > .01f) beats = false; }
+  Check(all, "four knocks, 250 ms to 1.1 s apart, short or ringing: a loop four knocks long");
+  Check(beats, "the loop's beat is his knock");
+  Check(fabsf(eng->GetTempoBpm() - 60000.f / 1100.f) > 1.f && fabsf(eng->GetTempoBpm() - 60.f) < .01f, "the metronome follows (as near as the tempo knob reaches: 60 BPM)");
+  Knocks4(500, false, nullptr);
+  Check(fabsf(eng->GetTempoBpm() - 120.f) < .5f, "knocks at 120 BPM: the next count-in is 120 BPM");
+}
 static void Controls98Loop(){
   printf("--- controls-98: the first loop closes itself a quiet bar after he stops ---\n");
   const long bar = 4 * 28800; // 4 beats of the knob's 0.6 s
@@ -7141,6 +7238,10 @@ int main(){
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
   if(getenv("ONLY_TAPSAVE")){ TapSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_SG")){ SpeedGreen(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_LIM")){ LayerLimit(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_LOUD")){ LayerLoud(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_KNOCK")){ KnockProbe(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY71")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_K1")){ Knob1Steps(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_BAR")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY98L")){ Controls98Loop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7272,6 +7373,9 @@ int main(){
   Controls98Loop();
   TapSave();
   Knob1Steps();
+  LayerLimit();
+  LayerLoud();
+  KnockProbe();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

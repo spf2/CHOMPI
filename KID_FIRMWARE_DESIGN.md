@@ -143,7 +143,7 @@ The knobs act on whatever owns them: CHOMPI's sound (CHOMPI lit full blue) or th
 
 The looper holds one loop of up to 12 s, as up to 10 levels (the first take plus 9 layers), each in its own buffer.
 
-- **A rolling tape (controls-48, Steve Dec 13: "link these? so 10 layers each fades 10%, and then it's gone one you add the 11th. fifo", "Build it, drop the knob", then "Even loudness steps"):** the newest level plays at full and each older one 3 dB quieter, counting every level above it, muted or not, so with ten the oldest is about -27 dB. A new layer on a full loop pushes the oldest level out, muted or not, and records at once; the dropped one fades out in its 10 ms glide (it was the quietest), so nothing clicks. There's no fade setting any more. A layer recorded over more than one pass still scales its own earlier passes by 0.9 each pass, as before.
+- **A rolling tape (controls-48, Steve Dec 13: "link these? so 10 layers each fades 10%, and then it's gone one you add the 11th. fifo", "Build it, drop the knob", then "Even loudness steps"):** the newest level plays at full and each older one 3 dB quieter, counting every level above it, muted or not, so with ten the oldest is about -27 dB. A new layer on a full loop used to push the oldest level out; since controls-99 a full loop takes no new layer (yellow blinks amber), and deleting a layer frees a place. There's no fade setting any more. A layer recorded over more than one pass still scales its own earlier passes by 0.9 each pass, as before.
 
 **Yellow's light:** red filling in = holding toward song record; blinking red = armed; solid red = a fresh loop recording; red fading across each pass = a layer recording; dim green = playing, nothing being kept, pulsing on each beat; green full = the loop has the knobs. A loop not kept on a key as it is now (new, or changed since) breathes green slowly, like an unkept take on CHOMPI, with the beat pulse on top; once kept on a key it is steady.
 
@@ -258,6 +258,25 @@ Steve Dec 21: "speed dial led seems stuck on white even when it's changing the t
 
 - Knob 1's light counts notes away from home: dim in tune (3 of the panel LED's 23 levels), one step brighter each note (4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20), full (23) an octave away or more. Each step is about a fifth brighter than the last, so each looks like the same change. It was 40% at home rising on a square root, so the first note took most of it and the rest looked the same.
 - Same colours as before: white on CHOMPI's sound, green on a layer under held blue (its semitone shift), purple when it plays backwards (a backwards sound counts as the same speed forwards).
+
+Steve Dec 21: "it's hard to control volume on layers. if you have a quiet layer, it's hard to make it louder after the fact", then "yes that works" to boosting past full.
+
+- Under held blue, a picked layer's volume goes past full, up to +12 dB as heard (`kLayerMixMax`), 3 dB a click; the output limiter catches the peaks. Its green light is full at +12 dB. Past either end the volume light blinks amber.
+
+Steve Dec 21: "i can't seem to record a new layer even after deleting some. also there should be a amber blink instead of silently failing to record", then "it shoudl stop me from making another layer after maxing out", then "i think it might actually be recording, but it's very hard to hear b/c i've turned down the loop volume so it plays loud live, but then gets recorded super quiet ... i wanted the new loop to be loud against the quieter older layers."
+
+- Ten levels is the most, and the rolling tape is gone: on a full loop yellow blinks amber and no layer starts (the oldest no longer drops). That refused tap doesn't count toward a double tap, so a second quick tap doesn't delete a layer. Deleting a layer (blue + double tap its key, or a yellow double tap) frees its place; in the simulator a new layer records after deleting, so what he heard was the level problem below.
+- A yellow tap that can't start a layer for any reason (the looper busy) blinks amber too.
+- When a layer starts, the loop volume is folded into the layers already there and the loop volume goes back to full, in the same audio block, so they sound the same and the new layer plays back as loud as he played it. The volume knob under blue then reads full.
+
+Steve Dec 21: "i'm still finding it really hard to hit 4 drum slaps and get a 4 beat measure", "i get 4 knocks, then it pauses for 4", then "the "most loopers" thing sounds like what we want to do".
+
+- The cause: his beat was pulled to within half an octave of the tempo knob's (100 BPM). Slaps quicker than about 140 BPM (under 0.42 s apart) counted as half beats, so four of them filled half a bar and the loop was four knocks, then four knocks of silence.
+- The first loop now takes his tempo: once 4 or more presses keep a steady beat, that spacing is the beat, anywhere from 40 to 240 BPM (doubled or halved only outside that). Four knocks make one bar. In the simulator four knocks 0.25 s to 1.1 s apart, short or ringing, all make a loop four knocks long.
+- The bars are counted from the last key pressed (or still held), not from a sound still ringing: a ringing tail only keeps the take open and rings over the start.
+- Once he has a beat, a stray press that only half beats explain doesn't split it.
+- The metronome follows him: the next count-in and the echo's beat take his tempo, as near as the tempo knob reaches (60 to 140 BPM); turning purple starts from there.
+- Unchanged: fewer than 4 presses, or presses with no steady beat, use the knob's tempo, as before.
 
 ### controls-98, trim knobs white to yellow, balanced; a start that can't hang on the card; the first loop closes itself
 
