@@ -2741,7 +2741,7 @@ static void AutoBeat(){
     for(int i = 0; i < 8; i++){ if(at[i] > t){ Wait(at[i] - t); t = at[i]; } Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); t += 40; } }
   while(FirstTake()) Wait(1);
   bool flash = false;
-  for(int i = 0; i < 400 && !flash; i++){ Wait(1); if(lp[1] == 1.f) flash = true; }
+  for(int i = 0; i < 400 && !flash; i++){ Wait(1); if(lp[1] == 1.f && lp[0] < .5f) flash = true; } // (controls-99: the close's white flashes aren't the green auto beat flash)
   Wait(1000);
   printf("  first take: loop %.3f s, beat %.3f s, straightened %u\n", eng->loop_.Length() / sr, eng->loop_bf_ / sr, eng->GetAutoBeatCount() - c0);
   Check(eng->IsLoopPlaying() && eng->GetAutoBeatCount() == c0 + 1, "a wobbly first take is put on the beat when it closes");
@@ -6049,9 +6049,16 @@ static void Knob4Fade(){
 
 // controls-84 (Steve Dec 18: "when recording a loop, i should be able to
 // stare at the red light and play until it does something to indicte i'm at
-// the end of the measure"): the red goes dark for a moment at each bar line.
+// the end of the measure"). controls-99 (Steve Dec 21: "it should mark each
+// measure (bar?) with a quick white flash, and a double flash at the end").
+static bool WhiteY(const float* c){ return c[0] > .9f && c[1] > .9f && c[2] > .9f; }
+// The 400 ms after a take closes: how many white flashes, and how long lit.
+static void CloseFlashes(const float* y, int* flashes, int* lit){
+  *flashes = 0; *lit = 0; bool was = false;
+  for(int i = 0; i < 400; i++){ Wait(1); const bool w = WhiteY(y); if(w){ (*lit)++; if(!was) (*flashes)++; } was = w; }
+}
 static void BarLineRed(){
-  printf("--- controls-84: the red loop light marks each bar line while recording ---\n");
+  printf("--- controls-99: the red loop light flashes white at each bar line, twice as the take closes ---\n");
   PowerOn(false);
   Turn(2, -100); // the synth short
   const float* y = led_pth[KidPage::kPthLoop];
@@ -6059,28 +6066,38 @@ static void BarLineRed(){
   Press(Key(7)); Wait(1);
   Check(eng->GetLoopState() == KidLoopState::RECORDING, "first key: the first take records");
   const uint32_t t0 = eng->GetLoopRecordStartMs(), bar = 4 * eng->GetRecordBeatMs();
-  int at_line = 0, elsewhere = 0, red = 0;
+  int at_line = 0, elsewhere = 0, red = 0, dark = 0;
   for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::RECORDING; i++){
     Wait(1); if(i == 200) Release(Key(7));
     const uint32_t el = page->now_ - t0;
-    if(Dark(y)){ if(el >= bar && el % bar < 150) at_line++; else if(i >= 20) elsewhere++; } // the first frames still show the armed blink
-    else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++; }
-  printf("  first take, bar %u ms: red %d, dark at a bar line %d, dark elsewhere %d\n", (unsigned)bar, red, at_line, elsewhere);
-  Check(red > (int)bar && at_line >= 100 && elsewhere == 0,
-        "recording the first take: steady red, dark for a moment at each bar line, not at the start");
-  for(int i = 0; i < 3000 && !eng->IsLoopPlaying(); i++) Wait(1);
+    if(WhiteY(y)){ if(el >= bar && el % bar < 150) at_line++; else elsewhere++; }
+    else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++;
+    else if(i >= 20) dark++; } // the first frames still show the armed blink
+  printf("  first take, bar %u ms: red %d, white at a bar line %d, white elsewhere %d, dark %d\n", (unsigned)bar, red, at_line, elsewhere, dark);
+  Check(red > (int)bar && at_line >= 100 && elsewhere == 0 && dark == 0,
+        "recording the first take: steady red, a quick white flash at each bar line, not at the start");
+  int fl = 0, lit = 0;
+  CloseFlashes(y, &fl, &lit);
+  printf("  first take closed: %d white flashes, %d ms white\n", fl, lit);
+  Check(eng->IsLoopPlaying() && fl == 2 && lit >= 140 && lit <= 220, "it closes: two quick white flashes (the first can run on from the bar line's)");
   Wait(300); Tap(LOOP); Wait(200);
   Press(Key(9)); Wait(1);
   Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && !eng->IsLayerArmed(), "a layer records from its first key");
   const uint32_t lbar = 4 * eng->GetLoopBeatMs();
-  at_line = 0; elsewhere = 0; red = 0;
+  at_line = 0; elsewhere = 0; red = 0; dark = 0;
   for(int i = 0; i < (int)(lbar + lbar / 2); i++){
     Wait(1); float ph = 0.f; eng->GetLoopBarPhase(&ph);
-    if(Dark(y)){ if(ph * (float)lbar < 150.f) at_line++; else if(i >= 20) elsewhere++; } // the first frames still show the armed blink
-    else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++; }
+    if(WhiteY(y)){ if(ph * (float)lbar < 150.f) at_line++; else elsewhere++; }
+    else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++;
+    else if(i >= 20) dark++; }
   Release(Key(9));
-  printf("  layer, bar %u ms: red %d, dark at a bar line %d, dark elsewhere %d\n", (unsigned)lbar, red, at_line, elsewhere);
-  Check(red > (int)lbar && at_line >= 100 && elsewhere == 0, "recording a layer: steady red, dark for a moment at the loop's bar line");
+  printf("  layer, bar %u ms: red %d, white at a bar line %d, white elsewhere %d, dark %d\n", (unsigned)lbar, red, at_line, elsewhere, dark);
+  Check(red > (int)lbar && at_line >= 100 && elsewhere == 0 && dark == 0, "recording a layer: steady red, a quick white flash at the loop's bar line");
+  for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::OVERDUBBING && !eng->IsLayerArmed(); i++){
+    Wait(1); if(!(eng->GetLoopState() == KidLoopState::OVERDUBBING)) break; }
+  CloseFlashes(y, &fl, &lit);
+  printf("  layer closed: %d white flashes, %d ms white\n", fl, lit);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 2 && fl == 2 && lit >= 140 && lit <= 180, "the layer closes: two quick white flashes");
   Wait(3000); Tap(LOOP); Wait(300);
 }
 
@@ -7028,6 +7045,7 @@ static void Controls87Focus(){
 int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
+  if(getenv("ONLY_BAR")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY98L")){ Controls98Loop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY97")){ Controls97(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY96")){ Controls96(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }

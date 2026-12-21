@@ -3602,7 +3602,7 @@ namespace chompi
         uint16_t tf_starts_ = 0, tf_ends_ = 0;
         bool tf2_on_ = false, tf3_on_ = false;
         uint32_t tf2_ms_ = 0, tf3_ms_ = 0;
-        static const uint32_t kBarOffMs = 120; // controls-84: red dark at a bar line while recording a loop // controls-84: a third of the take = full
+        static const uint32_t kBarOffMs = 120; // controls-84: the bar line mark while recording a loop (controls-99: white) // controls-84: a third of the take = full
 
         // False when the target has no waveform to show.
         bool RefreshTimingPeaks()
@@ -5056,8 +5056,25 @@ namespace chompi
             // ---- loop LED (PTH 8) ----
             // controls-31: a quick bright green flash when auto beat has
             // just put a take's hits on the beat.
+            // controls-99 (Steve Dec 21: "the thing i'm watching then is the
+            // red light. it should mark each measure (bar?) with a quick
+            // white flash, and a double flash at the end"): a take (the
+            // first loop or a layer) that closes and plays on flashes
+            // white twice, 80 ms each, 80 ms apart.
+            {
+                const KidLoopState tls = engine_->GetLoopState();
+                const bool rec = tls == KidLoopState::RECORDING
+                                 || (tls == KidLoopState::OVERDUBBING && !engine_->IsLayerArmed());
+                if(take_rec_was_ && !rec && engine_->IsLoopPlaying())
+                    take_close_at_ = now_ ? now_ : 1u;
+                take_rec_was_ = rec;
+            }
+            const uint32_t tca = take_close_at_ ? now_ - take_close_at_ : 0xffffffffu;
+            const bool close_white = tca < kTakeEndMs && (tca < kTakeEndMs / 3 || tca >= 2 * kTakeEndMs / 3);
             if(loops_win)
                 SetPthLedFloat(kPthLoop, lwr, lwg, lwb);
+            else if(close_white && !engine_->IsSongRecording())
+                SetPthLedFloat(kPthLoop, 1.f, 1.f, 1.f);
             else if(yellow_preview_ != 0
                && (yellow_pending_
                    || (yellow_holding_ && !yellow_song_hold_ && now_ - yellow_press_time_ < kLayerShowMs)))
@@ -5102,7 +5119,9 @@ namespace chompi
                 const uint32_t el = now_ >= from ? now_ - from : 0u;
                 const uint32_t bar_ms = 4u * beat_ms;
                 const bool bar_line = bar_ms > 0 && el >= bar_ms && el % bar_ms < kBarOffMs;
-                SetPthLedFloat(kPthLoop, bar_line ? 0.f : 1.f, 0.f, 0.f);
+                // controls-99: a quick white flash at each bar line (was dark).
+                if(bar_line) SetPthLedFloat(kPthLoop, 1.f, 1.f, 1.f);
+                else SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
             }
             else if(engine_->IsLoopArmed() || engine_->IsLayerArmed())
             {
@@ -5129,7 +5148,9 @@ namespace chompi
                     const uint32_t beat_ms = engine_->GetLoopBeatMs();
                     bar_line = beat_ms > 0 && bph * 4.f * (float)beat_ms < (float)kBarOffMs;
                 }
-                SetPthLedFloat(kPthLoop, bar_line ? 0.f : 1.f, 0.f, 0.f);
+                // controls-99: white at each bar line, as on the first take.
+                if(bar_line) SetPthLedFloat(kPthLoop, 1.f, 1.f, 1.f);
+                else SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
             }
             else if(reopening)
             {
@@ -5650,6 +5671,9 @@ namespace chompi
         static constexpr float kUnfocusedDim = .25f; // CHOMPI's blue while the loop has the knobs (controls-34)
         static constexpr float kFocusedLoop = .7f;   // yellow's green while the loop has the knobs, before the beat pulse
         static constexpr float kUnfocusedLoop = .2f; // yellow's green while the loop plays but CHOMPI has the knobs
+        static constexpr uint32_t kTakeEndMs = 240; // controls-99: a take's close, white, gap, white
+        bool take_rec_was_ = false;     // controls-99: a take was recording at the last draw
+        uint32_t take_close_at_ = 0;    // controls-99: when the last take closed (0: never)
         static constexpr float kSongWhite = .6f;     // yellow recording the song: the white half of its red/white turns
         static constexpr float kPlayDim = .2f;       // blue: a loop is there but stopped (green, this dim)
         static constexpr float kLoopVolMin = .05f;   // blue while setting loop volume (hold blue + knob 6): green at volume 0

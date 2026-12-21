@@ -240,6 +240,13 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-99, the red loop light flashes white at each bar line, twice as a take closes
+
+Steve Dec 21: "ok so the thing i'm watching then is the red light. it should mark each measure (bar?) with a quick white flash, and a double flash at the end".
+
+- While the first loop or a layer records, yellow's red light goes white for 120 ms at each bar line (it went dark before).
+- When a first take or a layer closes and plays on, yellow flashes white twice (80 ms on, 80 off, 80 on), then shows the playing loop as before. Not while the song records.
+
 ### controls-98, trim knobs white to yellow, balanced; a start that can't hang on the card; the first loop closes itself
 
 Steve Dec 21, on 97: "the knob colors for trim aren't right yet. they should be whiter when more of the note plays, yellower as it closes down. also they aren't balanced - it seems that the left is mapped to the whole spectrum of 15 keys, but it should be balanced with right trim."
@@ -398,7 +405,7 @@ sample you're playing on per key unless you've selected it." Then "Build it".
 - Pressing CHOMPI lit the keys with a sound at once (Dec 4), so a hold over a playing loop showed them for a second before the amber. Over a playing loop they now wait for the tap's release; a hold shows only the amber ("first all of the keys with samples light up, then after a second we get the burst of amber flash. it should only do the amber flash.").
 - **One colour rule for every light** (Steve, Dec 18, "Go with these"): white = there or live, a knob brighter the further it's turned; blue = the one sample in focus (CHOMPI and its key); green = loop; amber = a short blink for "can't" or "too far"; red = recording; hard blink = press me. Knob 1, knobs 2 and 3 (trim and fades) and the volume knob are white on a sample (green on a loop). Trim knobs are dim at the sound's edge and brighter the further in they're turned; a turn that can't move the point any further (the file's edge, or start meeting end) blinks amber (Steve Dec 18: "trim knobs blink amber at weird time. should be when hit limit."); going into the sound doesn't blink, and nothing stays amber. The trim brackets on the keys stay yellow (Dec 4).
 - Then (Steve, Dec 18): "knob 4 should vary color for fx again. however, it shouldn't have blue in the trough in thd middle with no fx - that should be dark." Knob 4 shows each effect's own colour at its own depth, and is dark at dry ("fx knob should always gradually fade in colors, and colors should map to an effect."): right of dry warble green fades in, cross-fades through cyan into echo blue at the end; left of dry filter purple fades in, cross-fades into reverb white at the end. No jump on any click (the echo time steps blinked white until controls-86). "revert muted layers so we can see those": a muted layer is steady amber again under held blue (the one steady amber left). "fix knob reset flash": the flash starts bright, then dark, by turns.
-- **Bar line while recording a loop** (Steve, Dec 18: "when recording a loop, i should be able to stare at the red light and play until it does something to indicte i'm at the end of the measure"): yellow's red goes dark for 120 ms at each bar line, steady red in between. On the first take it counts 4 beats from the first key at the take's beat (the knob tempo, or his own once he plays steadily), not at the start; on a layer it follows the loop's own bars.
+- **Bar line while recording a loop** (Steve, Dec 18: "when recording a loop, i should be able to stare at the red light and play until it does something to indicte i'm at the end of the measure"): yellow's red goes white for 120 ms at each bar line, steady red in between (controls-99; it went dark before), and it flashes white twice as the take or layer closes and plays on. On the first take it counts 4 beats from the first key at the take's beat (the knob tempo, or his own once he plays steadily), not at the start; on a layer it follows the loop's own bars.
 
 ### controls-83, delete, power on, no take over a playing loop
 
