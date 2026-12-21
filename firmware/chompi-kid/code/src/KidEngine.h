@@ -571,6 +571,7 @@ struct KidVoice
     float tail_frames = 0.f; // one-shot end fade length, source frames
     uint32_t seq = 0;       // start order (newest voice = highest), for
                             // the timing display's playhead
+    bool at_end = false;    // controls-97: its end already counted (TrimPassEnd)
 };
 
 // A held key's sustain loop for one sound (a slot or the temp), worked
@@ -10380,9 +10381,11 @@ private:
             {
                 voice.pos = start + (voice.pos - end);
                 voice.wrapped = true;
+                TrimPassWrap(voice);
             }
             else
             {
+                TrimPassEnd(voice);
                 voice.env_target = 0.f;
                 voice.env = 0.f;
                 *l = *r = 0.f;
@@ -10460,7 +10463,10 @@ private:
             voice.wrapped = true;
         }
         if(voice.oneshot && !voice.held && voice.pos >= end)
+        {
             voice.env_target = 0.f;
+            TrimPassEnd(voice);
+        }
     }
     void RenderVoiceSample(KidVoice& voice, float* l, float* r)
     {
@@ -10606,6 +10612,7 @@ private:
             {
                 if(voice.oneshot && !voice.held)
                 {
+                    TrimPassEnd(voice);
                     voice.pos = end;
                     voice.env_target = 0.f;
                     voice.env = 0.f; // faded out by the tail
@@ -10614,6 +10621,7 @@ private:
                 }
                 voice.pos = start + (voice.pos - end);
                 voice.wrapped = true;
+                if(voice.oneshot) TrimPassWrap(voice);
             }
             if(voice.pos < start)
                 voice.pos = start;
@@ -10624,6 +10632,7 @@ private:
             {
                 if(voice.oneshot && !voice.held)
                 {
+                    TrimPassEnd(voice);
                     voice.pos = start;
                     voice.env_target = 0.f;
                     voice.env = 0.f; // faded out by the tail
@@ -10632,6 +10641,7 @@ private:
                 }
                 voice.pos = end - (start - voice.pos);
                 voice.wrapped = true;
+                if(voice.oneshot) TrimPassWrap(voice);
             }
             if(voice.pos > end)
                 voice.pos = end;
@@ -10716,9 +10726,62 @@ private:
         {
             if((voice.speed >= 0.f && voice.pos >= end)
                || (voice.speed < 0.f && voice.pos <= start))
+            {
                 voice.env_target = 0.f;
+                TrimPassEnd(voice);
+            }
         }
     }
+    // controls-97 (Steve Dec 21: "a white waveform that moves from one dial
+    // to the next"): each time a sound on CHOMPI or a key starts playing
+    // (knob 2's point) and reaches its end (knob 3's), counted per sound
+    // for the trim knobs' flashes. A held note going round its whole sound
+    // passes both; one on its sustain loop passes neither. Only sounds that
+    // take a second or more to play (as the tape head, kTapeHeadMinSec).
+    static constexpr float kKidTrimFlashMinSec = 1.f;
+    inline int TrimPassIdx(const KidVoice& v) const
+    {
+        if(v.sine) return -1;
+        if(v.is_temp) return (int)kKidNumSlots;
+        return v.slot >= 0 && v.slot < (int)kKidNumSlots ? v.slot : -1;
+    }
+    inline bool TrimPassLong(const KidVoice& v) const
+    {
+        const float w = v.end_frame - v.start_frame;
+        const float sp = v.psola ? 1.f : fmaxf(fabsf(v.speed), .01f);
+        return w >= kKidTrimFlashMinSec * sr_ * sp;
+    }
+    inline void TrimPassStart(KidVoice& v)
+    {
+        v.at_end = false;
+        const int i = TrimPassIdx(v);
+        if(i >= 0 && TrimPassLong(v)) trim_starts_[i] = trim_starts_[i] + 1;
+    }
+    inline void TrimPassEnd(KidVoice& v)
+    {
+        if(v.at_end) return;
+        v.at_end = true;
+        const int i = TrimPassIdx(v);
+        if(i >= 0 && TrimPassLong(v)) trim_ends_[i] = trim_ends_[i] + 1;
+    }
+    inline void TrimPassWrap(KidVoice& v)
+    {
+        TrimPassEnd(v);
+        TrimPassStart(v);
+    }
+public:
+    // The counts for a trim target: CHOMPI's waiting sound (temp) or a slot.
+    inline uint16_t TrimStarts(bool temp, int slot) const
+    {
+        const int i = temp ? (int)kKidNumSlots : slot;
+        return i >= 0 && i <= (int)kKidNumSlots ? trim_starts_[i] : 0;
+    }
+    inline uint16_t TrimEnds(bool temp, int slot) const
+    {
+        const int i = temp ? (int)kKidNumSlots : slot;
+        return i >= 0 && i <= (int)kKidNumSlots ? trim_ends_[i] : 0;
+    }
+private:
 
     void StartVoice(int key, int midi_note, int stream_ch)
     {
@@ -11046,6 +11109,7 @@ private:
         }
         voice.env_target = 1.f;
         voice.active = true;
+        TrimPassStart(voice); // controls-97
         const int pk = VoicePadKey(voice); // controls-92: the order pads were played in
         if(pk >= 0) slot_hit_[pk] = ++hit_seq_;
     }
@@ -12625,6 +12689,7 @@ private:
     volatile int load_peak_pads_ = 0, load_peak_layers_ = 0, load_boot_pads_ = 0, load_boot_layers_ = 0;
     volatile uint32_t load_blocks_ = 0, load_over_ = 0;
     volatile int load_peak_notes_ = 0, load_most_notes_ = 0; // controls-97
+    volatile uint16_t trim_starts_[kKidNumSlots + 1] = {}, trim_ends_[kKidNumSlots + 1] = {}; // controls-97
     volatile uint32_t load_shed_ = 0;
     // controls-93: what each block did that costs (kIsr*), so the log can
     // say what its peak block was doing.

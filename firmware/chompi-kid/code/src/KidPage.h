@@ -3584,6 +3584,15 @@ namespace chompi
             return has;
         }
         static constexpr float kTrimLitGain = 3.f;
+        // controls-97: the trim knobs' yellow (as the brackets on the keys)
+        // and their white pass flashes.
+        static constexpr float kTrimYG = .7f;
+        static constexpr uint32_t kTrimFlashMs = 120;
+        static constexpr int kTfNone = -2, kTfTemp = -1;
+        int tf_key_ = kTfNone;
+        uint16_t tf_starts_ = 0, tf_ends_ = 0;
+        bool tf2_on_ = false, tf3_on_ = false;
+        uint32_t tf2_ms_ = 0, tf3_ms_ = 0;
         static const uint32_t kBarOffMs = 120; // controls-84: red dark at a bar line while recording a loop // controls-84: a third of the take = full
 
         // False when the target has no waveform to show.
@@ -5312,6 +5321,7 @@ namespace chompi
                     // controls-81: nothing to act on: dark.
                     SetPthLedFloat(2, 0.f, 0.f, 0.f);
                     SetPthLedFloat(3, 0.f, 0.f, 0.f);
+                    tf_key_ = kTfNone;
                 }
                 else
                 {
@@ -5322,10 +5332,36 @@ namespace chompi
                     // how much of the sound is cut, so it only grows as the
                     // trim grows; in the silence before the sound (nothing
                     // cut yet) it stays at the floor.
-                    const float c2 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * std::max(0.f, enc_values_[1] - h2));
-                    const float c3 = kLiveFloor + (1.f - kLiveFloor) * std::min(1.f, kTrimLitGain * std::max(0.f, h3 - enc_values_[2]));
-                    SetPthLedFloat(2, c2, c2, c2);
-                    SetPthLedFloat(3, c3, c3, c3);
+                    // controls-97 (Steve Dec 21: "dimmer yellow with more
+                    // trim"): yellow, the trim brackets' colour on the keys,
+                    // full with the sound untouched and dimmer the more is
+                    // cut on that side: how much sound is left there.
+                    const float c2 = kLiveFloor + (1.f - kLiveFloor) * (1.f - std::min(1.f, kTrimLitGain * std::max(0.f, enc_values_[1] - h2)));
+                    const float c3 = kLiveFloor + (1.f - kLiveFloor) * (1.f - std::min(1.f, kTrimLitGain * std::max(0.f, h3 - enc_values_[2])));
+                    // controls-97 (Steve: "a white waveform that moves from
+                    // one dial to the next", "Add it and build"): a quick
+                    // white flash on knob 2 as the sound starts playing,
+                    // on knob 3 as it reaches its end (only on sounds a
+                    // second or longer, as the tape head).
+                    const bool tmp = target == TrimTarget::TEMP;
+                    const int key = tmp ? kTfTemp : slot;
+                    const uint16_t a = engine_->TrimStarts(tmp, slot), e = engine_->TrimEnds(tmp, slot);
+                    const uint32_t tnow = daisy::System::GetNow();
+                    if(key != tf_key_)
+                    {
+                        tf_key_ = key;
+                        tf_starts_ = a;
+                        tf_ends_ = e;
+                        tf2_on_ = tf3_on_ = false;
+                    }
+                    if(a != tf_starts_) { tf_starts_ = a; tf2_on_ = true; tf2_ms_ = tnow; }
+                    if(e != tf_ends_) { tf_ends_ = e; tf3_on_ = true; tf3_ms_ = tnow; }
+                    if(tf2_on_ && tnow - tf2_ms_ >= kTrimFlashMs) tf2_on_ = false;
+                    if(tf3_on_ && tnow - tf3_ms_ >= kTrimFlashMs) tf3_on_ = false;
+                    if(tf2_on_) SetPthLedFloat(2, 1.f, 1.f, 1.f);
+                    else SetPthLedFloat(2, c2, kTrimYG * c2, 0.f);
+                    if(tf3_on_) SetPthLedFloat(3, 1.f, 1.f, 1.f);
+                    else SetPthLedFloat(3, c3, kTrimYG * c3, 0.f);
                 }
             }
 
