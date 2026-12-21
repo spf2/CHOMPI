@@ -3252,9 +3252,9 @@ namespace chompi
         // dim in tune, full an octave away (or more). The steps are the panel
         // LED's own levels (0..23), each about a fifth brighter than the last,
         // so every step looks like the same change.
-        static constexpr int kKnob1Steps[13] = {3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 23};
         static float Knob1Level(float semis)
         {
+            static const int kKnob1Steps[13] = {3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 23};
             int n = (int)(fabsf(semis) + .5f);
             if(n > 12) n = 12;
             return ((float)kKnob1Steps[n] + .3f) / 23.f;
