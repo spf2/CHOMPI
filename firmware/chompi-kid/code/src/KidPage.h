@@ -137,6 +137,15 @@ namespace chompi
     class KidPage : public daisy::UiPage
     {
     public:
+        // controls-98: the LED of the first white key, the loading bar's
+        // first, for the boot's first frame (before the page is set up).
+        static int FirstWhiteKeyLed()
+        {
+            for(int sw = 7; sw <= 31; sw++)
+                if(white_key_num[sw] == 1)
+                    return led_map[sw];
+            return -1;
+        }
         void Init(KidEngine* engine, Hardware* hw)
         {
             engine_ = engine;

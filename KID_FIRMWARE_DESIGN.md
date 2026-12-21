@@ -240,12 +240,15 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-### controls-98, trim knobs white to yellow, balanced
+### controls-98, trim knobs white to yellow, balanced; a start that can't hang on the card
 
 Steve Dec 21, on 97: "the knob colors for trim aren't right yet. they should be whiter when more of the note plays, yellower as it closes down. also they aren't balanced - it seems that the left is mapped to the whole spectrum of 15 keys, but it should be balanced with right trim."
 
 - **Colour, not brightness.** Knobs 2 and 3 on CHOMPI's sound sit at half brightness (`kTrimBase` .5) and move from white (nothing of the sound cut on that side) to the brackets' yellow (1, .7, 0) once that side has cut half the sound, where the two would meet. The white pass flashes stay full white, so they still show on an untrimmed (white) knob.
 - **Balanced.** Both knobs measure on the sound's own length, from where it starts to where it ends (its auto-trim edges), not the file: the same share cut gives the same colour on either side, and trimming silence before or after the sound keeps the knob white. 97 measured on the whole file from those edges, a third of the file = fully dim, so on a take with silence after it knob 3 stayed put until it reached the sound and then dimmed fast.
+- **The boot freeze** (Steve Dec 21: it froze "when it's cycling through bootup colors", "after flash"; off and on fixes it; also once on 92 and after 96's hang). The kid firmware's own rainbow is off (`kBootAnimMs` 0), so those colours are the bootloader's slow fade. Its last colour stays on the LEDs after it hands over (it stops its LED timer before the tick that would clear them), and until 97 nothing of ours drew until the main loop, about 1.5 s in. After a flash the bootloader restarts twice without cutting power, so the card and the memory chip carry over whatever state that left; libDaisy waits up to 30 s on each card read that never finishes. Steve: "add boot fix".
+  - **Lights first.** `LedSetup` is now the first thing after `hw.Init`: all LEDs dark but the loading bar's first key, dim blue (`KidPage::FirstWhiteKeyLed`). A start that stops after that shows dark keys or the bar, ours; a still bootloader colour means it never reached us.
+  - **The card can't hang the start.** Before `f_mount`, `MountCard` asks the card for one block (`BSP_SD_ReadBlocks`, polled, 2 s limit). Silent: it stops the card's bus (`HAL_SD_DeInit`), waits 100 ms and asks again; still silent, it starts without the card (the card-error keys, as a missing card). A card that answers with an error, quickly, still gets its mount, as before. Untested on the device: the host tests don't run `main`.
 
 ### controls-97, a safety valve for overload; trim knobs yellow with white flashes
 

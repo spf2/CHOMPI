@@ -21,6 +21,7 @@
 #include "daisysp.h"
 #include "fatfs.h"
 #include "diskio.h"
+#include "util/bsp_sd_diskio.h" // controls-98: the card check at boot
 
 using namespace daisy;
 using namespace chompi;
@@ -170,9 +171,56 @@ __attribute__((optimize("Os"))) void MainLoop(void* data)
 // link. Bring the real one back (delete this) if a UART is ever used.
 extern "C" void dsy_uart_global_init() {}
 
+// controls-98: see the mount in main(). True when the card answered a
+// one-block read within the limit, or failed fast with an error.
+static bool CardAnswers(uint32_t limit_ms)
+{
+    alignas(32) static uint32_t blk[128];
+    const uint32_t t0 = System::GetNow();
+    if(BSP_SD_Init() == MSD_OK
+       && BSP_SD_ReadBlocks(blk, 0, 1, limit_ms) == MSD_OK)
+    {
+        while(System::GetNow() - t0 < limit_ms)
+            if(BSP_SD_GetCardState() == SD_TRANSFER_OK)
+                return true;
+        return false;
+    }
+    return System::GetNow() - t0 < limit_ms; // a quick error: not silent
+}
+
+static bool MountCard()
+{
+    static const uint32_t kCardLimitMs = 2000;
+    bool answers = CardAnswers(kCardLimitMs);
+    if(!answers)
+    {
+        HAL_SD_DeInit(&hsd1);
+        System::Delay(100);
+        answers = CardAnswers(kCardLimitMs);
+    }
+    if(!answers)
+        return false;
+    return f_mount(&fsi.GetSDFileSystem(), fsi.GetSDPath(), 1) == FR_OK;
+}
+
 __attribute__((optimize("Os"))) int main(void)
 {
     hw.Init();
+
+    // controls-98 (Steve Dec 21: froze "when it's cycling through bootup
+    // colors", mostly the first start after a flash): those colours are
+    // the start-up program's (the bootloader), and its last one stays on
+    // the LEDs after it hands over until something draws. Take the LEDs
+    // over first thing: all dark but a dim first key of the loading bar,
+    // so a start that stops from here on shows ours, not the bootloader's
+    // colours.
+    LedSetup();
+    {
+        const int k = chompi::KidPage::FirstWhiteKeyLed();
+        if(k >= 0)
+            SetSmtLedFloat(k, .2f * .3f, .4f * .3f, .3f);
+        fill_led_data();
+    }
 
     hw.MpWrite(0x0c, 0B01010001); // set BATT_LOW to 3 V, turn on
     hw.MpReadAll();
@@ -201,12 +249,18 @@ __attribute__((optimize("Os"))) int main(void)
     System::Delay(100);
     // controls-42: a card that won't mount (missing or unreadable) shows
     // at boot in place of the smile (KidPage), not only at the first save.
-    const bool card_ok = f_mount(&fsi.GetSDFileSystem(), fsi.GetSDPath(), 1) == FR_OK;
+    // controls-98: after a flash the bootloader restarts twice without
+    // cutting the card's power, and a card left mid-transfer can go
+    // silent; each FatFS read then waits 30 s (libDaisy's SD_TIMEOUT).
+    // Ask the card for one block first, with a 2 s limit; if it times
+    // out, start its bus again and ask once more; still silent, start
+    // without the card (the card-error keys) instead of hanging. A card
+    // that answers with an error, fast, still gets its mount.
+    const bool card_ok = MountCard();
 
     // Real battery reading for the boot smile's teeth (see BootBattCheck).
     hw.BootBattCheck();
 
-    LedSetup();
     ui.Init(&engine, &hw);
 
     // controls-92: the cycle counter, to measure the audio callback.
