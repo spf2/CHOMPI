@@ -6613,6 +6613,60 @@ static void Controls94(){
 // controls-96 (Steve Dec 20, load log: "unpleasant poping and artifacts
 // when mashing on keys with many layers"): CHOMPI's reverb clears a part
 // a block (all at once was the "fx" spike); under load fewer notes ring.
+static int RingingNotes(){ int n=0; for(size_t v=0;v<kKidMaxPoly;v++) if(KidEngine::VoiceRinging(eng->voices_[v])) n++; return n; }
+static void Controls97(){
+  printf("--- controls-97: every ringing note counts; a late block cuts the oldest ---\n");
+  PowerOn(false);
+  Record(1300); Wait(300);
+  // Tails that ring on after the keys are let go (a long decay).
+  eng->temp_meta_.decay = 1.5f;
+  eng->load_avg_ = .9f;
+  for(int k = 0; k < 3; k++) Press(Key(k));
+  Wait(1600);
+  const int held = RingingNotes();
+  for(int k = 0; k < 3; k++) Release(Key(k));
+  Wait(5);
+  int tails = 0; for(size_t v=0;v<kKidMaxPoly;v++){ const KidVoice& x = eng->voices_[v]; if(x.active && x.env_target == 0.f && !x.fast_release) tails++; }
+  int most = 0;
+  for(int k = 3; k < 6; k++){ Press(Key(k)); Wait(5); if(RingingNotes() > most) most = RingingNotes(); }
+  printf("  held %d, ringing tails %d, then most ringing %d\n", held, tails, most);
+  Check(tails >= 2, "(let go, the chord rings on)");
+  Check(most <= (int)kKidVoicesHard, "Steve Dec 21 (\"chords over 10 layers with fx does make it fuzz out\"): notes ringing on count toward the limit");
+  for(int k = 3; k < 6; k++) Release(Key(k));
+  eng->load_avg_ = 0.f; eng->temp_meta_.decay = kKidDecayDefSec;
+  Wait(4000);
+  // The valve.
+  for(int k = 0; k < 6; k++){ Press(Key(k)); Wait(20); }
+  const int before = RingingNotes();
+  const uint32_t shed0 = eng->load_shed_;
+  eng->NoteAudioLoad(.5f);
+  const int calm = RingingNotes();
+  eng->NoteAudioLoad(1.2f);
+  const int after1 = RingingNotes();
+  const bool oldest = !KidEngine::VoiceRinging(eng->voices_[0]) || eng->voices_[0].key != Key(0);
+  eng->NoteAudioLoad(1.2f);
+  const int after2 = RingingNotes();
+  Wait(10);
+  eng->NoteAudioLoad(1.2f);
+  const int after3 = RingingNotes();
+  printf("  six held: %d, calm block %d, late block %d, late again at once %d, late after the fade %d (cut %lu)\n",
+         before, calm, after1, after2, after3, (unsigned long)(eng->load_shed_ - shed0));
+  Check(before == 6 && calm == 6, "a block with time to spare cuts nothing");
+  Check(after1 == 5 && oldest, "a late block cuts the oldest note at once");
+  Check(after2 == 5, "one at a time: the next waits for that note's fade");
+  Check(after3 == 4 && eng->load_shed_ - shed0 == 2, "still late after it: the next oldest goes");
+  Check(eng->load_most_notes_ >= 6, "the load log counts the notes ringing");
+  // Still late with every key held: the notes keep thinning to none, so
+  // the main loop gets its time back and the key releases get through.
+  for(int i = 0; i < 20; i++){ eng->NoteAudioLoad(1.2f); Wait(10); }
+  Check(RingingNotes() == 0, "late block after late block: the notes thin out to none, no lockup");
+  for(int k = 0; k < 6; k++) Release(Key(k));
+  eng->load_avg_ = 0.f; Wait(500);
+  Press(Key(2)); Wait(50);
+  Check(RingingNotes() == 1, "and a key pressed after that plays");
+  Release(Key(2)); Wait(500);
+}
+
 static void Controls96(){
   printf("--- controls-96: CHOMPI's reverb clears in parts; fewer notes under load ---\n");
   PowerOn(false);
@@ -6843,6 +6897,7 @@ static void Controls87Focus(){
 int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
+  if(getenv("ONLY97")){ Controls97(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY96")){ Controls96(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY95")){ Controls95(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY94")){ Controls94(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -6966,6 +7021,7 @@ int main(){
   Controls94();
   Controls95();
   Controls96();
+  Controls97();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

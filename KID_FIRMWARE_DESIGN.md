@@ -240,6 +240,16 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-97, a safety valve for overload
+
+Steve, Dec 21, on 96: "playing chords over 10 layers with fx does make it fuzz out", and the device hung (his load log: at 371 to 381 s, 0 pads and 10 layers, notes went from 15% to 37% to 59% of a block over a 41% loop; late blocks 1, then 96, then 13529 in ten seconds, and nothing logged after). He picked "Safety valve" from three ways to stay under the limit (the others: no effects on layers, fewer layers).
+
+- **Why it locked up.** Key events are read in the audio interrupt but handled in the main loop (`ui.DoEvents`, then the note FIFO). Once nearly every block ran late, the main loop got no time, so key releases never reached the engine; held notes kept repeating and the load never fell.
+- **Every ringing note counts.** 96's limit (7 notes over .65 load, 4 over .8) counted only notes not yet let go. Now a key let go and ringing out counts too (`VoiceRinging`); only a note already cut short (its 4 ms fade) doesn't.
+- **The valve.** Each block's load (`NoteAudioLoad`), at .9 of the block or more, cuts the oldest ringing note at once (`ShedForLate`, a 4 ms fade). One at a time: the next waits until that fade is most of the way down (about 10 ms), so a single slow block costs at most one note, and a run of them thins the notes until the blocks fit. Applies whatever made the block slow; with no notes ringing there is nothing to cut.
+- **The load log counts notes.** Each line gives the notes ringing in its peak block, the most ringing in any block of the ten seconds, and how many the valve cut: "(0 pads, 10 layers, 6 notes) | notes at most 9, cut 3".
+- **Rough budget (Steve's 96 log):** reading keys and knobs about a tenth of every block; a plain loop layer cheap, a bent, retuned or effected one two or three times that (10 layers took a fifth to half a block); a pad's effect chain about a tenth; a ringing note roughly a twentieth, sung (harmonized) notes more. The note figure is a guess until the new log counts.
+
 ### controls-96, coarser loop volume, a smaller dry spot, a robust mash, fewer pops under load
 
 Steve Dec 20, on controls-95: "volume should be coarser grained when editing loops; the trough in fx knob shoud be smaller"; "i did get some unpleasant poping and artifacts when mashing on keys with many layers" (with a load log). Also (Dec 20): "the chromatic side keeps the seletion i made in perkey ... it's a good one even if so", so chromatic keeps the pad picked in per-key, as it does.
@@ -247,7 +257,7 @@ Steve Dec 20, on controls-95: "volume should be coarser grained when editing loo
 - **Loop volume:** under held blue, the big knob moves a layer's or the loop's volume 3 dB a click (was 1; `kLoopVolCoarse`). CHOMPI's and the master volume are unchanged.
 - **Knob 4's dry spot:** two clicks dry each way from the middle (was four); the third click brings the effect in (`kFxDryHalf` .03).
 - **A mash:** controls-95's fix still lost a pad's effect at some timings. The page put the knobs on one pad and marked knob 4 live while the next pad's focus was already on its way, so that pad's edits were later saved from the knobs of the pad before. Knob 4 is now marked live only for the focus the page has just applied, when no other is moving (`SetFxLive(seen)`). The test runs four mashes at different timings.
-- **The "fx" spike:** CHOMPI's reverb (64 KB in SDRAM) was cleared all at once each time CHOMPI's effect went quiet or its pad moved into its own chain: 56 to 71% of a block in Steve's log. It's now cleared 4096 words a block, like the pads' reverb (`StartRevClear`, `StepRevClear`); a bake still clears it all at once in the main loop.
+- **The "fx" spike:** CHOMPI's reverb (64 KB in DTCM) was cleared all at once each time CHOMPI's effect went quiet or its pad moved into its own chain: 56 to 71% of a block in Steve's log. It's now cleared 4096 words a block, like the pads' reverb (`StartRevClear`, `StepRevClear`); a bake still clears it all at once in the main loop.
 - **Notes under load:** the notes' cost follows how many notes ring (up to 12), not the layers. With 9 layers the loop takes about a third of a block, so a mash on top ran past it (102%, late blocks: the pops). Over 65% average load, at most 7 notes ring; over 80%, 4. The oldest gives way with a quick fade as a new one starts (`VoiceCap`, `LimitVoicesForLoad`). Pad chains already drop to 2 over 80%.
 
 ### controls-95, pads keep their effects through a quick switch; knobs 1 to 3 stay on the sound when a loop is made

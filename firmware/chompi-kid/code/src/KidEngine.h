@@ -745,6 +745,8 @@ static constexpr float kKidVoiceLoadSoft = .65f;
 static constexpr float kKidVoiceLoadHard = .8f;
 static constexpr size_t kKidVoicesSoft = 7;
 static constexpr size_t kKidVoicesHard = 4;
+// controls-97: a block this close to its time cuts the oldest note.
+static constexpr float kKidShedLoad = .9f;
 static constexpr float kKidPadFxLoadCap = .8f;   // over this share of a block: 2 chains
 static constexpr float kKidPadFxQuietSec = 1.1f;
 static constexpr float kKidPadFxFadeSec = .005f; // a dropped pad fades out this fast
@@ -8869,7 +8871,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-96";
+    static constexpr const char* kKidFwTag = "controls-97";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9109,6 +9111,10 @@ public:
         const double sum = load_sum_;
         const float pk = load_peak_;
         const int pp = load_peak_pads_, pl = load_peak_layers_;
+        const int pn = load_peak_notes_, mn = load_most_notes_;
+        const uint32_t sh = load_shed_;
+        load_most_notes_ = 0;
+        load_shed_ = 0;
         const uint32_t tg = load_peak_tag_;
         load_blocks_ = 0;
         load_sum_ = 0.0;
@@ -9156,9 +9162,9 @@ public:
             if(where[0]) strncat(where, "]", sizeof(where) - strlen(where) - 1);
         }
         snprintf(line, sizeof(line),
-                 "%lus: avg %d%% peak %d%%%s (%d pads, %d layers%s) | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
+                 "%lus: avg %d%% peak %d%%%s (%d pads, %d layers, %d notes%s) | notes at most %d, cut %lu | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
                  (unsigned long)(now / 1000), (int)(100.0 * sum / (double)(n ? n : 1) + .5),
-                 (int)(pk * 100.f + .5f), where, pp, pl, what, (int)(load_boot_peak_ * 100.f + .5f),
+                 (int)(pk * 100.f + .5f), where, pp, pl, pn, what, mn, (unsigned long)sh, (int)(load_boot_peak_ * 100.f + .5f),
                  (int)load_boot_pads_, (int)load_boot_layers_, (unsigned long)load_over_);
         AppendLoadLog(line);
     }
@@ -11595,6 +11601,37 @@ public:
         return load_avg_ > kKidVoiceLoadHard ? kKidVoicesHard
              : load_avg_ > kKidVoiceLoadSoft ? kKidVoicesSoft : kKidMaxPoly;
     }
+    // controls-97 (Steve Dec 21: "playing chords over 10 layers with fx
+    // does make it fuzz out"): every note still sounding counts, a key let
+    // go and ringing out included (96 counted only notes not yet let go,
+    // so a run of chords piled up tails). A note already cut short (its
+    // 4 ms fade) is on its way out and doesn't.
+    static inline bool VoiceRinging(const KidVoice& v)
+    {
+        return v.active && !(v.env_target == 0.f && v.fast_release);
+    }
+    // The oldest ringing note, or -1.
+    int OldestRinging(size_t* count = nullptr) const
+    {
+        size_t n = 0;
+        int old = -1;
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            const KidVoice& v = voices_[i];
+            if(!VoiceRinging(v)) continue;
+            n++;
+            if(old < 0 || (int32_t)(v.seq - voices_[old].seq) < 0) old = (int)i;
+        }
+        if(count) *count = n;
+        return old;
+    }
+    inline void CutVoice(KidVoice& o)
+    {
+        o.key = -1;
+        o.held = false;
+        o.env_target = 0.f;
+        o.fast_release = true;
+    }
     void LimitVoicesForLoad()
     {
         const size_t cap = VoiceCap();
@@ -11602,21 +11639,36 @@ public:
         for(;;)
         {
             size_t n = 0;
-            int old = -1;
-            for(size_t i = 0; i < kKidMaxPoly; i++)
-            {
-                const KidVoice& v = voices_[i];
-                if(!v.active || v.env_target == 0.f) continue;
-                n++;
-                if(old < 0 || (int32_t)(v.seq - voices_[old].seq) < 0) old = (int)i;
-            }
+            const int old = OldestRinging(&n);
             if(n < cap || old < 0) return;
-            KidVoice& o = voices_[old];
-            o.key = -1;
-            o.held = false;
-            o.env_target = 0.f;
-            o.fast_release = true;
+            CutVoice(voices_[old]);
         }
+    }
+    // controls-97: the safety valve. A block that ran (nearly) out of time
+    // cuts the oldest ringing note at once, one at a time (the next once
+    // the last one's fade is most of the way down, about 10 ms), so the
+    // notes thin out until the blocks fit again. Without it a run of late
+    // blocks left the main loop no time: key releases never got through,
+    // held notes went on, and it never recovered (Steve Dec 21's lockup).
+    void ShedForLate(float x)
+    {
+        if(x < kKidShedLoad) return;
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+        {
+            const KidVoice& v = voices_[i];
+            if(v.active && v.env_target == 0.f && v.fast_release && v.env >= .1f) return; // one already going (most of its 4 ms fade)
+        }
+        const int old = OldestRinging();
+        if(old < 0) return;
+        CutVoice(voices_[old]);
+        load_shed_ = load_shed_ + 1;
+    }
+    inline int RingingCount() const
+    {
+        int n = 0;
+        for(size_t i = 0; i < kKidMaxPoly; i++)
+            if(voices_[i].active) n++;
+        return n;
     }
     inline int PadFxLimit() const { return load_avg_ > kKidPadFxLoadCap ? kKidPadFxMin : kKidPadFxChains; }
     // Its effect goes with it (no more edits kept, or new audio).
@@ -11633,6 +11685,10 @@ public:
         isr_tag_ = 0;
         load_last_ = x;
         load_avg_ = load_avg_ + (x - load_avg_) * .01f;
+        // controls-97: how many notes this block played, and the valve.
+        const int nv = RingingCount();
+        if(nv > load_most_notes_) load_most_notes_ = nv;
+        ShedForLate(x);
         load_sum_ += x;
         load_blocks_ = load_blocks_ + 1;
         if(x >= 1.f) load_over_ = load_over_ + 1;
@@ -11641,6 +11697,7 @@ public:
             load_peak_ = x;
             load_peak_pads_ = PadFxCount();
             load_peak_layers_ = lvl_count_;
+            load_peak_notes_ = nv;
             load_peak_tag_ = tag;
             // controls-94: and where its time went, as shares of the block:
             // [0] the buttons and knobs read before the engine, then each
@@ -12567,6 +12624,8 @@ private:
     volatile float load_last_ = 0.f;
     volatile int load_peak_pads_ = 0, load_peak_layers_ = 0, load_boot_pads_ = 0, load_boot_layers_ = 0;
     volatile uint32_t load_blocks_ = 0, load_over_ = 0;
+    volatile int load_peak_notes_ = 0, load_most_notes_ = 0; // controls-97
+    volatile uint32_t load_shed_ = 0;
     // controls-93: what each block did that costs (kIsr*), so the log can
     // say what its peak block was doing.
     volatile uint32_t isr_tag_ = 0, load_peak_tag_ = 0;
