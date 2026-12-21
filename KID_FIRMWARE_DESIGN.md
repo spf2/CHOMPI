@@ -46,7 +46,7 @@ Hidden at boot (never exposed to the kid): CHOMPI + blue + yellow held = shippin
 
 ## 3. CHOMPI: the workbench
 
-CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or nothing. The knobs edit what's on CHOMPI; the keys play it in chromatic mode. A kept key is never edited in place: bring it to CHOMPI, change it, then write it back over the key with a 2 s hold.
+CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or nothing. The knobs edit what's on CHOMPI; the keys play it in chromatic mode. A kept key is never edited in place: bring it to CHOMPI, change it, then write it back over the key with a 2 s hold. When only settings changed (knob 1, the trims and fades, volume), a quick tap on its own key saves them instead, writing only the settings file (controls-99).
 
 **CHOMPI's light:** blue breathing slowly (about 2 s a breath) = a take not yet kept; solid blue = a sound that matches a key; dim blue (a quarter) = there's a sound, but the loop has the knobs; dark = empty; red = recording; blinking red = hands-free armed; crisp quick blink = the keys are open after a tap, with a sound a dark key would take (3 s).
 
@@ -246,6 +246,12 @@ Steve Dec 21: "ok so the thing i'm watching then is the red light. it should mar
 
 - While the first loop or a layer records, yellow's red light goes white for 120 ms at each bar line (it went dark before).
 - When a first take or a layer closes and plays on, yellow flashes white twice (80 ms on, 80 off, 80 on), then shows the playing loop as before. Not while the song records.
+
+Steve Dec 21: "i don' think edits should require a long press", "that rule makes sense for wavs, but i'm thinking about metadata only", then "Yes, tap saves".
+
+- A tap saves settings-only edits back to CHOMPI's own key. CHOMPI, then a quick tap on the key its sound came from: when only knob 1, the trims and fades, or volume changed, those settings go to the key and only the settings file is written (no wav moved aside, no wav written). The key blinks blue as for any save, until the card has it; CHOMPI stops breathing.
+- New audio still needs the 2 s hold: an effect from knob 4, a sound that came back as its dry take, a long sound, a fresh take, or any other key.
+- With nothing changed, the tap still just brings the key's sound, as before.
 
 ### controls-98, trim knobs white to yellow, balanced; a start that can't hang on the card; the first loop closes itself
 

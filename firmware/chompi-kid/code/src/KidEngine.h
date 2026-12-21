@@ -1877,6 +1877,43 @@ public:
             if(ne(fx_amount_[i], FxNeutral(i))) return true;
         return false;
     }
+    // controls-99 (Steve Dec 21: "i don' think edits should require a long
+    // press", "that rule makes sense for wavs, but i'm thinking about
+    // metadata only", then "Yes, tap saves"): CHOMPI holding its own key's
+    // audio with only settings changed (knob 1, the trims and fades,
+    // volume; knob 4 dry), a tap on that key saves them. Only the settings
+    // file changes: the key's audio is the same audio, so nothing is moved
+    // aside and no wav is written. An effect on CHOMPI, a dry take or a
+    // long sound still needs the 2 s hold (new audio). Safe from the ISR:
+    // RAM only; the card write runs in PollSaveMeta.
+    bool TapSaveSettings(int slot)
+    {
+        if(slot < 0 || slot >= (int)kKidNumSlots || !temp_waiting_ || temp_origin_ != slot)
+            return false;
+        if(!SlotHasRecording(slot) || !TempIsSlotAudio() || FocusBusy())
+            return false;
+        if(store_active_ || store_request_slot_ >= 0 || IsBaking() || dry_writing_
+           || dry_write_pending_ || tap_save_slot_ >= 0)
+            return false;
+        for(int i = 0; i < kFxPages; i++)
+            if(fabsf(fx_amount_[i] - FxNeutral(i)) > 1e-4f) return false;
+        KidSlotMeta& k = slot_meta_[slot];
+        const bool vol = fabsf(temp_meta_.volume - k.volume) > 1e-4f;
+        if(!TempEdited() && !vol)
+            return false; // nothing to save: the tap just brings, as before
+        k.start_trim = temp_meta_.start_trim;
+        k.end_trim = temp_meta_.end_trim;
+        k.attack = temp_meta_.attack;
+        k.decay = temp_meta_.decay;
+        k.volume = temp_meta_.volume;
+        k.settings = cur_settings_;
+        pend_[slot] = KidPendEdit();
+        PadFxForget(slot);
+        temp_edited_ = false;
+        last_saved_slot_ = slot;
+        tap_save_slot_ = slot;
+        return true;
+    }
     inline void MarkTempEdited()
     {
         TempUnalias(true); // controls-90 (Steve Dec 19: "Copy on first turn")
@@ -8845,7 +8882,7 @@ public:
     // controls-78 (Steve Dec 16: "blinks that indicate saves should not be
     // fixed length"): pending from the request on, through any bake or
     // mixdown before the write, until the card is done.
-    inline bool StorePending() const { return store_active_ || store_request_slot_ >= 0; }
+    inline bool StorePending() const { return store_active_ || store_request_slot_ >= 0 || tap_save_slot_ >= 0; }
     // Slot-load progress (MainLoop loads kid_01..kid_25.wav at boot).
     // Returns the number of slots processed so far (0..25); 25 = done.
     // The UI shows this as a progress bar while loading, so the device
@@ -8942,6 +8979,17 @@ public:
         PollLog();
         PollLoadLog(); // controls-92
         const uint32_t now = daisy::System::GetNow();
+        if(tap_save_slot_ >= 0)
+        {
+            // controls-99: a tap save (TapSaveSettings), now on the card.
+            const int s = tap_save_slot_;
+            save_reason_ = "tap save";
+            save_meta_pending_ = false; // this write carries any other change too
+            const bool saved = SaveSlotMetaOrRetry();
+            SetStoreResult(saved ? StoreResult::OK : StoreResult::FAIL, s,
+                           now + (saved ? kStoreOkMs : kStoreFailMs));
+            tap_save_slot_ = -1;
+        }
         if(save_meta_pending_)
         {
             save_meta_pending_ = false;
@@ -13152,6 +13200,7 @@ private:
     // controls-87: per-key focus.
     static constexpr uint32_t kRetempTimeoutMs = 250;
     KidPendEdit pend_[kKidNumSlots];
+    volatile int tap_save_slot_ = -1; // controls-99: a tap save's settings, to the card
     volatile int focus_slot_ = -1;      // the pad the focus is moving to
     volatile bool dry_swap_wait_ = false;
     volatile uint32_t retemp_ack_ = 0;  // interrupt: RETEMPs done

@@ -6057,6 +6057,48 @@ static void CloseFlashes(const float* y, int* flashes, int* lit){
   *flashes = 0; *lit = 0; bool was = false;
   for(int i = 0; i < 400; i++){ Wait(1); const bool w = WhiteY(y); if(w){ (*lit)++; if(!was) (*flashes)++; } was = w; }
 }
+// controls-99 (Steve Dec 21: "Yes, tap saves"): settings-only edits on
+// CHOMPI's own key save with a tap; new audio still needs the hold.
+static void TapSave(){
+  printf("--- controls-99: a tap saves settings-only edits to CHOMPI's own key ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(2); Wait(500);
+  const size_t l2 = eng->slots_[2].Length();
+  std::vector<int16_t> a2(eng->slots_[2].mem, eng->slots_[2].mem + l2 * 2);
+  f_unlink("kid_old.wav");
+  Send(); Tap(Key(2)); Wait(500);
+  Check(eng->GetTempOrigin() == 2 && !page->ChompiUnsaved() && page->store_blink_key_ < 0,
+        "no change: a tap on CHOMPI's own key only brings it, no save blink");
+  Turn(2, -5); Wait(100); // knob 3: the end trim
+  const float st = eng->temp_meta_.end_trim;
+  Check(page->ChompiUnsaved() && fabsf(st - eng->slot_meta_[2].end_trim) > 1e-3f, "a trim edit: CHOMPI breathes");
+  Send(); Tap(Key(2)); Wait(20);
+  Check(page->store_blink_key_ == (int)Key(2), "a tap on its own key saves: the key blinks blue");
+  Wait(1500);
+  Check(!page->ChompiUnsaved() && fabsf(eng->slot_meta_[2].end_trim - st) < 1e-6f, "the trim is the key's now; CHOMPI stops breathing");
+  Check(!FileExists("kid_old.wav") && eng->slots_[2].Length() == l2
+        && std::equal(a2.begin(), a2.end(), eng->slots_[2].mem), "only the settings changed: no wav moved aside, same audio");
+  Turn(0, 3); Wait(100); // knob 1: speed
+  eng->SetTempVol(eng->GetTempVol() * .5f);
+  Wait(500); // knob 1 settles on its note
+  const float sk = eng->cur_settings_.speed_knob, vv = eng->GetTempVol();
+  Send(); Tap(Key(2)); Wait(1500);
+  Check(fabsf(eng->slot_meta_[2].settings.speed_knob - sk) < 1e-6f && fabsf(eng->slot_meta_[2].volume - vv) < 1e-6f
+        && !page->ChompiUnsaved() && !FileExists("kid_old.wav"), "knob 1 and volume save with a tap too");
+  Check(fabsf(sk - .5f) > 1e-3f, "(knob 1 really moved)");
+  Reboot(false); Wait(3000);
+  Check(fabsf(eng->slot_meta_[2].end_trim - st) < 1e-6f && fabsf(eng->slot_meta_[2].settings.speed_knob - sk) < 1e-6f
+        && fabsf(eng->slot_meta_[2].volume - vv) < 1e-6f, "after a power cycle the key keeps them");
+  // An effect is new audio: the tap only brings, the hold writes it.
+  Send(); Tap(Key(2)); Wait(500);
+  DialTo(0, .8f); eng->MarkTempEdited(); Wait(100);
+  Check(page->ChompiUnsaved(), "an effect on CHOMPI's copy: it breathes");
+  Send(); Tap(Key(2)); Wait(1500);
+  Check(page->ChompiUnsaved() && !FileExists("kid_old.wav"), "with an effect a tap saves nothing");
+  KeepOver(2); Wait(2500);
+  Check(!page->ChompiUnsaved() && FileExists("kid_old.wav"), "the 2 s hold still writes the effect in");
+}
+
 static void BarLineRed(){
   printf("--- controls-99: the red loop light flashes white at each bar line, twice as the take closes ---\n");
   PowerOn(false);
@@ -7045,6 +7087,7 @@ static void Controls87Focus(){
 int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
+  if(getenv("ONLY_TAPSAVE")){ TapSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_BAR")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY98L")){ Controls98Loop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY97")){ Controls97(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7173,6 +7216,7 @@ int main(){
   Controls96();
   Controls97();
   Controls98Loop();
+  TapSave();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

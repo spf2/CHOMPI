@@ -2814,6 +2814,17 @@ namespace chompi
             if(engine_->GetTempOrigin() == slot)
             {
                 loop_picked_ = false;
+                // controls-99 (Steve Dec 21: "Yes, tap saves"): settings
+                // changed only, so the tap saves them; the key blinks blue
+                // as for any save, until the card has them.
+                if(engine_->TapSaveSettings(slot))
+                {
+                    store_blink_key_ = key;
+                    store_blink_loop_ = false;
+                    store_blink_start_ = now_;
+                    bring_key_ = -1;
+                    return;
+                }
                 bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
                 return;
             }
