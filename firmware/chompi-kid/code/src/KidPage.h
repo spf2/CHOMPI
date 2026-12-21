@@ -2815,10 +2815,24 @@ namespace chompi
             {
                 loop_picked_ = false;
                 // controls-99 (Steve Dec 21: "Yes, tap saves"): settings
-                // changed only, so the tap saves them; the key blinks blue
-                // as for any save, until the card has them.
+                // changed only, so the tap saves them (the settings file
+                // only); the key blinks blue as for any save, until the card
+                // has them.
                 if(engine_->TapSaveSettings(slot))
                 {
+                    store_blink_key_ = key;
+                    store_blink_loop_ = false;
+                    store_blink_start_ = now_;
+                    bring_key_ = -1;
+                    return;
+                }
+                // controls-99 (Steve Dec 21: "the ux should be the same for
+                // fx as for other metadata"): an effect edit saves with the
+                // tap too, as the hold would: the dry take and knob 4's
+                // setting kept, the wet copy written for the key to play.
+                if(engine_->TapKeepOk(slot))
+                {
+                    engine_->RequestKeep(slot, false);
                     store_blink_key_ = key;
                     store_blink_loop_ = false;
                     store_blink_start_ = now_;

@@ -1914,6 +1914,19 @@ public:
         tap_save_slot_ = slot;
         return true;
     }
+    // controls-99 (Steve Dec 21: "i think the ux should be the same for fx
+    // as for other metadata"): an effect edit, or edits on a dry take, also
+    // save with a tap on CHOMPI's own key. That save is the hold's own keep:
+    // the take before the effect goes to key_N.dry with knob 4's setting,
+    // and the wet copy the key plays is written beside it (memory is gone
+    // at power off, so the key plays it without the effect running). A long
+    // sound, a fresh take or another key still needs the 2 s hold.
+    bool TapKeepOk(int slot) const
+    {
+        return slot >= 0 && slot < (int)kKidNumSlots && temp_waiting_ && temp_origin_ == slot
+            && SlotHasRecording(slot) && !TempLong() && TempEdited() && !FocusBusy()
+            && !StorePending() && !IsBaking() && !dry_writing_ && !dry_write_pending_;
+    }
     inline void MarkTempEdited()
     {
         TempUnalias(true); // controls-90 (Steve Dec 19: "Copy on first turn")

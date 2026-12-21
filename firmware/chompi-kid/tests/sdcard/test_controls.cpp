@@ -6089,14 +6089,32 @@ static void TapSave(){
   Reboot(false); Wait(3000);
   Check(fabsf(eng->slot_meta_[2].end_trim - st) < 1e-6f && fabsf(eng->slot_meta_[2].settings.speed_knob - sk) < 1e-6f
         && fabsf(eng->slot_meta_[2].volume - vv) < 1e-6f, "after a power cycle the key keeps them");
-  // An effect is new audio: the tap only brings, the hold writes it.
+  // controls-99 (Steve: "the ux should be the same for fx as for other
+  // metadata"): an effect edit saves with the tap too, the dry take kept.
+  char dn[16]; KidEngine::SlotFile(2, "dry", dn, sizeof(dn));
   Send(); Tap(Key(2)); Wait(500);
   DialTo(0, .8f); eng->MarkTempEdited(); Wait(100);
-  Check(page->ChompiUnsaved(), "an effect on CHOMPI's copy: it breathes");
+  Check(page->ChompiUnsaved() && !FileExists(dn), "an effect on CHOMPI's copy: it breathes");
+  Send(); Tap(Key(2)); Wait(20);
+  Check(page->store_blink_key_ == (int)Key(2), "a tap on its own key saves the effect: the key blinks blue");
+  Wait(2500);
+  Check(!page->ChompiUnsaved() && FileExists("kid_old.wav") && FileExists(dn)
+        && !std::equal(a2.begin(), a2.end(), eng->slots_[2].mem), "the key plays the wet copy; the dry take is kept beside it");
+  // Brought back: CHOMPI holds the dry take; a trim edit saves with a tap.
+  f_unlink("kid_old.wav");
   Send(); Tap(Key(2)); Wait(1500);
-  Check(page->ChompiUnsaved() && !FileExists("kid_old.wav"), "with an effect a tap saves nothing");
-  KeepOver(2); Wait(2500);
-  Check(!page->ChompiUnsaved() && FileExists("kid_old.wav"), "the 2 s hold still writes the effect in");
+  Check(eng->GetTempOrigin() == 2 && !page->ChompiUnsaved(), "brought back unchanged: nothing to save");
+  Turn(2, -4); Wait(500);
+  Check(page->ChompiUnsaved(), "a trim edit on the dry take: it breathes");
+  Send(); Tap(Key(2)); Wait(2500);
+  Check(!page->ChompiUnsaved() && FileExists("kid_old.wav") && FileExists(dn), "a tap saves it, the dry take still kept");
+  // Another lit key: a tap still only brings it.
+  Record(1100); KeepOn(4); Wait(500);
+  Send(); Tap(Key(2)); Wait(500);
+  Turn(2, -3); Wait(300);
+  const size_t l4 = eng->slots_[4].Length();
+  Send(); Tap(Key(4)); Wait(1500);
+  Check(eng->GetTempOrigin() == 4 && eng->slots_[4].Length() == l4, "a tap on another key brings it, nothing written over it");
 }
 
 static void BarLineRed(){

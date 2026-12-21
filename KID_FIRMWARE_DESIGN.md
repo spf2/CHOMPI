@@ -46,7 +46,7 @@ Hidden at boot (never exposed to the kid): CHOMPI + blue + yellow held = shippin
 
 ## 3. CHOMPI: the workbench
 
-CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or nothing. The knobs edit what's on CHOMPI; the keys play it in chromatic mode. A kept key is never edited in place: bring it to CHOMPI, change it, then write it back over the key with a 2 s hold. When only settings changed (knob 1, the trims and fades, volume), a quick tap on its own key saves them instead, writing only the settings file (controls-99).
+CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or nothing. The knobs edit what's on CHOMPI; the keys play it in chromatic mode. A kept key is never edited in place: bring it to CHOMPI, change it, then write it back over the key with a 2 s hold. A quick tap on its own key saves any edit instead (controls-99): with only knob 1, the trims and fades or volume changed, only the settings file is written; with an effect, the dry take is kept and the wet copy written, as the hold does.
 
 **CHOMPI's light:** blue breathing slowly (about 2 s a breath) = a take not yet kept; solid blue = a sound that matches a key; dim blue (a quarter) = there's a sound, but the loop has the knobs; dark = empty; red = recording; blinking red = hands-free armed; crisp quick blink = the keys are open after a tap, with a sound a dark key would take (3 s).
 
@@ -250,7 +250,8 @@ Steve Dec 21: "ok so the thing i'm watching then is the red light. it should mar
 Steve Dec 21: "i don' think edits should require a long press", "that rule makes sense for wavs, but i'm thinking about metadata only", then "Yes, tap saves".
 
 - A tap saves settings-only edits back to CHOMPI's own key. CHOMPI, then a quick tap on the key its sound came from: when only knob 1, the trims and fades, or volume changed, those settings go to the key and only the settings file is written (no wav moved aside, no wav written). The key blinks blue as for any save, until the card has it; CHOMPI stops breathing.
-- New audio still needs the 2 s hold: an effect from knob 4, a sound that came back as its dry take, a long sound, a fresh take, or any other key.
+- Steve Dec 21, then: "i think the ux should be the same for fx as for other metadata." So an effect edit from knob 4, or edits on a sound that came back as its dry take, also save with the tap. That save is the hold's own: the take before the effect stays in key_N.dry with knob 4's setting, and the wet copy the key plays is written beside it (memory is gone at power off, so the key plays it without running the effect). The old wav moves aside to kid_old.wav as for any overwrite.
+- The 2 s hold is still needed for a long sound, a fresh take, or any other key.
 - With nothing changed, the tap still just brings the key's sound, as before.
 
 ### controls-98, trim knobs white to yellow, balanced; a start that can't hang on the card; the first loop closes itself
