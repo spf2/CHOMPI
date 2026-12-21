@@ -3223,11 +3223,28 @@ namespace chompi
         // controls-86: how far knob 1 is from home, 0 there to 1 at the
         // end it's turned toward (only ever grows as it turns away; square
         // root, so a note or two away is already plain to see).
-        static float Knob1Amount(float v, float home)
+        // controls-99 (Steve Dec 21: "speed dial led seems stuck on white even
+        // when it's changing the tone", then "Make the steps visible"): knob
+        // 1's brightness counts notes away from home, one visible step a note:
+        // dim in tune, full an octave away (or more). The steps are the panel
+        // LED's own levels (0..23), each about a fifth brighter than the last,
+        // so every step looks like the same change.
+        static constexpr int kKnob1Steps[13] = {3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 23};
+        static float Knob1Level(float semis)
         {
-            const float span = v >= home ? 1.f - home : home;
-            if(span <= 1e-4f) return 0.f;
-            return sqrtf(std::min(1.f, fabsf(v - home) / span)); // a note away already shows
+            int n = (int)(fabsf(semis) + .5f);
+            if(n > 12) n = 12;
+            return ((float)kKnob1Steps[n] + .3f) / 23.f;
+        }
+        // Notes between knob position v and home (by how fast it plays; a
+        // backwards sound counts as the same speed forwards).
+        static float Knob1Semis(float v, float home)
+        {
+            bool r = false;
+            const float a = fabsf(KidEngine::KnobToSpeed(v, &r));
+            const float b = fabsf(KidEngine::KnobToSpeed(home, &r));
+            if(a <= 1e-6f || b <= 1e-6f) return 12.f;
+            return fabsf(12.f * log2f(a / b));
         }
         float TunedKeysKnob() const
         {
@@ -5271,17 +5288,17 @@ namespace chompi
             // CHOMPI's sound, green on a layer, purple when it plays
             // backwards from how it was recorded.
             {
-                float amt = 0.f;
+                float semis = 0.f;
                 bool lit = true, layer = false, rev = false;
                 if(loop_held_)
                 {
                     const int L = TrimLayer();
                     layer = true;
                     if(L < 0) lit = false;
-                    else amt = std::min(1.f, fabsf((float)engine_->GetLayerShift(L)) / (float)KidEngine::kShiftMax);
+                    else semis = fabsf((float)engine_->GetLayerShift(L));
                 }
                 else if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
-                    amt = 0.f; // CHOMPI recording: at rest
+                    semis = 0.f; // CHOMPI recording: at rest
                 else if(!engine_->TempWaiting() && !SynthPicked())
                     lit = false; // knob 1 has nothing to turn (controls-95: loop or not)
                 else
@@ -5292,13 +5309,13 @@ namespace chompi
                     KidEngine::KnobToSpeed(v, &r0);
                     KidEngine::KnobToSpeed(home, &rh);
                     rev = r0 != rh; // backwards from how it was recorded
-                    amt = Knob1Amount(v, home);
+                    semis = Knob1Semis(v, home);
                 }
                 if(!lit)
                     SetPthLedFloat(1, 0.f, 0.f, 0.f); // controls-81: nothing to turn: dark
                 else
                 {
-                    const float l = kLiveFloor + (1.f - kLiveFloor) * amt;
+                    const float l = Knob1Level(semis); // controls-99
                     if(rev)
                         SetPthLedFloat(1, kRevR * l, kRevG * l, kRevB * l);
                     else if(layer)

@@ -254,6 +254,11 @@ Steve Dec 21: "i don' think edits should require a long press", "that rule makes
 - The 2 s hold is still needed for a long sound, a fresh take, or any other key.
 - With nothing changed, the tap still just brings the key's sound, as before.
 
+Steve Dec 21: "speed dial led seems stuck on white even when it's changing the tone", then "Make the steps visible".
+
+- Knob 1's light counts notes away from home: dim in tune (3 of the panel LED's 23 levels), one step brighter each note (4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20), full (23) an octave away or more. Each step is about a fifth brighter than the last, so each looks like the same change. It was 40% at home rising on a square root, so the first note took most of it and the rest looked the same.
+- Same colours as before: white on CHOMPI's sound, green on a layer under held blue (its semitone shift), purple when it plays backwards (a backwards sound counts as the same speed forwards).
+
 ### controls-98, trim knobs white to yellow, balanced; a start that can't hang on the card; the first loop closes itself
 
 Steve Dec 21, on 97: "the knob colors for trim aren't right yet. they should be whiter when more of the note plays, yellower as it closes down. also they aren't balanced - it seems that the left is mapped to the whole spectrum of 15 keys, but it should be balanced with right trim."

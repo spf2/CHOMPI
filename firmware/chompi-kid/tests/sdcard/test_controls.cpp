@@ -3569,9 +3569,10 @@ static bool BlueOnly(const float* c){ return c[2] > .5f && c[0] < .05f && c[1] <
 static bool WhiteL(const float* c){ return c[0] > .05f && fabsf(c[0]-c[1]) < .02f && fabsf(c[0]-c[2]) < .02f; } // controls-84: knobs white on CHOMPI's sound
 // controls-86 (Steve Dec 18: "the brightness/dimness should map to
 // something"): knob 1 is steady; at home it sits at the floor, away from it
-// brighter the further it is.
-static bool AtHome(int ms){ const K1Seen k = WatchK1(ms); return k.lo > .35f && k.hi < .45f && !k.red; }
-static bool OffHome(int ms){ const K1Seen k = WatchK1(ms); return k.lo > .45f && k.hi - k.lo < .02f && !k.red; }
+// brighter the further it is. controls-99: one visible step a note, so
+// home is dim (about .14) and one note up is already above .17.
+static bool AtHome(int ms){ const K1Seen k = WatchK1(ms); return k.lo > .10f && k.hi < .17f && !k.red; }
+static bool OffHome(int ms){ const K1Seen k = WatchK1(ms); return k.lo > .17f && k.hi - k.lo < .02f && !k.red; }
 static bool PurpleL(const float* c){ return c[0] > .2f && c[1] < .01f && c[2] > c[0]; }
 static void Octaves43(){
   printf("--- controls-43: knob 1 to 4x in memory, 2x from the card, amber at the ends ---\n");
@@ -3934,7 +3935,7 @@ static void SpeedGreen(){
   Check(page->enc_values_[0] != .5f && WhiteL(k1) && AtHome(1500), "a take nudged in tune: knob 1 steady white (controls-80)");
   Turn(0, 2); Wait(100);
   { const K1Seen k = WatchK1(1500); printf("  off the note: %.2f..%.2f\n", k.lo, k.hi);
-    Check(WhiteL(k1) && k.lo > .45f, "turned off the note: brighter than in tune (controls-86; it moves only as the knob settles on a note)"); }
+    Check(WhiteL(k1) && k.hi > .17f && std::max(k1[0], std::max(k1[1], k1[2])) > .17f, "turned off the note: brighter than in tune (controls-86; it moves only as the knob settles on a note)"); }
   Tap(KNOB1_SW); Wait(1500);
   Check(WhiteL(k1) && AtHome(1500), "a tap back in tune: steady again");
 }
@@ -4397,7 +4398,7 @@ static void Controls64(){
     Wait(60);
     const float spun = Note();
     Wait(600);
-    const float landed = Note(); const bool green = WhiteL(k1) && k1[2] > .45f;
+    const float landed = Note(); const bool green = WhiteL(k1) && k1[2] > .17f;
     printf("  %s: from %.3f, spun to %.3f, landed %.3f\n", mode ? "per-key" : "chromatic", n0, spun, landed);
     Check(fabsf(spun - n0 - 1.25f) < .1f, mode ? "per-key: while turning it bends freely" : "while turning it bends freely");
     Check(OnNote() && fabsf(landed - roundf(n0 + 1.25f)) < .05f && green, mode ? "per-key: once it stops it slides to the nearest note, knob 1 steady" : "once it stops it slides to the nearest note, knob 1 steady");
@@ -4405,7 +4406,7 @@ static void Controls64(){
     Check(OffHome(1500) && fabsf(Note() - landed) < .01f, "off home it stays lit above the floor, steady; the note stays");
     Turn(0, -1); Wait(700);
     printf("  a click down: note %.3f, light %.2f %.2f %.2f\n", Note(), k1[0], k1[1], k1[2]);
-    Check(fabsf(Note() - (landed - 1.f)) < .05f && WhiteL(k1) && k1[2] > .35f, "one slow click down: the next note down (home again here), lit");
+    Check(fabsf(Note() - (landed - 1.f)) < .05f && WhiteL(k1) && k1[2] > .10f, "one slow click down: the next note down (home again here), lit");
   }
   PowerOn(false);
   hz = 220.f; RecordWith(ToneAt, 1300); hz = 0; Wait(300);
@@ -4833,7 +4834,7 @@ static void Controls80Knob1(){
   const K1Seen dn = WatchK1(6000);
   printf("  a note up: %d peaks in 3 s; a note down: %d peaks in 6 s (lows %.2f, %.2f)\n", up.peaks, dn.peaks, up.lo, dn.lo);
   Check(!up.red && !dn.red && WhiteL(k1), "no red, either way: white (controls-84)");
-  Check(up.lo > .45f && up.hi - up.lo < .02f && dn.lo > .45f && dn.hi - dn.lo < .02f,
+  Check(up.lo > .17f && up.hi - up.lo < .02f && dn.lo > .17f && dn.hi - dn.lo < .02f,
         "controls-86: a note up or down: steady, brighter than at home, no pulse");
   Tap(KNOB1_SW); Wait(1500);
   Check(AtHome(800), "a tap: home again, steady at the floor");
@@ -4845,11 +4846,18 @@ static void Controls80Knob1(){
       const float m = std::max(k1[0], std::max(k1[1], k1[2])); if(m < prev - .01f) mono = false; prev = m; }
     Check(mono && prev > .9f, "turning right: brighter all the way, full at the end");
     Tap(KNOB1_SW); Wait(1500); prev = 0.f; mono = true; bool purple = false, purple_then_white = false;
+    // controls-99: the light counts notes from home by how fast it plays,
+    // so slowing down it gets brighter all the way; backwards it follows the
+    // same count (dim purple at home speed backwards, brighter past it).
     for(int i = 0; i < 600; i++){ const float v0 = page->enc_values_[0]; Turn(0, -1); Wait(30);
-      const float m = std::max(k1[0], std::max(k1[1], k1[2])); if(m < prev - .01f) mono = false; prev = m;
+      const float m = std::max(k1[0], std::max(k1[1], k1[2]));
+      if(!eng->GetReverse()){ if(m < prev - .01f) mono = false; prev = m; }
       if(PurpleL(k1)) purple = true; else if(purple && WhiteL(k1)) purple_then_white = true;
       if(page->enc_values_[0] == v0) break; }
-    Check(mono && prev > .9f, "turning left, through backwards: brighter all the way, never dips");
+    Wait(800); // past the end's amber blink
+    { const float want = KidPage::Knob1Level(KidPage::Knob1Semis(page->enc_values_[0], page->TunedKeysKnob()));
+      printf("  far left: blue %.3f, notes away %.2f, want %.3f\n", k1[2], KidPage::Knob1Semis(page->enc_values_[0], page->TunedKeysKnob()), want);
+      Check(mono && fabsf(k1[2] - want) < .03f, "turning left: brighter all the way while slowing; backwards, as bright as its notes from home (controls-99)"); }
     Wait(800); // past the end's amber blink
     printf("  far left: reverse %d, purple seen %d, back to white %d, light %.2f %.2f %.2f\n", (int)eng->GetReverse(), (int)purple, (int)purple_then_white, k1[0], k1[1], k1[2]);
     Check(eng->GetReverse() && purple && !purple_then_white && PurpleL(k1), "backwards: purple, steady (controls-86)"); }
@@ -4864,11 +4872,11 @@ static void Controls80Knob1(){
   Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
   Check(eng->IsLoopPlaying(), "(a loop)");
   Wait(450); Press(PLAY); Wait(300);
-  auto greenish = [&](){ return k1[1] > .3f && k1[0] == 0.f && k1[2] == 0.f; };
+  auto greenish = [&](){ return k1[1] > .1f && k1[0] == 0.f && k1[2] == 0.f; };
   Check(greenish() && AtHome(800), "held blue, the layer at its pitch: steady green");
   Turn(0, 3); Wait(100);
   { const K1Seen k = WatchK1(2000);
-    Check(eng->GetLayerShift(0) == 3 && greenish() && k.lo > .45f && k.hi - k.lo < .02f && !k.red, "the layer 3 semitones up: green, steady, brighter than at its pitch (controls-86)"); }
+    Check(eng->GetLayerShift(0) == 3 && greenish() && k.lo > .17f && k.hi - k.lo < .02f && !k.red, "the layer 3 semitones up: green, steady, brighter than at its pitch (controls-86)"); }
   Tap(KNOB1_SW); Wait(300);
   Check(eng->GetLayerShift(0) == 0 && greenish() && AtHome(500), "a tap: back, steady green");
   Release(PLAY); Wait(600);
@@ -6117,6 +6125,32 @@ static void TapSave(){
   Check(eng->GetTempOrigin() == 4 && eng->slots_[4].Length() == l4, "a tap on another key brings it, nothing written over it");
 }
 
+// controls-99 (Steve Dec 21: "speed dial led seems stuck on white even when
+// it's changing the tone", "Make the steps visible"): knob 1 dim in tune, a
+// step brighter each note away, full an octave away.
+static void Knob1Steps(){
+  printf("--- controls-99: knob 1's light, one visible step a note ---\n");
+  PowerOn(false);
+  hz = 220.f; RecordWith(ToneAt, 1300); hz = 0; Wait(800);
+  const float* k1 = led_pth[KidPage::kPthKnob1];
+  const float n0 = MiddleCPitch();
+  const float l0 = k1[0];
+  Check(l0 > .1f && l0 < .2f && fabsf(k1[0] - k1[1]) < .01f && fabsf(k1[0] - k1[2]) < .01f, "in tune: white, dim");
+  float prev = l0; bool up = true; int steps = 0;
+  for(int n = 1; n <= 12; n++){
+    for(int g = 0; g < 40 && fabsf(MiddleCPitch() - n0) < n - .5f; g++){ Turn(0, 1); Wait(80); }
+    Wait(700);
+    const float l = k1[0];
+    if(!(l > prev + .02f)) { up = false; printf("  note %d: %.3f after %.3f (pitch %.2f)\n", n, l, prev, MiddleCPitch() - n0); }
+    prev = l; steps++;
+  }
+  Check(up && steps == 12, "each note away is a step brighter");
+  Check(prev > .98f, "full an octave away");
+  for(int g = 0; g < 20; g++){ Turn(0, 1); Wait(80); }
+  Wait(700);
+  Check(k1[0] > .98f, "past an octave it stays full");
+}
+
 static void BarLineRed(){
   printf("--- controls-99: the red loop light flashes white at each bar line, twice as the take closes ---\n");
   PowerOn(false);
@@ -7106,6 +7140,8 @@ int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
   if(getenv("ONLY_TAPSAVE")){ TapSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_SG")){ SpeedGreen(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_K1")){ Knob1Steps(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_BAR")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY98L")){ Controls98Loop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY97")){ Controls97(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7235,6 +7271,7 @@ int main(){
   Controls97();
   Controls98Loop();
   TapSave();
+  Knob1Steps();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
