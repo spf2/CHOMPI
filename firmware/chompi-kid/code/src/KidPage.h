@@ -5203,7 +5203,7 @@ namespace chompi
                         const uint32_t bi = (now_ - from) / beat_ms;
                         metro_ph = (float)((now_ - from) % beat_ms) / (float)beat_ms;
                         metro_first_ = ls == KidLoopState::RECORDING
-                                       && bi % (uint32_t)(4 * engine_->GetLoopBars()) == 0;
+                                       && bi % 4u == 0; // controls-98: every bar line (the take sets its own length)
                     }
                 }
             }

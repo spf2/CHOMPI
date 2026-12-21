@@ -4159,6 +4159,7 @@ public:
         onset_count_ = 0;
         played_n_ = 0;
         played_bf_ = 0;
+        rec_last_ = 0;
         loop_blank_from_ = 0;
         loop_trim_pending_ = false;
         // controls-30: a fresh loop can start from a stopped (or
@@ -4245,12 +4246,35 @@ public:
                 played_bf_ = (size_t)(P + .5f);
             }
         }
-        if(played_bf_ > 0)
+        if(loop_bars_fixed_) // the host tests' fixed bar count (no device caller)
         {
-            L = (L / bf) * played_bf_;
-            bf = played_bf_;
+            if(played_bf_ > 0) { L = (L / bf) * played_bf_; bf = played_bf_; }
+            if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
+            close_beat_found_ = played_bf_ > 0;
+            CloseLoopAt(len, L, bf);
+            auto_close_count_++;
+            return;
         }
-        if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
+        if(played_bf_ > 0) bf = played_bf_;
+        // controls-98 (Steve Dec 21: "i'd like to have the first be a
+        // single measure, and then to "do the right thing" when he plays a
+        // longer melody"; "first loop closes same way"): the first take
+        // closes like a layer. It runs until a whole bar has gone by with
+        // no key and no sound (a held or ringing note keeps it open), then
+        // it is the bars he played, rounded up to 1, 2 or 4 (loop_bars_
+        // is the most, 4 unless the buffer holds fewer at this beat).
+        const size_t bar = 4 * bf;
+        int maxb = (int)(loop_.capacity_frames / bar);
+        if(maxb > loop_bars_) maxb = loop_bars_;
+        maxb = maxb >= 4 ? 4 : (maxb >= 2 ? 2 : 1);
+        int kb = (int)(rec_last_ / bar);
+        int pw = 1;
+        while(pw < kb + 1 && pw < maxb) pw *= 2;
+        int cb = kb + 2;
+        if(cb > maxb) cb = maxb;
+        if(cb < pw) cb = pw;
+        L = (size_t)pw * bar;
+        if(len + (size_t)(sr_ * kAutoCloseLeadSec) < (size_t)cb * bar) return;
         close_beat_found_ = played_bf_ > 0; // auto beat: on his own beat
         CloseLoopAt(len, L, bf);
         auto_close_count_++;
@@ -4273,9 +4297,12 @@ public:
             beats = BarBeatsFloor(loop_.capacity_frames / bf);
         return beats * bf;
     }
-    // controls-44: 1, 2 or 4 bars for the next loop (hold blue + knob 1
-    // while the loop is stopped). Not kept over a power off: 2 again.
-    void SetLoopBars(int n) { loop_bars_ = n <= 1 ? 1 : (n >= 4 ? 4 : 2); }
+    // controls-44: 1, 2 or 4 bars for the next loop. controls-98: the most
+    // the first take can be (it closes itself a quiet bar after he stops).
+    // Pins the first take to n bars, as before controls-98 (host tests
+    // only; nothing on the device calls it).
+    void SetLoopBars(int n) { loop_bars_ = n <= 1 ? 1 : (n >= 4 ? 4 : 2); loop_bars_fixed_ = true; }
+    void SetLoopBarsAuto() { loop_bars_ = 4; loop_bars_fixed_ = false; }
     inline int GetLoopBars() const { return loop_bars_; }
     // controls-44 (Steve: "last SAVED key"): the key a sound or loop was
     // last saved to, -1 if none (or it was cleared). Kept over a power off.
@@ -9918,6 +9945,9 @@ public:
                     break;
                 }
                 const size_t w = loop_.Length();
+                // controls-98: a sound still playing in keeps the take open
+                if(!close_pending_ && (fabsf(rec_l[i]) > kLayerSoundOn || fabsf(rec_r[i]) > kLayerSoundOn))
+                    rec_last_ = w;
                 loop_.mem[w * 2] = f2s16(daisysp::fclamp(rec_l[i], -1.f, 1.f));
                 loop_.mem[w * 2 + 1] = f2s16(daisysp::fclamp(rec_r[i], -1.f, 1.f));
                 loop_.length_frames = w + 1;
@@ -10911,7 +10941,10 @@ private:
         // first take records, so the close can find the beat. A chord
         // (presses within 60 ms) counts once.
         if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
+        {
             LogLoopOnset(loop_.Length());
+            rec_last_ = loop_.Length(); // controls-98
+        }
 
         KidVoice& voice = voices_[free_idx];
         // A stolen voice may hold a stream channel: release it.
@@ -13070,7 +13103,9 @@ private:
     float tempo_bpm_ = kKidTempoDefBpm;
     float loop_tempo_bpm_ = kKidTempoDefBpm;
     int last_saved_slot_ = -1;      // controls-44: the key saved last, -1 none
-    int loop_bars_ = 2;             // controls-44: the next loop's bar count
+    int loop_bars_ = 4;             // controls-98: the longest the first take can be, in bars
+    volatile size_t rec_last_ = 0;  // controls-98: frame of the take's last key or sound
+    bool loop_bars_fixed_ = false;  // host tests: the first take fixed at loop_bars_
     uint32_t auto_close_count_ = 0; // first takes the bar count closed
     static constexpr float kAutoCloseLeadSec = .05f;
     int   fx_page_ = 0;

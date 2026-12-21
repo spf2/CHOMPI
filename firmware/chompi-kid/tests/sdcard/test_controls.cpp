@@ -34,6 +34,10 @@ static std::vector<int16_t> livering(kKidLiveRingFrames); // controls-43
 static float inb[4][BS], outb[4][BS];
 static float sinph=0, in_amp=0, out_peak=0, line_peak=0, bleed=0; // bleed: speaker into the mic
 static KidEngine* eng=nullptr;
+// controls-98: the first take closes itself a quiet bar after he stops.
+// The older groups were written for a first take of a fixed 2 bars, so
+// they pin it there; Controls98Loop tests the device's rule.
+static KidEngine* NewEng(){ KidEngine* e = new KidEngine(); e->SetLoopBars(2); return e; }
 static KidPage* page=nullptr;
 static Hardware hw;
 static FATFS fs;
@@ -156,7 +160,7 @@ static void PowerOn(bool perkey){
   f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
   f_mount(nullptr, "", 0);
   f_mount(&fs, "", 1);
-  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
   eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
@@ -170,7 +174,7 @@ static void PowerOn(bool perkey){
 // Power off and on again, keeping the card (controls-38).
 static void Reboot(bool perkey){
   f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
-  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
   eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
@@ -1558,7 +1562,7 @@ static void BootFace(){
     memset(g_card.data(), 0, g_card.size());
     f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
     f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
-    delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+    delete page; delete eng; eng = NewEng(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
     eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
@@ -3529,7 +3533,7 @@ static void Signals42(){
   memset(g_card.data(), 0, g_card.size());
   f_mkfs("", FM_FAT32, 0, mkfs_work, sizeof mkfs_work);
   f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
-  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
   eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
@@ -5904,7 +5908,7 @@ static void Controls83Fixes(){
   Check(LoopOnKey(9) && !eng->LoopUnkept(), "(the loop kept on key 10)");
   // Power on: the keys play the synth from the start, never key 1.
   f_mount(nullptr, "", 0); f_mount(&fs, "", 1);
-  delete page; delete eng; eng = new KidEngine(); page = new KidPage();
+  delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = false;
   page->Init(eng, &hw);
   eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
@@ -6686,6 +6690,60 @@ static void Controls97Lights(){
   Check(n2 == 0 && n3 == 0, "a sound under a second: no flashes (they'd flicker)");
   Check(TrimYellow(led_pth[2]), "(still the trim colour)");
 }
+// controls-98 (Steve Dec 21: "i'd like to have the first be a single
+// measure, and then to "do the right thing" when he plays a longer
+// melody"; "first loop closes same way"): the first take closes a quiet
+// bar after his last key or sound, at 1, 2 or 4 bars.
+static size_t Take98(const int* at_ms, int n, int hold_ms, uint32_t* closed_ms = nullptr){
+  PowerOn(false);
+  eng->SetLoopBarsAuto();
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Wait(200);
+  const uint32_t t0 = daisy::System::GetNow();
+  int t = 0;
+  for(int i = 0; i < n; i++){
+    if(at_ms[i] > t){ Wait(at_ms[i] - t); t = at_ms[i]; }
+    const int h = (i == n - 1 && hold_ms > 0) ? hold_ms : 40;
+    Press(Key(7 + (i % 3))); Wait(h); Release(Key(7 + (i % 3))); t += h;
+  }
+  for(int i = 0; i < 20000 && FirstTake(); i++) Wait(1);
+  if(closed_ms) *closed_ms = daisy::System::GetNow() - t0;
+  Wait(500);
+  return eng->IsLoopPlaying() ? eng->loop_.Length() : 0;
+}
+static void Controls98Loop(){
+  printf("--- controls-98: the first loop closes itself a quiet bar after he stops ---\n");
+  const long bar = 4 * 28800; // 4 beats of the knob's 0.6 s
+  uint32_t ms = 0;
+  const int one[] = {0, 600, 1200, 1800};
+  size_t L = Take98(one, 4, 0, &ms);
+  printf("  one bar of notes: loop %.3f s, closed at %.2f s\n", L/48000.f, ms/1000.f);
+  Check(labs((long)L - bar) < 480, "a one-bar riff makes a 1-bar loop");
+  Check(ms > 4500 && ms < 5300, "it closes once a whole bar has gone by quiet");
+  const int two[] = {0, 600, 1200, 1800, 2400, 3000, 3600, 4200};
+  L = Take98(two, 8, 0);
+  printf("  two bars of notes: loop %.3f s\n", L/48000.f);
+  Check(labs((long)L - 2 * bar) < 480, "a two-bar melody makes a 2-bar loop");
+  const int three[] = {0, 600, 1200, 1800, 2400, 3000, 3600, 4200, 4800, 5400};
+  L = Take98(three, 10, 0);
+  printf("  into bar 3: loop %.3f s\n", L/48000.f);
+  Check(labs((long)L - 4 * bar) < 480, "into bar 3: rounded up to 4 bars");
+  int many[24]; for(int i = 0; i < 24; i++) many[i] = i * 600;
+  L = Take98(many, 24, 0);
+  printf("  playing on past 4 bars: loop %.3f s\n", L/48000.f);
+  Check(L > 0 && labs((long)L - 4 * bar) < 480, "playing on and on: 4 bars, the most");
+  const int held[] = {0};
+  L = Take98(held, 1, 3200);
+  printf("  one key held 3.2 s: loop %.3f s\n", L/48000.f);
+  Check(labs((long)L - 2 * bar) < 480, "a key held over the bar line keeps it open: 2 bars");
+  const int gap[] = {0, 600, 1200, 1800, 5600};
+  L = Take98(gap, 5, 0, &ms);
+  printf("  a bar-long pause: loop %.3f s, closed at %.2f s\n", L/48000.f, ms/1000.f);
+  Check(labs((long)L - bar) < 480, "a pause of a whole bar ends it: 1 bar, the press after the pause is played over it");
+  { const int16_t* m = eng->loop_.mem; long lit = 0;
+    for(size_t f = 0; f < (size_t)bar; f += 480) if(abs(m[f * 2]) > 300) lit++;
+    Check(lit > 0, "and the bar he played is in the loop"); }
+}
 static void Controls97(){
   printf("--- controls-97: every ringing note counts; a late block cuts the oldest ---\n");
   PowerOn(false);
@@ -6970,6 +7028,7 @@ static void Controls87Focus(){
 int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
+  if(getenv("ONLY98L")){ Controls98Loop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY97")){ Controls97(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY96")){ Controls96(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY95")){ Controls95(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7095,6 +7154,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
+  Controls98Loop();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
