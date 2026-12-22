@@ -6919,6 +6919,50 @@ static void KnockProbe(){
   Knocks4(500, false, nullptr);
   Check(fabsf(eng->GetTempoBpm() - 120.f) < .5f, "knocks at 120 BPM: the next count-in is 120 BPM");
 }
+// controls-100 (Steve Dec 22: "it took a few times to lay down a beat on top
+// of a first 1 measure beat. first time it left a gap in the first
+// measure"; "fix both"): a first hit just ahead of beat 1 is beat 1, and a
+// last hit ringing past the bar line doesn't make the layer longer.
+static void WaitBefore(int ms){ // until ms before the loop's next bar line
+  const double bar = (double)eng->loop_bf_ * 4; const double want = bar - ms * 48.0;
+  for(int i = 0; i < 20000; i++){ double p = fmod(eng->loop_pos_ - (double)eng->loop_start_frame_, bar);
+    if(p >= want - 24 && p < want + 24) return; Wait(1); } }
+static int Beat100(int off_ms, int hold_last = 40, float decay = 0.f, uint32_t* open_ms = nullptr){
+  Knocks4(500, false, nullptr);
+  if(decay > 0.f) eng->temp_meta_.decay = decay;
+  Wait(300); Tap(LOOP); Wait(100);
+  if(off_ms < 0) WaitBefore(-off_ms); else { WaitBefore(0); Wait(off_ms); }
+  const uint32_t t0 = daisy::System::GetNow();
+  for(int i = 0; i < 4; i++){ const int h = i == 3 ? hold_last : 40; Press(Key(12)); Wait(h); Release(Key(12)); if(i < 3) Wait(500 - h); }
+  for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+  if(open_ms) *open_ms = daisy::System::GetNow() - t0;
+  Wait(300);
+  eng->temp_meta_.decay = kKidDecayDefSec;
+  return eng->GetLayerBars(eng->GetLoopLayerCount() - 1);
+}
+static void Controls100Layer(){
+  printf("--- controls-100: a layer on a 1-bar beat is one bar ---\n");
+  bool ok = true;
+  for(int o : {-120, -60, -20, 0, 20, 60, 120}){
+    const int b = Beat100(o);
+    printf("  first hit %+4d ms from beat 1: layer %d bar(s), loop %d\n", o, b, eng->GetLoopLengthBars());
+    if(b != 1 || eng->GetLoopLengthBars() != 1) ok = false;
+    if(o == -60){ // the early hit is in it, at the end of the bar
+      const int16_t* m = eng->lvl_mem_[eng->GetLoopLayerCount() - 1] + eng->loop_start_frame_ * 2;
+      const size_t L = eng->loop_bf_ * 4; int pk = 0;
+      for(size_t f = L - 4800; f < L; f++) pk = std::max(pk, abs((int)m[f * 2]));
+      Check(pk > 300, "a first hit 60 ms early stays where it was played: at the end of the bar");
+    }
+  }
+  Check(ok, "a beat started up to a quarter beat early, on time or late: a 1-bar layer, the loop stays 1 bar");
+  Check(Beat100(-200) == 2, "a pickup more than a quarter beat ahead still starts a bar before");
+  uint32_t open = 0;
+  const int rb = Beat100(20, 40, 1.5f, &open);
+  printf("  last hit rings 1.5 s: layer %d bar(s), red for %.2f s from the first hit\n", rb, open / 1000.f);
+  Check(rb == 1 && eng->GetLoopLengthBars() == 1, "the last hit ringing past the bar line: still a 1-bar layer");
+  Check(open < 4300, "and it closes a bar after the beat, not two");
+  Check(Beat100(20, 900) == 2, "a last key held over the bar line: 2 bars");
+}
 static void Controls98Loop(){
   printf("--- controls-98: the first loop closes itself a quiet bar after he stops ---\n");
   const long bar = 4 * 28800; // 4 beats of the knob's 0.6 s
@@ -7240,6 +7284,7 @@ int main(){
   if(getenv("ONLY_SG")){ SpeedGreen(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LIM")){ LayerLimit(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LOUD")){ LayerLoud(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C100")){ Controls100Layer(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_KNOCK")){ KnockProbe(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY71")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_K1")){ Knob1Steps(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7376,6 +7421,7 @@ int main(){
   LayerLimit();
   LayerLoud();
   KnockProbe();
+  Controls100Layer();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

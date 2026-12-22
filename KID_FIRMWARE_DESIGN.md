@@ -240,6 +240,14 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-100, a layer on a short beat is as long as the beat
+
+Steve Dec 22, on controls-99: "it took a few times to lay down a beat on top of a first 1 measure beat. first time it left a gap in the first measure, the second time nothing was recorded at all. third time was ok." Then "fix both".
+
+- **An early first hit is beat 1.** A layer began at the bar line before its first key, so a first hit even 20 ms ahead of beat 1 began it a whole bar early: an empty first bar, and the loop twice as long. Now a first key up to a quarter beat (150 ms at most) ahead of a bar line begins the layer at that bar line. The key stays where it was played, at the end of the bar before (over the layer's end). A pickup further ahead still begins a bar before.
+- **A ringing last hit doesn't add a bar.** A sound still playing into the layer counted like a key (controls-74), so the tail of a beat's last hit, ringing past the bar line, made a 1-bar beat a 2-bar layer, and kept red on two bars more. Now, as for the first take (controls-99), a layer's bars are the bars he played keys in, a key held on counting; a sound only ringing on keeps it open to the end of the bar it rings in, and rings over the layer's start. It closes a bar after the beat.
+- The take that recorded nothing didn't come back in the simulator (a layer deleted and tried again always arms). Most likely a yellow tap landed while the layer before was still waiting out its quiet bar, which ends that layer, or just after it closed itself, which arms one the next tap lets go.
+
 ### controls-99, the red loop light flashes white at each bar line, twice as a take closes
 
 Steve Dec 21: "ok so the thing i'm watching then is the red light. it should mark each measure (bar?) with a quick white flash, and a double flash at the end".

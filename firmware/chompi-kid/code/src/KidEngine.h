@@ -5127,6 +5127,8 @@ public:
         // cuts what still rings then.
         od_travel_ = 0.0;
         od_key_ = 0.0;
+        od_snd_ = 0.0;
+        od_held_ = false;
         od_off_ = 0.0;
         od_stop_at_ = -1.0;
         od_stop_req_ = false;
@@ -5668,14 +5670,24 @@ public:
     }
     // ISR: the first key into an armed layer. It begins at the bar line
     // before the key; the key stays where it was played.
+    // controls-100 (Steve Dec 22, a layer on a 1-bar beat: "first time it
+    // left a gap in the first measure"; "fix both"): a first key just
+    // ahead of a bar line (a quarter beat, 150 ms at most) is that bar's
+    // beat 1 played early. It begins there; the key stays where it was
+    // played (the end of the bar before, over the layer's end). It began a
+    // whole bar early: an empty bar, and the loop twice as long.
     __attribute__((noinline)) void BeginLayerAtKey()
     {
         const double t = LoopClock();
         const double bf = (double)(od_bf_ > 0 ? od_bf_ : 1);
-        const double t0 = floor(t / bf) * bf;
+        double t0 = floor(t / bf) * bf;
+        double early = (double)(loop_bf_ / 4);
+        if(early > (double)sr_ * .15) early = (double)sr_ * .15;
+        if(t0 + bf - t <= early) t0 += bf;
         od_t0_ = t0;
         od_off_ = t - t0;
         od_key_ = od_off_;
+        od_snd_ = od_off_;
         od_travel_ = 0.0;
         od_stop_at_ = -1.0;
         od_armed_ = false;
@@ -5727,13 +5739,21 @@ public:
         // taps keys"): a sound still playing into the layer (a held key,
         // a long sample, its echo) counts like a key, so the layer closes
         // a bar after it goes quiet, not a bar after the last press.
+        // controls-100 (Steve Dec 22, "fix both"): as the first take
+        // (controls-99), its bars are the bars he played keys in (a key held
+        // on counts); a sound only ringing on keeps it open to the end of
+        // its bar, and rings over the start. A beat's last hit rang past
+        // the bar line and made a 1-bar beat a 2-bar layer.
         {
             const float al = rl < 0.f ? -rl : rl, ar = rr < 0.f ? -rr : rr;
-            if((al > ar ? al : ar) > kLayerSoundOn) od_key_ = e;
+            if((al > ar ? al : ar) > kLayerSoundOn) od_snd_ = e;
+            if(od_held_) od_key_ = e;
         }
         const double xf = (double)(sr_ * .04f);
-        const int kb = (int)(od_key_ / bfd);
+        const int kb = od_key_ > 0.0 ? (int)(od_key_ / bfd) : 0;
         int cb = kb + 2;
+        const int sb = od_snd_ > 0.0 ? (int)(od_snd_ / bfd) + 1 : 1;
+        if(sb > cb) cb = sb;
         if(cb > od_maxbars_ + 1) cb = od_maxbars_ + 1;
         double close_at = (double)cb * bfd;
         int nb = kb + 1;
@@ -9005,7 +9025,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-99";
+    static constexpr const char* kKidFwTag = "controls-100";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10012,7 +10032,16 @@ public:
                 float l = 0.f, r = 0.f;
                 ReadLoopSample(spd, &l, &r);
                 if(overdub && !od_done_ && !od_armed_)
+                {
+                    if(i == 0) // controls-100: a key held on keeps counting
+                    {
+                        bool held = false;
+                        for(size_t v = 0; v < kKidMaxPoly && !held; v++)
+                            held = voices_[v].active && voices_[v].env_target > 0.f;
+                        od_held_ = held;
+                    }
                     WriteLayerFrame(spd, rec_l[i], rec_r[i]);
+                }
                 loop_l[i] = l * loop_vol_;
                 loop_r[i] = r * loop_vol_;
             }
@@ -13083,6 +13112,8 @@ private:
     double od_off_ = 0.0;   // where the first key fell in its bar (frames)
     double od_t0_ = 0.0;    // the loop clock at the bar line it began on
     volatile double od_key_ = 0.0; // frames from that bar line to the last key
+    double od_snd_ = 0.0;   // controls-100: ...to the last sound heard
+    bool   od_held_ = false; // controls-100: a key held down this block
     double od_stop_at_ = -1.0; // a stop asked for: closes here, faded
     int    od_stop_bars_ = 0;
     size_t od_bf_ = 0;      // a bar of this loop, frames
