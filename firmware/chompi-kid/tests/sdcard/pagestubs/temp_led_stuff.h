@@ -9,8 +9,12 @@ inline float led_pth[kNumPthLeds][3];
 inline float led_smt[kNumSmtLeds][3];
 inline void LedSetup() {}
 inline void fill_led_data() {}
-inline void SetPthLedFloat(int i, float r, float g, float b) { if(i>=0&&i<kNumPthLeds){ led_pth[i][0]=r; led_pth[i][1]=g; led_pth[i][2]=b; } }
-inline void SetSmtLedFloat(int i, float r, float g, float b) { if(i>=0&&i<kNumSmtLeds){ led_smt[i][0]=r; led_smt[i][1]=g; led_smt[i][2]=b; } }
+// controls-102: levels the device would get out of 0..1 (it holds them
+// there now; before, over 1 wrapped to dark), counted per LED.
+inline int led_over_pth[kNumPthLeds], led_over_smt[kNumSmtLeds];
+inline bool LedOut(float r, float g, float b) { return r > 1.0001f || g > 1.0001f || b > 1.0001f || r < 0.f || g < 0.f || b < 0.f; }
+inline void SetPthLedFloat(int i, float r, float g, float b) { if(i>=0&&i<kNumPthLeds){ if(LedOut(r,g,b)) led_over_pth[i]++; led_pth[i][0]=r; led_pth[i][1]=g; led_pth[i][2]=b; } }
+inline void SetSmtLedFloat(int i, float r, float g, float b) { if(i>=0&&i<kNumSmtLeds){ if(LedOut(r,g,b)) led_over_smt[i]++; led_smt[i][0]=r; led_smt[i][1]=g; led_smt[i][2]=b; } }
 inline float GetPthLedFloat(int i, int c) { return (i>=0&&i<kNumPthLeds) ? led_pth[i][c] : 0.f; }
 inline void SetPthLed(int i, uint8_t r, uint8_t g, uint8_t b) { SetPthLedFloat(i, r/255.f, g/255.f, b/255.f); }
 inline void SetSmtLed(int i, uint8_t r, uint8_t g, uint8_t b) { SetSmtLedFloat(i, r/255.f, g/255.f, b/255.f); }

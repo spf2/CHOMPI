@@ -190,9 +190,16 @@ namespace chompi
         led_smt_data[index][2] = b / 4;
     }
 
+    // controls-102 (Steve Dec 22: "if you turn up speed dial enough, the led
+    // just goes dark"): a level over 1 wrapped round past 255 to near zero.
+    // Every float level is held to 0..1 before it becomes a byte.
+    static inline uint8_t LedByte(float v)
+    {
+        return v <= 0.f ? 0 : (v >= 1.f ? 255 : (uint8_t)(v * 255.f));
+    }
     void SetPthLedFloat(int index, float r, float g, float b)
     {
-        SetPthLed(index, r * 255, g * 255, b * 255);
+        SetPthLed(index, LedByte(r), LedByte(g), LedByte(b));
     }
     // What a panel LED is set to now, 0..1 (controls-39: the knob reset
     // fill blends from it).
@@ -202,7 +209,7 @@ namespace chompi
     }
     void SetSmtLedFloat(int index, float r, float g, float b)
     {
-        SetSmtLed(index, r * 255, g * 255, b * 255);
+        SetSmtLed(index, LedByte(r), LedByte(g), LedByte(b));
     }
 
     void EndOfLeds(void *context)

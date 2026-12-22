@@ -4832,10 +4832,15 @@ static void Controls80Knob1(){
   // controls-86 (Steve Dec 18: "the brightness/dimness should map to
   // something"): turning one way it only gets brighter, either way, and
   // backwards it's purple (Steve: "purple is ok").
-  { float prev = 0.f; bool mono = true;
+  { float prev = 0.f; bool mono = true; led_over_pth[1] = 0;
     for(int i = 0; i < 300 && eng->GetSpeedMagnitude() < 3.9f; i++){ Turn(0, 1); Wait(30);
       const float m = std::max(k1[0], std::max(k1[1], k1[2])); if(m < prev - .01f) mono = false; prev = m; }
     Check(mono && prev > .9f, "turning right: brighter all the way, full at the end");
+    // controls-102 (Steve Dec 22: "if you turn up speed dial enough, the led
+    // just goes dark"): an octave up asked for 1.013, which the device
+    // wrapped to dark. Never over full.
+    printf("  far right: light %.3f, over-full writes %d\n", prev, led_over_pth[1]);
+    Check(prev <= 1.f && led_over_pth[1] == 0, "an octave up and past: full, never over (it went dark on the device)");
     Tap(KNOB1_SW); Wait(1500); prev = 0.f; mono = true; bool purple = false, purple_then_white = false;
     // controls-99: the light counts notes from home by how fast it plays,
     // so slowing down it gets brighter all the way; backwards it follows the
@@ -7073,6 +7078,34 @@ static void Controls101Cubic(){
 // controls-102 (Steve Dec 22: bells "maybe a little better" with cubic;
 // then the speed-tracking filter): below 0.97x a 2-pole lowpass follows the
 // speed and cuts what the read leaves above the slowed sound's own top.
+// controls-102 (Steve Dec 22: "maybe we should borrow the temp key in
+// chromatic mode too", then "Light it"): chromatic, after a CHOMPI tap with
+// an unsaved take, the leftmost empty key breathes blue, and a tap there
+// saves the take on it. Not at rest, where that key just plays a note.
+static void Controls102Save(){
+  printf("--- controls-102: chromatic's save key in the pick window ---\n");
+  PowerOn(false);
+  Check(!eng->GetPerKeyMode(), "(chromatic)");
+  Record(1300); KeepOn(0); Wait(2500);
+  Record(1300); Wait(2500);
+  const float* k1 = led_smt[KidPage::led_map[Key(1)]];
+  const float* k0 = led_smt[KidPage::led_map[Key(0)]];
+  { float hi = 0; for(int i = 0; i < 1500; i++){ Wait(1); if(k1[0] == 0.f) hi = fmaxf(hi, k1[2]); }
+    Check(hi < .05f, "at rest: the leftmost empty key isn't blue"); }
+  Tap(CHOMPI); Wait(100);
+  { float lo = 2, hi = 0; bool blue = true, faint = true;
+    for(int i = 0; i < 2000; i++){ Wait(1); lo = fminf(lo, k1[2]); hi = fmaxf(hi, k1[2]); if(k1[0] != 0.f || k1[1] > .11f * k1[2] + 1e-4f) blue = false; if(!FaintWhite(k0)) faint = false; }
+    bool others = true; for(int i = 2; i < 25; i++){ const float* c = led_smt[KidPage::led_map[Key(i)]]; if(c[0] + c[1] + c[2] > .01f) others = false; }
+    printf("  save key blue %.2f..%.2f\n", lo, hi);
+    Check(blue && lo < .3f && hi > .9f, "after a CHOMPI tap: the leftmost empty key breathes blue");
+    Check(faint && others, "the key with a sound faint white, the other empty keys dark"); }
+  Tap(Key(1)); Wait(2500);
+  Check(eng->SlotHasRecording(1) && !page->TakeUnsaved(), "a tap on it saves the take there");
+  Tap(CHOMPI); Wait(100);
+  { float hi = 0; for(int i = 0; i < 1500; i++){ Wait(1); const float* c = led_smt[KidPage::led_map[Key(2)]]; if(c[0] == 0.f) hi = fmaxf(hi, c[2]); }
+    Check(hi < .05f, "nothing unsaved: no save key lights"); }
+  Wait(4000);
+}
 static void Controls102Lp(){
   printf("--- controls-102: a slowed sound's lowpass follows its speed ---\n");
   { KidLp f; float l = .3f, r = -.2f;
@@ -7456,6 +7489,7 @@ int main(){
   if(getenv("ONLY_SG")){ SpeedGreen(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LIM")){ LayerLimit(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LOUD")){ LayerLoud(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C102S")){ Controls102Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C102")){ Controls102Lp(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7599,6 +7633,7 @@ int main(){
   KnockProbe();
   Controls100Layer();
   Controls100Blue();
+  Controls102Save();
   Controls101Cubic();
   Controls101Blue();
   Controls102Lp();
@@ -7648,6 +7683,10 @@ int main(){
   LayerMix();
   Knobs();
   LoopBreath();
+  // controls-102: which lights were ever asked for more than full (the
+  // device now holds them at full; before, they wrapped to dark).
+  for(int i = 0; i < kNumPthLeds; i++) if(led_over_pth[i]) printf("  LED over full: panel %d, %d writes\n", i, led_over_pth[i]);
+  for(int i = 0; i < kNumSmtLeds; i++) if(led_over_smt[i]) printf("  LED over full: key LED %d, %d writes\n", i, led_over_smt[i]);
   printf(fails? "%d FAILED\n" : "all passed\n", fails);
   return fails?1:0;
 }

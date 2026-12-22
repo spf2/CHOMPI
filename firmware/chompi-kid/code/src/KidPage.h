@@ -3137,6 +3137,16 @@ namespace chompi
                 return -1;
             return PreviewPad();
         }
+        // controls-102 (Steve Dec 22: "maybe we should borrow the temp key in
+        // chromatic mode too", then "Light it"): chromatic, after one CHOMPI
+        // tap with an unsaved take, the key a tap would save it on, which is
+        // per-key's temp pad. Never the spare dark key, which can't take it.
+        int ChromSaveKey() const
+        {
+            if(engine_->GetPerKeyMode() || !TakeUnsaved() || DarkKeyCount() < 2)
+                return -1;
+            return PreviewPad();
+        }
         // It shows what CHOMPI shows, at level lv (breathing, or the pick
         // window's blink: 1 lit, 0 dark).
         void DrawTakePad(float lv)
@@ -3284,7 +3294,9 @@ namespace chompi
             static const int kKnob1Steps[13] = {3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 23};
             int n = (int)(fabsf(semis) + .5f);
             if(n > 12) n = 12;
-            return ((float)kKnob1Steps[n] + .3f) / 23.f;
+            // controls-102: an octave or more away is full, never over
+            // (23.3 / 23 wrapped the LED to dark on the device).
+            return std::min(1.f, ((float)kKnob1Steps[n] + .3f) / 23.f);
         }
         // Notes between knob position v and home (by how fast it plays; a
         // backwards sound counts as the same speed forwards).
@@ -4867,8 +4879,10 @@ namespace chompi
                 // sound has unsaved edits, steady when not, as in per-key;
                 // and with a blue key showing, the other keys go faint, so
                 // white on three dies doesn't outshine one blue die.
-                const bool blue_on = active >= 0 && active < 25 && slot_swid_[active] != 0
-                                     && engine_->SlotHasRecording(active);
+                const int chrom_save = (picking && !loops_win) ? ChromSaveKey() : -1;
+                const bool blue_on = (active >= 0 && active < 25 && slot_swid_[active] != 0
+                                      && engine_->SlotHasRecording(active))
+                                     || (chrom_save >= 0 && slot_swid_[chrom_save] != 0);
                 const float bl = ChompiUnsaved() ? UnsavedBreath() : 1.f;
                 const float rest = blue_on ? kKeyFaint / kKeyDim : lv;
                 for(int slot = 0; slot < 25 && !loops_win; slot++)
@@ -4896,6 +4910,13 @@ namespace chompi
                     DrawTakePad(SendBlinkOn() ? 1.f : 0.f);
                 else
                     DrawTakePad(UnsavedBreath());
+                // controls-102: chromatic's save key breathes blue, as the
+                // take is unsaved, while the window is open.
+                if(chrom_save >= 0 && slot_swid_[chrom_save] != 0)
+                {
+                    const float cb = UnsavedBreath();
+                    SetSmtLedFloat(led_map[slot_swid_[chrom_save]], kSampleR * cb, kSampleG * cb, kSampleB * cb);
+                }
             }
             // Pressed keys: blue while armed, white otherwise.
             // Per-key: a pad without a sound never lights, even pressed

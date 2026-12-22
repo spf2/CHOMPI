@@ -240,10 +240,12 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-### controls-102, a lowpass that follows speed, and a sung take reverses
+### controls-102, a lowpass that follows speed, a sung take reverses, chromatic shows where a take saves, knob 1 stays lit
 
 - **Speed-tracking lowpass (Steve Dec 22, on controls-101's bells: "the bells still don't sound great, maybe a little better", then "that's fine yeah" to adding a filter).** Below 0.97x a sound or loop layer runs through a gentle lowpass (2-pole, corner 21.6 kHz times the speed, so 10.8 kHz at half speed) after the cubic read, which takes out what cubic left of the mirror image up high (the simulator's bells partial at half speed: -57 dB against -34 dB with cubic alone). At 0.97x and up it is off and costs nothing; it starts already settled, so turning past 0.97x never clicks. The tone under the corner is untouched (4.5 kHz at half speed loses 0.07 dB). kid_load.txt shows the peak block's filter runs per frame as "lp".
 - **Sung take on knob 1 backwards (Steve Dec 22: "bug: i tried to reverse a recorded sung tune, and it didn't reverse").** A sung take always played forwards, since controls-80 harmonized it. Now knob 1 backwards plays it backwards on tape like any other sound, last note first, pitch and length following speed. Forwards it still harmonizes with his timing kept. A note already sounding keeps its direction until the next press.
+- **Chromatic's save key (Steve Dec 22: "maybe we should borrow the temp key in chromatic mode too", then "Light it").** With an unsaved take, after one CHOMPI tap the leftmost empty key breathes blue for the 3 s window, and tapping it saves the take there: the same key per-key plays the take on. At rest it stays dark, since in chromatic that key just plays a note. It never lights the spare last dark key, which can't take a save.
+- **Knob 1's light going dark (Steve Dec 22: "if you turn up speed dial enough, the led just goes dark").** An octave or more from home asked the light for a hair over full, and the byte sent to the LED wrapped round to nearly zero. Knob 1's level now tops out at full, and every light's level is held to 0..1 before it goes to the LEDs, so no light can wrap that way again. The simulator found no other light asking for more than full.
 
 ### controls-101, smoother varispeed, and held blue acts on a tapped layer
 
