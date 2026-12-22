@@ -4826,16 +4826,27 @@ namespace chompi
                 const int loop_src = (lpk >= 0 && lpk < 25 && engine_->LoopSendable()
                                       && engine_->SlotHasRecording(lpk)) ? lpk : -1;
                 const float lv = 1.f;
+                // controls-100 (Steve Dec 22: "it's a little hard to spot
+                // blue when editing a sample", "i think the throbbing blue
+                // is just a little more visible, even if dimmer", "Match
+                // per-key"): the blue key breathes with CHOMPI while its
+                // sound has unsaved edits, steady when not, as in per-key;
+                // and with a blue key showing, the other keys go faint, so
+                // white on three dies doesn't outshine one blue die.
+                const bool blue_on = active >= 0 && active < 25 && slot_swid_[active] != 0
+                                     && engine_->SlotHasRecording(active);
+                const float bl = ChompiUnsaved() ? UnsavedBreath() : 1.f;
+                const float rest = blue_on ? kKeyFaint / kKeyDim : lv;
                 for(int slot = 0; slot < 25 && !loops_win; slot++)
                 {
                     if(slot_swid_[slot] == 0 || !engine_->SlotHasRecording(slot))
                         continue;
                     if(slot == active)
-                        SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleR * lv, kSampleG * lv, kSampleB * lv);
+                        SetSmtLedFloat(led_map[slot_swid_[slot]], kSampleR * bl, kSampleG * bl, kSampleB * bl);
                     else if(slot == loop_src)
                         SetSmtLedFloat(led_map[slot_swid_[slot]], kLoopR * lv, kLoopG * lv, kLoopB * lv);
                     else
-                        SetKeyRest(slot, lv);
+                        SetKeyRest(slot, rest);
                 }
                 // controls-50 (Dec 14, Steve: "i was expecting only keys
                 // with recordings to be lit"): empty keys stay dark in the
@@ -5723,6 +5734,7 @@ namespace chompi
         // (controls-41, Dec 7, Steve: "Yes, tidy it"), to tune on the
         // device. 1.0 is full; each is a fraction of its colour. ----
         // Keys
+        static constexpr float kKeyFaint = .1f;      // controls-100: the other keys while one is blue in the pick window
         static constexpr float kKeyDim = .3f;        // a key with a sound at rest: dim blue (sound) or dim green (loop) (controls-35)
         static constexpr float kPressR = .3f, kPressG = .5f, kPressB = 1.f; // a key held down while the keys are picking (light blue)
         static constexpr float kLayerLvlFloor = .15f; // hold blue: a playing layer's key at silence (controls-45)

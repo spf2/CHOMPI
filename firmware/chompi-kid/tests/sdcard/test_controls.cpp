@@ -931,6 +931,7 @@ extern int g_fail_next_writes;
 static bool Blue(const float* c){ return c[0] == 0.f && c[2] > .5f; }
 static bool BlueSoon(const float* c){ for(int i = 0; i < 2100; i++){ if(Blue(c)) return true; Wait(1); } return false; }
 static bool DimWhite(const float* c){ return c[0] > .2f && c[0] < .5f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; }
+static bool FaintWhite(const float* c){ return c[0] > .06f && c[0] < .14f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; } // controls-100: beside a blue key
 static bool DimWhiteAny(const float* c){ return c[0] > .02f && c[0] < .5f && fabsf(c[0]-c[1]) < .01f && fabsf(c[0]-c[2]) < .01f; } // controls-84
 static bool DimGreen(const float* c){ return c[0] == 0.f && c[1] > .2f && c[1] < .5f && c[2] < c[1]; }
 static bool DimBlue(const float* c){ return c[0] == 0.f && c[2] > .2f && c[2] < .5f && c[1] < c[2]; }
@@ -1775,7 +1776,7 @@ static void ActiveKeyBlue(){
   const float* o = led_smt[KidPage::led_map[Key(6)]];
   printf("  active %.2f %.2f %.2f, other %.2f %.2f %.2f\n", a[0],a[1],a[2], o[0],o[1],o[2]);
   Check(a[0]==0.f && a[2]>.9f, "the active sound's key is blue");
-  Check(DimWhite(o), "the other full keys are dim white (controls-51)");
+  Check(FaintWhite(o), "the other full keys are white, faint beside the blue key (controls-51, controls-100)");
   Wait(6000);
 }
 
@@ -2180,8 +2181,8 @@ static void LoopPads(){
     Check(eng->LoopUnkept() && eng->GetLoopLayerCount() == n && eng->IsLoopPlaying() && !eng->IsLoopReopening(),
           "a tap on a loop pad never drops the unsaved loop"); }
   // After a CHOMPI tap: sound keys white, the loop's own key green.
-  Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(p6[1] > .9f && p6[0] < .05f) g++; if(DimWhite(eng->GetTempOrigin() == 0 ? p5 : p0)) b++; } } // controls-87: pad 1, played last, is CHOMPI's (blue)
-    Check(b > 0, "after a CHOMPI tap, sound keys show dim white (controls-51)");
+  Tap(CHOMPI); { int g = 0, b = 0; for(int i = 0; i < 600; i++){ Wait(1); if(!(i % 20)){ if(p6[1] > .9f && p6[0] < .05f) g++; if(FaintWhite(eng->GetTempOrigin() == 0 ? p5 : p0)) b++; } } // controls-87: pad 1, played last, is CHOMPI's (blue)
+    Check(b > 0, "after a CHOMPI tap, sound keys show white, faint beside the blue key (controls-51, controls-100)");
     Check(g > 0, "the loop's own key green, where it was kept (controls-81, Steve: \"Save window only\")"); }
   Wait(3000);
   // CHOMPI, then a loop's key: its mix on CHOMPI, the looper untouched.
@@ -3873,7 +3874,7 @@ static void Bars44(){
   auto offs = [&](const float* k, int ms){ int off = 0; for(int i = 0; i < ms; i++){ Wait(1); if(Dark(k)) off++; } return off; };
   Wait(2500); Tap(CHOMPI); Wait(100);
   printf("  pick window: key 9 %.2f %.2f %.2f, key 3 %.2f %.2f %.2f\n", k9[0],k9[1],k9[2], k3[0],k3[1],k3[2]);
-  Check(k9[0] == 0.f && k9[2] > .9f && DimWhite(k3), "pick window: the source key blue, the other lit key white");
+  Check(k9[0] == 0.f && k9[2] > .9f && FaintWhite(k3), "pick window: the source key blue, the other lit key white (faint, controls-100)");
   { const int o9 = offs(k9, 1400), o3 = offs(k3, 1400); printf("  dark ms: key 9 %d, key 3 %d\n", o9, o3); Check(o9 == 0 && o3 == 0, "pick window: steady, nothing winks"); }
   Wait(3500);
   // Per-key: the same.
@@ -6952,6 +6953,29 @@ static int Beat100(int off_ms, int hold_last = 40, float decay = 0.f, uint32_t* 
   eng->temp_meta_.decay = kKidDecayDefSec;
   return eng->GetLayerBars(eng->GetLoopLayerCount() - 1);
 }
+// controls-100 (Steve Dec 22: "it's a little hard to spot blue when
+// editing a sample", "Match per-key"): in the pick window the blue key
+// breathes while its sound is edited, steady when not; the others go faint.
+static void Controls100Blue(){
+  printf("--- controls-100: the blue key in the pick window ---\n");
+  PowerOn(false);
+  Record(1300); KeepOn(3); Wait(2500);
+  Record(1300); KeepOn(6); Wait(2500);
+  Tap(CHOMPI); Tap(Key(3)); Wait(6000);
+  const float* a = led_smt[KidPage::led_map[Key(3)]];
+  const float* o = led_smt[KidPage::led_map[Key(6)]];
+  Tap(CHOMPI); Wait(100);
+  { float lo=2, hi=0; bool faint=true; for(int i=0;i<2000;i++){ Wait(1); lo=fminf(lo,a[2]); hi=fmaxf(hi,a[2]); if(!FaintWhite(o)) faint=false; }
+    printf("  as kept: blue %.2f..%.2f, other %.2f %.2f %.2f\n", lo, hi, o[0],o[1],o[2]);
+    Check(a[0]==0.f && lo > .95f && faint, "as kept: the blue key steady at full, the other key faint white"); }
+  Wait(4000);
+  Turn(1, 3); Wait(1500); // an edit: knob 2
+  Tap(CHOMPI); Wait(100);
+  { float lo=2, hi=0; for(int i=0;i<2000;i++){ Wait(1); lo=fminf(lo,a[2]); hi=fmaxf(hi,a[2]); }
+    printf("  edited: blue %.2f..%.2f\n", lo, hi);
+    Check(a[0]==0.f && lo < .3f && hi > .9f && FaintWhite(o), "edited: the blue key breathes, as in per-key; the other key faint"); }
+  Wait(4000);
+}
 static void Controls100Layer(){
   printf("--- controls-100: a layer on a 1-bar beat is one bar ---\n");
   bool ok = true;
@@ -7296,6 +7320,7 @@ int main(){
   if(getenv("ONLY_SG")){ SpeedGreen(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LIM")){ LayerLimit(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LOUD")){ LayerLoud(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100")){ Controls100Layer(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_KNOCK")){ KnockProbe(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY71")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7434,6 +7459,7 @@ int main(){
   LayerLoud();
   KnockProbe();
   Controls100Layer();
+  Controls100Blue();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
