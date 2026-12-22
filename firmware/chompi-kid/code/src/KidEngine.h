@@ -9025,7 +9025,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-100";
+    static constexpr const char* kKidFwTag = "controls-101";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9277,6 +9277,7 @@ public:
         const float pk = load_peak_;
         const int pp = load_peak_pads_, pl = load_peak_layers_;
         const int pn = load_peak_notes_, mn = load_most_notes_;
+        const float pc = load_peak_cubic_;
         const uint32_t sh = load_shed_;
         load_most_notes_ = 0;
         load_shed_ = 0;
@@ -9327,9 +9328,9 @@ public:
             if(where[0]) strncat(where, "]", sizeof(where) - strlen(where) - 1);
         }
         snprintf(line, sizeof(line),
-                 "%lus: avg %d%% peak %d%%%s (%d pads, %d layers, %d notes%s) | notes at most %d, cut %lu | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
+                 "%lus: avg %d%% peak %d%%%s (%d pads, %d layers, %d notes, %d.%d cubic%s) | notes at most %d, cut %lu | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
                  (unsigned long)(now / 1000), (int)(100.0 * sum / (double)(n ? n : 1) + .5),
-                 (int)(pk * 100.f + .5f), where, pp, pl, pn, what, mn, (unsigned long)sh, (int)(load_boot_peak_ * 100.f + .5f),
+                 (int)(pk * 100.f + .5f), where, pp, pl, pn, (int)pc, (int)(pc * 10.f + .5f) % 10, what, mn, (unsigned long)sh, (int)(load_boot_peak_ * 100.f + .5f),
                  (int)load_boot_pads_, (int)load_boot_layers_, (unsigned long)load_over_);
         AppendLoadLog(line);
     }
@@ -9740,6 +9741,7 @@ public:
     //   exactly once per block.
     void Process(const float* const* in, float** out, size_t size)
     {
+        block_frames_ = size; // controls-101: for the load log's cubic count
         // Working mix buffers (block size is 24; 64 is a safe margin).
         float mix_l[64], mix_r[64];
         float loop_l[64], loop_r[64];
@@ -10858,10 +10860,34 @@ private:
             const size_t len = src->Length();
             const size_t p0 = ipos < len ? ipos : len - 1;
             const size_t p1 = inext < len ? inext : len - 1;
-            *l = ((float)src->mem[p0 * 2] * (1.f - frac)
-                + (float)src->mem[p1 * 2] * frac) * (1.f / 32768.f);
-            *r = ((float)src->mem[p0 * 2 + 1] * (1.f - frac)
-                + (float)src->mem[p1 * 2 + 1] * frac) * (1.f / 32768.f);
+            const int16_t* m = src->mem;
+            // controls-101 (Steve Dec 20, slowed sleigh bells: "unrelated
+            // very-high-pitched sounds"): between samples, a cubic through
+            // four neighbours rather than a line through two. A line lets
+            // mirror images of high partials through when a sound is
+            // slowed, heard as a whistle that doesn't follow the sound
+            // down; the cubic keeps them 5 to 15 dB lower. On a whole
+            // sample (frac 0) both are that sample. A tiny window, or a
+            // one-shot at its very ends, keeps its neighbours clamped.
+            if(frac == 0.f)
+            {
+                *l = (float)m[p0 * 2] * (1.f / 32768.f);
+                *r = (float)m[p0 * 2 + 1] * (1.f / 32768.f);
+            }
+            else
+            {
+                const size_t s = (size_t)start;
+                size_t e = (size_t)end;
+                if(e > len) e = len;
+                const bool wrap = !(voice.oneshot && !voice.held) && e > s + 3;
+                size_t pm = p0 > s ? p0 - 1 : (wrap ? e - 1 : p0);
+                size_t p2 = p1 + 1 < e ? p1 + 1 : (wrap ? s : p1);
+                if(pm >= len) pm = len - 1;
+                if(p2 >= len) p2 = len - 1;
+                *l = CubicInterp(m[pm * 2], m[p0 * 2], m[p1 * 2], m[p2 * 2], frac) * (1.f / 32768.f);
+                *r = CubicInterp(m[pm * 2 + 1], m[p0 * 2 + 1], m[p1 * 2 + 1], m[p2 * 2 + 1], frac) * (1.f / 32768.f);
+                cubic_reads_++;
+            }
         }
         // One-shot tail: fade to zero over the last tail_frames before the
         // trim end (the slot's decay, knob 3), so the sound ends smoothly
@@ -11359,6 +11385,17 @@ private:
         *i1 = (i + 1 < end) ? i + 1 : loop_start_frame_;
     }
     __attribute__((noinline))
+    // controls-101: Catmull-Rom cubic between x1 and x2 (x0, x3 their
+    // outer neighbours), frac in [0,1). frac 0 gives x1, 1 gives x2, and
+    // a straight line passes through unchanged. It can overshoot a little
+    // past full scale on a sharp edge; the output limiter takes that.
+    static inline float CubicInterp(float x0, float x1, float x2, float x3, float frac)
+    {
+        const float a = -.5f * x0 + 1.5f * x1 - 1.5f * x2 + .5f * x3;
+        const float b = x0 - 2.5f * x1 + 2.f * x2 - .5f * x3;
+        const float c = .5f * (x2 - x0);
+        return ((a * frac + b) * frac + c) * frac + x1;
+    }
     void ReadLoopSample(float spd, float* l, float* r)
     {
         const size_t len = loop_.Length();
@@ -11467,8 +11504,10 @@ private:
                 i1 = (o + 1 < ln) ? i0 + 1 : s0;
             }
             float f0 = 1.f - fr, f1 = fr;
+            bool trimmed = false;
             if(ttake_[b] && i0 >= s0 && i1 >= s0) // controls-78: trimmed
             {
+                trimmed = true;
                 size_t t0 = 0, t1 = 0;
                 f0 *= TrimMap(b, (i0 - s0) % ln, &t0);
                 f1 *= TrimMap(b, (i1 - s0) % ln, &t1);
@@ -11481,6 +11520,17 @@ private:
                 ShiftRead(m + s0 * 2, b, (float)(i0 - s0) + fr, &sl, &sr);
                 sl *= f0 + f1;
                 sr *= f0 + f1;
+            }
+            else if(fr != 0.f && !trimmed && i1 == i0 + 1 && i0 > s0 && i1 + 1 < s0 + ln)
+            {
+                // controls-101: a slowed (or sped) layer reads between its
+                // samples with a cubic too, as a note does. Only where its
+                // four neighbours run straight on inside the layer; at its
+                // seam, bent, trimmed or shifted, it stays a line. At 1x
+                // (fr 0) it's the sample itself, as before.
+                sl = CubicInterp(m[(i0 - 1) * 2], m[i0 * 2], m[i1 * 2], m[(i1 + 1) * 2], fr);
+                sr = CubicInterp(m[(i0 - 1) * 2 + 1], m[i0 * 2 + 1], m[i1 * 2 + 1], m[(i1 + 1) * 2 + 1], fr);
+                cubic_reads_++;
             }
             else
             {
@@ -11938,6 +11988,10 @@ public:
         // controls-97: how many notes this block played, and the valve.
         const int nv = RingingCount();
         if(nv > load_most_notes_) load_most_notes_ = nv;
+        // controls-101: how many notes and layers read with the cubic,
+        // on average over this block's frames.
+        const float cub = block_frames_ ? (float)cubic_reads_ / (float)block_frames_ : 0.f;
+        cubic_reads_ = 0;
         ShedForLate(x);
         load_sum_ += x;
         load_blocks_ = load_blocks_ + 1;
@@ -11948,6 +12002,7 @@ public:
             load_peak_pads_ = PadFxCount();
             load_peak_layers_ = lvl_count_;
             load_peak_notes_ = nv;
+            load_peak_cubic_ = cub;
             load_peak_tag_ = tag;
             // controls-94: and where its time went, as shares of the block:
             // [0] the buttons and knobs read before the engine, then each
@@ -12880,6 +12935,9 @@ private:
     // controls-93: what each block did that costs (kIsr*), so the log can
     // say what its peak block was doing.
     volatile uint32_t isr_tag_ = 0, load_peak_tag_ = 0;
+    size_t block_frames_ = 0;
+    uint32_t cubic_reads_ = 0;            // controls-101: cubic reads this block (audio interrupt only)
+    volatile float load_peak_cubic_ = 0.f; // and how many readers that was, in the peak block
     uint32_t cyc_[7] = {0, 0, 0, 0, 0, 0, 0}; // controls-94: where this block is (KID_CYC)
     float load_peak_part_[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     volatile bool main_busy_ = false; // the main loop is reading or copying a lot of audio

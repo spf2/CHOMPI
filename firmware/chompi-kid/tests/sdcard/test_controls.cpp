@@ -6976,6 +6976,46 @@ static void Controls100Blue(){
     Check(a[0]==0.f && lo < .3f && hi > .9f && FaintWhite(o), "edited: the blue key breathes, as in per-key; the other key faint"); }
   Wait(4000);
 }
+// controls-101 (Steve Dec 20, slowed sleigh bells: "unrelated very-high-
+// pitched sounds"): a note reads between samples with a cubic, so a high
+// partial slowed down leaves a much weaker mirror image up high.
+static double Goertzel(const std::vector<float>& x, size_t a, size_t n, double f){
+  const double w=2*M_PI*f/48000.0, c=2*cos(w); double s1=0,s2=0;
+  for(size_t i=0;i<n;i++){ const double h=.5-.5*cos(2*M_PI*i/(n-1)); const double s0=x[a+i]*h+c*s1-s2; s2=s1; s1=s0; }
+  return s1*s1+s2*s2-c*s1*s2;
+}
+static float Bells101(uint64_t n){ const float t=(float)n/48000.f; // two high partials, no note
+  return .2f*sinf(2*(float)M_PI*9000.f*t)+.12f*sinf(2*(float)M_PI*13100.f*t+1.f); }
+static void Controls101Cubic(){
+  printf("--- controls-101: a slowed high tone leaves a weak image (cubic) ---\n");
+  { // the cubic itself: ends, and a straight line
+    Check(KidEngine::CubicInterp(1,2,3,4,0.f)==2.f && fabsf(KidEngine::CubicInterp(1,2,3,4,.999999f)-3.f)<1e-4f
+          && fabsf(KidEngine::CubicInterp(1,2,3,4,.25f)-2.25f)<1e-5f && KidEngine::CubicInterp(5,5,5,5,.6f)==5.f,
+          "the cubic gives its two samples at its ends, and a straight line or a level through unchanged"); }
+  PowerOn(false);
+  RecordWith(Bells101, 1500);
+  std::vector<float> v; cap=&v; eng->cubic_reads_=0;
+  Press(Key(0)); Wait(1200); Release(Key(0)); cap=nullptr; Wait(500);
+  // the wanted tone: the strongest under 12 kHz
+  const size_t a=3000, n=16384; double best=0, fw=0; // before a held note's sustain loop takes over
+  for(double f=1000; f<12000; f+=10){ const double p=Goertzel(v,a,n,f); if(p>best){ best=p; fw=f; } }
+  for(double f=fw-10; f<=fw+10; f+=1){ const double p=Goertzel(v,a,n,f); if(p>best){ best=p; fw=f; } }
+  double fi=fw/9000.0*(48000.0-9000.0); const double r=fw/9000.0; if(fi>24000.0) fi=48000.0-fi; // folded back under 24 kHz
+  double img=0; for(double f=fi-30; f<=fi+30; f+=1){ const double p=Goertzel(v,a,n,f); if(p>img) img=p; }
+  const double db=10*log10(img/best); const uint32_t note_cubic = eng->cubic_reads_;
+  printf("  played at %.3fx: tone %.0f Hz, image near %.0f Hz at %.1f dB, %lu cubic reads\n", r, fw, fi, db, (unsigned long)eng->cubic_reads_);
+  { // a loop: at 1x no cubic (whole samples), slowed it reads with one, and its seam stays smooth
+    Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(1000); Tap(LOOP); Wait(6000);
+    const bool playing = eng->IsLoopPlaying();
+    eng->cubic_reads_ = 0; Wait(1000); const uint32_t at1 = eng->cubic_reads_;
+    eng->SetLoopSpeedRatio(.5f); Wait(500);
+    std::vector<float> w; cap=&w; eng->cubic_reads_ = 0; Wait(6000); cap=nullptr; const uint32_t slow = eng->cubic_reads_;
+    float jump=0; for(size_t i=1;i<w.size();i++) jump=fmaxf(jump,fabsf(w[i]-w[i-1]));
+    printf("  loop: cubic reads %u at 1x, %u at half speed, biggest step %.3f\n", at1, slow, jump);
+    Check(playing && at1 == 0 && slow > 100000 && jump < .25f, "a loop at 1x reads whole samples; slowed, its layer reads with the cubic, with no click");
+    eng->SetLoopSpeedRatio(1.f); }
+  Check(r < .9 && db < -30.0 && note_cubic > 0, "a 9 kHz partial slowed: its image up high is more than 30 dB under it (a line gave 21 dB)");
+}
 static void Controls100Layer(){
   printf("--- controls-100: a layer on a 1-bar beat is one bar ---\n");
   bool ok = true;
@@ -7321,6 +7361,7 @@ int main(){
   if(getenv("ONLY_LIM")){ LayerLimit(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LOUD")){ LayerLoud(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C101")){ Controls101Cubic(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100")){ Controls100Layer(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_KNOCK")){ KnockProbe(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY71")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7460,6 +7501,7 @@ int main(){
   KnockProbe();
   Controls100Layer();
   Controls100Blue();
+  Controls101Cubic();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();
