@@ -240,7 +240,12 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
-### controls-102, a lowpass that follows speed, a sung take reverses, chromatic shows where a take saves, knob 1 stays lit
+### controls-103, takes with a note go to white keys, and the filter comes out
+
+- **Key colour by sound (Steve Dec 22: "can we auto-choose samples with notes to show up on white keys, and samples w/o notes to show up on black keys. (until we run out, i guess)", "i've gotten into the habit of keeping drum-like stuff on black keys and the current behavior kind of fights against that", then "pitched on white keys").** The key a new take is offered (per-key's temp pad, chromatic's save key) is the leftmost empty white key for a take with a note (a pitch, a chord, a sung tune) and the leftmost empty black key for a drum hit, click or noise. With that colour full it's the leftmost empty key of either. Saved keys never move, and any dark key still takes a save. A ringing drum read as a note goes to a white key.
+- **The speed-tracking filter is out (Steve Dec 22, on controls-102: "oh that filter is worse. it just doesn't sound like a bell anymore", then "filter out").** Slowed sounds play as in controls-101, cubic only.
+
+### controls-102, a lowpass that follows speed (taken out in 103), a sung take reverses, chromatic shows where a take saves, knob 1 stays lit
 
 - **Speed-tracking lowpass (Steve Dec 22, on controls-101's bells: "the bells still don't sound great, maybe a little better", then "that's fine yeah" to adding a filter).** Below 0.97x a sound or loop layer runs through a gentle lowpass (2-pole, corner 21.6 kHz times the speed, so 10.8 kHz at half speed) after the cubic read, which takes out what cubic left of the mirror image up high (the simulator's bells partial at half speed: -57 dB against -34 dB with cubic alone). At 0.97x and up it is off and costs nothing; it starts already settled, so turning past 0.97x never clicks. The tone under the corner is untouched (4.5 kHz at half speed loses 0.07 dB). kid_load.txt shows the peak block's filter runs per frame as "lp".
 - **Sung take on knob 1 backwards (Steve Dec 22: "bug: i tried to reverse a recorded sung tune, and it didn't reverse").** A sung take always played forwards, since controls-80 harmonized it. Now knob 1 backwards plays it backwards on tape like any other sound, last note first, pitch and length following speed. Forwards it still harmonizes with his timing kept. A note already sounding keeps its direction until the next press.

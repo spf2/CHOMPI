@@ -3010,12 +3010,32 @@ namespace chompi
 
         // Per-key: the pad a waiting take plays on (controls-28): the
         // leftmost empty pad.
+        // controls-103 (Steve Dec 22: "can we auto-choose samples with notes
+        // to show up on white keys, and samples w/o notes to show up on
+        // black keys. (until we run out, i guess)", "i've gotten into the
+        // habit of keeping drum-like stuff on black keys", then "pitched on
+        // white keys"): a take with a note, the leftmost empty white key; a
+        // drum hit or noise, the leftmost empty black key; that colour full,
+        // the leftmost empty key of either. (Chromatic's save key is this
+        // key too.)
+        static bool BlackSlot(int s)
+        {
+            const int n = s % 12;
+            return n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
+        }
         int PreviewPad() const
         {
+            const bool want_black = !engine_->TempPitched();
+            int any = -1;
             for(int s = 0; s < 25; s++)
                 if(slot_swid_[s] != 0 && !engine_->SlotHasRecording(s))
-                    return s;
-            return -1;
+                {
+                    if(BlackSlot(s) == want_black)
+                        return s;
+                    if(any < 0)
+                        any = s;
+                }
+            return any;
         }
         // A fresh take waiting on CHOMPI, not yet kept on a key
         // (controls-32: CHOMPI blinks blue while it is).
