@@ -3416,9 +3416,10 @@ static void Song(){
   Check(eng->IsSongRecording() && eng->GetLoopState()==KidLoopState::EMPTY, "controls-78: held 3 s, the song records, no loop armed");
   Release(LOOP); Wait(60);
   Check(eng->IsSongRecording(), "letting go keeps it recording");
-  { const float* y = led_pth[KidPage::kPthLoop]; bool red=false, white=false;
-    for(int i=0;i<60;i++){ Wait(20); if(y[0]>.9f && y[1]==0.f) red=true; if(y[0]>.5f && y[1]>.5f && y[2]>.5f) white=true; }
-    Check(red && white, "yellow goes red and white by turns while the song records"); }
+  { const float* y = led_pth[KidPage::kPthLoop]; float lo=2.f, hi=0.f; bool other=false;
+    for(int i=0;i<160;i++){ Wait(20); if(y[0]<lo) lo=y[0]; if(y[0]>hi) hi=y[0]; if(y[1]!=0.f || y[2]!=0.f) other=true; }
+    printf("  song light: red %.2f..%.2f, other colour %d\n", lo, hi, (int)other);
+    Check(lo > .1f && lo < .3f && hi > .9f && !other, "controls-100: yellow breathes slowly red while the song records, no white"); }
   Press(Key(7)); Wait(2500); Release(Key(7)); Wait(6000);
   Tap(LOOP); Wait(1500);
   printf("  song %.2f s\n", eng->temp_meta_.file_frames/48000.f);
@@ -4062,9 +4063,9 @@ static void Reverse57(){
   Check(grid, "backwards, each click lands on a quarter step of the in-tune note, so 4 clicks are a whole note");
   if(!eng->GetReverse()){ while(!eng->GetReverse()){ Turn(0, -1); Wait(40); } }
   Tap(KNOB1_SW); Wait(300);
-  Check(eng->GetReverse() && fabsf(Off()) < .05f, "a tap: in tune, still backwards");
-  Tap(KNOB1_SW); Wait(300);
-  Check(!eng->GetReverse() && fabsf(Off()) < .05f, "a second tap: in tune, forwards");
+  // controls-100 (Steve Dec 22: "seemed to require 2 presses to fully restore
+  // speed?"): one tap, in tune and forwards.
+  Check(!eng->GetReverse() && fabsf(Off()) < .05f, "a tap: in tune, forwards, at once");
 }
 static void RecordClean54(){
   printf("--- a loud note keeps its shape in a layer (controls-54) ---\n");

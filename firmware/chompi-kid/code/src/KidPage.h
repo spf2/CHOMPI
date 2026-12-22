@@ -1906,16 +1906,12 @@ namespace chompi
                     }
                     else if(engine_->TempWaiting() || SynthPicked()) // controls-24: only CHOMPI's sound (controls-95: loop or not)
                     {
-                        // controls-57 (Steve Dec 14: "no way to set to
-                        // chromatic when reversed"): backwards, the reset is
-                        // in tune backwards; once there, it's forward.
-                        bool rev = false;
-                        const float mag = KidEngine::KnobToSpeed(enc_values_[0], &rev);
-                        const float t = TunedSpeed();
-                        if(rev && fabsf(12.f * log2f(mag / t)) > .05f)
-                            SetKeysSpeedKnob(KidEngine::SignedSpeedToKnob(-t));
-                        else
-                            SetKeysSpeedKnob(TunedKeysKnob()); // in tune, else 1x
+                        // controls-100 (Steve Dec 22: "seemed to require 2
+                        // presses to fully restore speed?"): one tap puts it
+                        // in tune and forwards. Backwards it took two (in
+                        // tune backwards first, controls-57); in tune
+                        // backwards is still a turn away, on knob 1's grid.
+                        SetKeysSpeedKnob(TunedKeysKnob()); // in tune, else 1x
                     }
                     break;
                 case 1:
@@ -5167,12 +5163,12 @@ namespace chompi
             }
             else if(engine_->IsSongRecording())
             {
-                // controls-38: the song is recording: red and white, by
-                // turns, each half a second (red alone is a loop take).
-                if(((now_ / 500) % 2) == 0)
-                    SetPthLedFloat(kPthLoop, 1.f, 0.f, 0.f);
-                else
-                    SetPthLedFloat(kPthLoop, kSongWhite, kSongWhite, kSongWhite);
+                // controls-100 (Steve Dec 22, "#1 sgtm"): the song is
+                // recording: a slow red breathe, 3 s round, no white, so
+                // a white flash on yellow only ever means a bar line
+                // (a loop take is solid red).
+                const float ph = (float)(now_ % kSongBreathMs) / (float)kSongBreathMs;
+                SetPthLedFloat(kPthLoop, kSongBreathMin + (1.f - kSongBreathMin) * (.5f - .5f * cosf(6.2831853f * ph)), 0.f, 0.f);
             }
             else if(engine_->GetLoopState() == KidLoopState::RECORDING)
             {
@@ -5746,7 +5742,8 @@ namespace chompi
         static constexpr uint32_t kTakeEndMs = 240; // controls-99: a take's close, white, gap, white
         bool take_rec_was_ = false;     // controls-99: a take was recording at the last draw
         uint32_t take_close_at_ = 0;    // controls-99: when the last take closed (0: never)
-        static constexpr float kSongWhite = .6f;     // yellow recording the song: the white half of its red/white turns
+        static constexpr uint32_t kSongBreathMs = 3000; // yellow recording the song: one slow red breath
+        static constexpr float kSongBreathMin = .15f;    // its dimmest point (never dark: it's recording)
         static constexpr float kPlayDim = .2f;       // blue: a loop is there but stopped (green, this dim)
         static constexpr float kLoopVolMin = .05f;   // blue while setting loop volume (hold blue + knob 6): green at volume 0
         // Knob rings
