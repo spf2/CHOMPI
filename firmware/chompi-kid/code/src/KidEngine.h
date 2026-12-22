@@ -202,6 +202,11 @@ static constexpr float  kKidSusPluckStep    = .2f;  // slide per pass, of the st
 // controls-78: no note is put off its pitch any more (chords sounded bitter).
 // Every held note's left side is as recorded; only its right side swings a
 // few cents either way, the same for every note, so a chord stays in tune.
+// controls-104 (Steve Dec 22, a sampled voice held, and as a chord: "a
+// little too processed", "its not bad, just seems like an fx you should ask
+// for and not be the clean behavior", then "take both off"): the swing and
+// the darkening are off; a held note repeats its own tail as recorded.
+static constexpr bool   kKidSusAlive = false;
 static constexpr float  kKidSusSplitFrames = 64.f;    // right behind left, up to 2x this
 static constexpr float  kKidSusSwingHz     = .2f;     // one swing every 5 s
 static constexpr float  kKidSusModRampSec  = .5f;     // comes in once it loops
@@ -1942,6 +1947,7 @@ public:
     inline uint32_t TempCopyCount() const { return temp_copies_; }
     void TempUnalias(bool keep)
     {
+        MipDrop(&temp_); // controls-104: CHOMPI's audio may be about to change
         if(temp_alias_ < 0) return;
         const int s = temp_alias_;
         if(keep)
@@ -1965,6 +1971,7 @@ public:
     // A key's audio is about to change: CHOMPI takes its own copy first.
     inline void SlotWillChange(int s)
     {
+        MipDrop(&slots_[s]); // controls-104
         if(temp_alias_ == s) TempUnalias(true);
         PadFxForget(s); // controls-92: its effect goes with it
     }
@@ -2429,6 +2436,7 @@ public:
     // A tap throws it away.
     void BeginPreroll(KidRecordSource source)
     {
+        MipDropAll(); // controls-104: the smoothed copies live in this buffer
         rec_long_ok_ = false;
         if(preroll_.mem == nullptr || recording_ || lt_mode_ != 0)
             return;
@@ -3388,6 +3396,170 @@ public:
     }
     static constexpr float kTuneEase = 1.f / 480.f; // ~10 ms between notes
 
+    // ---- controls-104: smoothed slower copies of the sound the keys play ----
+    // (Steve Dec 22, bells in chromatic: "on higher notes it seems to get
+    // lower. happens on key 12", then "Build it".) Key 12 plays a sound at
+    // its own speed; every key above reads it faster, and a bell's top
+    // overtones go past half the sample rate and fold back down as lower
+    // tones, lower the higher the key. Reading faster can't be fixed after
+    // the read, so the main loop keeps two copies of that sound made ahead:
+    // half as many samples (highs above ~10 kHz smoothed out first), and a
+    // quarter. A key above 1.41x reads the half copy at half the speed, one
+    // above 2.83x the quarter copy; the fold that's left lands above ~14 kHz.
+    // The copies sit in the pre-roll buffer while it's idle (the SDRAM is
+    // full); a CHOMPI press or a song takes it back, and they're made again
+    // when it's free. Only CHOMPI's sound (or, with CHOMPI empty in
+    // chromatic, the picked key's), as that's what the keys play faster.
+    static constexpr int    kMipHalfTaps = 12;   // odd taps each side (47-tap halfband)
+    static constexpr size_t kMipChunk    = 4096; // output frames a main-loop pass
+    static constexpr float  kMipUp1      = 1.4142f;
+    static constexpr float  kMipUp2      = 2.8284f;
+    void MipDrop(const KidBuffer* b)
+    {
+        if(mip_buf_ == b) MipDropAll();
+    }
+    void MipDropAll()
+    {
+        mip_ok_ = 0;
+        mip_job_ = false;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+    }
+    const KidBuffer* MipWants() const
+    {
+        if(temp_waiting_ && !temp_.Empty() && !TempLong())
+            return &temp_;
+        if(!temp_waiting_ && !per_key_mode_ && selected_slot_ >= 0 && selected_slot_ < (int)kKidNumSlots
+           && slot_meta_[selected_slot_].source == KidSlotSource::MIC
+           && !MetaLong(slot_meta_[selected_slot_]) && !slots_[selected_slot_].Empty())
+            return &slots_[selected_slot_];
+        return nullptr;
+    }
+    inline bool MipFresh(const KidBuffer* b) const
+    {
+        return b == mip_buf_ && b->gen == mip_gen_ && b->Length() == mip_len_
+               && b->mem == mip_src_ && preroll_.mem == mip_mem_;
+    }
+    void MipTaps()
+    {
+        if(mip_taps_ok_) return;
+        // Windowed sinc at a quarter of the rate (Blackman), its odd taps;
+        // the even ones are zero, the centre a half. Summed to unity.
+        float sum = .5f;
+        for(int k = 0; k < kMipHalfTaps; k++)
+        {
+            const int n = 2 * k + 1;
+            const float x = 3.14159265f * (float)n;
+            const float w = .42f + .5f * cosf(x / (float)(2 * kMipHalfTaps - 1))
+                            + .08f * cosf(2.f * x / (float)(2 * kMipHalfTaps - 1));
+            mip_h_[k] = sinf(x * .5f) / x * w;
+            sum += 2.f * mip_h_[k];
+        }
+        for(int k = 0; k < kMipHalfTaps; k++) mip_h_[k] /= sum;
+        mip_c_ = .5f / sum;
+        mip_taps_ok_ = true;
+    }
+    // y[i] = the smoothed x at 2i (no delay), for i in [i0, i1).
+    void MipHalve(const int16_t* x, size_t nx, int16_t* y, size_t i0, size_t i1) const
+    {
+        for(size_t i = i0; i < i1; i++)
+        {
+            const long c = (long)(2 * i);
+            for(int ch = 0; ch < 2; ch++)
+            {
+                const size_t cc = (size_t)c < nx ? (size_t)c : nx - 1;
+                float acc = mip_c_ * (float)x[cc * 2 + ch];
+                for(int k = 0; k < kMipHalfTaps; k++)
+                {
+                    const long d = 2 * k + 1;
+                    long a = c - d, b = c + d;
+                    if(a < 0) a = 0;
+                    if(b >= (long)nx) b = (long)nx - 1;
+                    acc += mip_h_[k] * (float)(x[a * 2 + ch] + x[b * 2 + ch]);
+                }
+                y[i * 2 + ch] = (int16_t)daisysp::fclamp(roundf(acc), -32768.f, 32767.f);
+            }
+        }
+    }
+    void PollMip()
+    {
+        if(mip_off_ || preroll_.mem == nullptr || recording_ || prerolling_ || hf_armed_ || lt_mode_ != 0
+           || IsBaking() || IsLoadingSlots() || store_active_)
+            return;
+        const KidBuffer* b = MipWants();
+        if(b == nullptr || b->Length() < 8 || (b->Length() * 3 + 3) / 4 + 2 > preroll_.capacity_frames)
+            return;
+        if(mip_ok_ && MipFresh(b))
+            return;
+        if(!mip_job_ || !MipFresh(b))
+        {
+            MipDropAll();
+            MipTaps();
+            mip_buf_ = b;
+            mip_gen_ = b->gen;
+            mip_len_ = b->Length();
+            mip_src_ = b->mem;
+            mip_mem_ = preroll_.mem;
+            mip_n1_ = (mip_len_ + 1) / 2;
+            mip_n2_ = (mip_n1_ + 1) / 2;
+            mip_w_ = 0;
+            mip_job_ = true;
+            return;
+        }
+        int16_t* half = mip_mem_;
+        int16_t* quarter = mip_mem_ + mip_n1_ * 2;
+        if(mip_w_ < mip_n1_)
+        {
+            const size_t e = std::min(mip_n1_, mip_w_ + kMipChunk);
+            MipHalve(b->mem, mip_len_, half, mip_w_, e);
+            mip_w_ = e;
+            return;
+        }
+        const size_t q = mip_w_ - mip_n1_;
+        if(q < mip_n2_)
+        {
+            const size_t e = std::min(mip_n2_, q + kMipChunk);
+            MipHalve(half, mip_n1_, quarter, q, e);
+            mip_w_ = mip_n1_ + e;
+            if(e < mip_n2_) return;
+        }
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        mip_job_ = false;
+        mip_ok_ = 1;
+        mip_made_++;
+    }
+    inline uint32_t MipMadeCount() const { return mip_made_; }
+    inline bool MipReady() const { return mip_ok_ && !mip_job_; }
+    // ISR: read a voice from a smoothed copy when it plays fast enough to
+    // need one. false: read the sound itself.
+    inline bool MipRead(const KidVoice& v, const KidBuffer* src, double fpos, float start, float end,
+                        float* l, float* r) const
+    {
+        if(!mip_ok_ || src != mip_buf_ || prerolling_ || lt_mode_ != 0 || !MipFresh(src))
+            return false;
+        const float sp = fabsf(v.speed * v.tmul);
+        if(sp <= kMipUp1) return false;
+        const int lv = sp > kMipUp2 ? 2 : 1;
+        const double scale = lv == 2 ? .25 : .5;
+        const int16_t* m = lv == 2 ? mip_mem_ + mip_n1_ * 2 : mip_mem_;
+        const size_t n = lv == 2 ? mip_n2_ : mip_n1_;
+        const double q = fpos * scale;
+        size_t s = (size_t)((double)start * scale);
+        size_t e = (size_t)((double)end * scale);
+        if(e >= n) e = n - 1;
+        if(s > e) s = e;
+        size_t p0 = (size_t)q;
+        if(p0 < s) p0 = s;
+        if(p0 > e) p0 = e;
+        const float frac = (float)(q - (double)(size_t)q);
+        const size_t pm = p0 > s ? p0 - 1 : p0;
+        const size_t p1 = p0 + 1 <= e ? p0 + 1 : p0;
+        const size_t p2 = p1 + 1 <= e ? p1 + 1 : p1;
+        *l = CubicInterp(m[pm * 2], m[p0 * 2], m[p1 * 2], m[p2 * 2], frac) * (1.f / 32768.f);
+        *r = CubicInterp(m[pm * 2 + 1], m[p0 * 2 + 1], m[p1 * 2 + 1], m[p2 * 2 + 1], frac) * (1.f / 32768.f);
+        mip_reads_++;
+        return true;
+    }
+
     // ---- the live note (controls-43, Dec 9, Steve: "i want live capture
     // to indicate the note captured on the key", chromatic only) ----
     // While CHOMPI records, every 100 ms, one YIN window on the newest
@@ -3475,6 +3647,7 @@ public:
     void PollPitchBackfill()
     {
         PollTune(); // controls-79
+        PollMip();  // controls-104
         if(IsLoadingSlots() || store_active_)
             return;
         if(!pitch_backfill_started_)
@@ -6783,6 +6956,7 @@ public:
         if(lt_ring_ == nullptr || preroll_.mem == nullptr || lt_mode_ != 0
            || recording_ || prerolling_ || hf_armed_)
             return false;
+        MipDropAll(); // controls-104: the song's preview goes where the copies were
         LtReset();
         preroll_.Clear();
         lt_base_ = 0;
@@ -9028,7 +9202,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-103";
+    static constexpr const char* kKidFwTag = "controls-104";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10400,7 +10574,10 @@ private:
                         float* l, float* r) const
     {
         float al, ar;
-        ReadSrcFrame(v.src, p, &al, &ar);
+        // controls-104: a held note read fast takes the smoothed copy too.
+        const float wl = 0.f, we = (float)v.src->Length() - 1.f;
+        if(!MipRead(v, v.src, p < 0.0 ? 0.0 : p, wl, we, &al, &ar))
+            ReadSrcFrame(v.src, p, &al, &ar);
         if(even && v.wrapped)
         {
             const float g = expf(v.sus_lev * (float)(v.sus_le - p));
@@ -10410,7 +10587,9 @@ private:
         if(t > 0.f)
         {
             float bl, br;
-            ReadSrcFrame(v.src, p - back, &bl, &br);
+            const double pb = p - back;
+            if(!MipRead(v, v.src, pb < 0.0 ? 0.0 : pb, wl, we, &bl, &br))
+                ReadSrcFrame(v.src, pb, &bl, &br);
             if(even)
             {
                 const float g = expf(v.sus_lev * (float)(v.sus_le - p + back));
@@ -10769,7 +10948,8 @@ private:
             float al, ar, bl, br;
             SusRead(voice, voice.pos, t, L - St, even, &al, &ar);
             // controls-78: alive once it loops (see kKidSusSwingHz).
-            if(voice.wrapped)
+            // controls-104: off (kKidSusAlive).
+            if(kKidSusAlive && voice.wrapped)
             {
                 if(voice.sus_mod < 1.f)
                     voice.sus_mod = std::min(1.f, voice.sus_mod + 1.f / (kKidSusModRampSec * sr_));
@@ -10864,6 +11044,7 @@ private:
             const size_t p0 = ipos < len ? ipos : len - 1;
             const size_t p1 = inext < len ? inext : len - 1;
             const int16_t* m = src->mem;
+            if(MipRead(voice, src, fpos, start, end, l, r)) {} else
             // controls-101 (Steve Dec 20, slowed sleigh bells: "unrelated
             // very-high-pitched sounds"): between samples, a cubic through
             // four neighbours rather than a line through two. A line lets
@@ -12943,6 +13124,17 @@ private:
     volatile uint32_t isr_tag_ = 0, load_peak_tag_ = 0;
     size_t block_frames_ = 0;
     uint32_t cubic_reads_ = 0;            // controls-101: cubic reads this block (audio interrupt only)
+    // controls-104: the smoothed copies (see MipRead)
+    const KidBuffer* mip_buf_ = nullptr;
+    volatile uint8_t mip_ok_ = 0;
+    bool mip_job_ = false, mip_taps_ok_ = false, mip_off_ = false; // mip_off_: tests only
+    uint32_t mip_gen_ = 0, mip_made_ = 0;
+    mutable volatile uint32_t mip_reads_ = 0;
+    size_t mip_len_ = 0, mip_n1_ = 0, mip_n2_ = 0, mip_w_ = 0;
+    const int16_t* mip_src_ = nullptr;
+    int16_t* mip_mem_ = nullptr;
+    float mip_h_[kMipHalfTaps] = {};
+    float mip_c_ = .5f;
     volatile float load_peak_cubic_ = 0.f; // and how many readers that was, in the peak block
     uint32_t cyc_[7] = {0, 0, 0, 0, 0, 0, 0}; // controls-94: where this block is (KID_CYC)
     float load_peak_part_[8] = {0, 0, 0, 0, 0, 0, 0, 0};

@@ -5736,22 +5736,18 @@ static void Controls79Tune(){
           "after a power cycle the key's tuning is worked out again, the same"); }
 }
 static void Controls77Held(){
-  printf("--- controls-77: a held note comes alive once it loops ---\n");
+  // controls-104 (Steve Dec 22: "take both off"): no swing, no darkening.
+  printf("--- controls-77/104: a held note loops its tail as recorded ---\n");
   PowerOn(false); RecordWith(PianoReal, 4500); KeepOn(4); Wait(3000); eng->DiscardTemp(); Wait(1200);
   auto voice=[](int slot)->KidVoice*{ for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].slot==slot) return &eng->voices_[i]; return nullptr; };
   Press(Key(4)); Wait(80);
   KidVoice* v = voice(4);
   Check(v && v->sus && !v->wrapped && v->sus_mod == 0.f && v->sus_lpa == 1.f, "before it loops: as recorded");
-  bool split = false;
-  for(int i = 0; i < 3000; i++){ Wait(1); if(v && v->wrapped && fabsf(v->sus_yl - v->sus_yr) > 1e-4f) split = true; }
-  Check(v && v->wrapped && v->sus_mod == 1.f, "looping: the spread comes in");
-  Check(split, "left and right a hair apart (controls-78: no note is put off its pitch)");
-  Check(v && v->sus_lpa < .7f && v->sus_lpa > kKidSusDarkFloor, "darkening as it's held");
-  Wait(3000);
-  Check(v && fabsf(v->sus_lpa - kKidSusDarkFloor) < 1e-4f, "closed after a few seconds");
+  bool split = false; float lpa = 1.f;
+  for(int i = 0; i < 6000; i++){ Wait(1); if(v && v->wrapped && fabsf(v->sus_yl - v->sus_yr) > 1e-4f) split = true; if(v) lpa = fminf(lpa, v->sus_lpa); }
+  Check(v && v->wrapped && v->sus_mod == 0.f && !split, "looping: no stereo swing, left and right together");
+  Check(lpa == 1.f, "held 6 s: no darkening");
   Release(Key(4)); Wait(1500);
-  Press(Key(4)); Wait(60); v = voice(4); Release(Key(4));
-  Check(v && v->sus_mod == 0.f && v->sus_lpa == 1.f, "a tap plays as recorded");
 }
 static void Controls65(){
   printf("--- controls-65: the output limiter leaves the sound alone below 0.75 ---\n");
@@ -7045,6 +7041,54 @@ static double Goertzel(const std::vector<float>& x, size_t a, size_t n, double f
 }
 static float Bells101(uint64_t n){ const float t=(float)n/48000.f; // two high partials, no note
   return .2f*sinf(2*(float)M_PI*9000.f*t)+.12f*sinf(2*(float)M_PI*13100.f*t+1.f); }
+// controls-104 (Steve Dec 22, bells: "on higher notes it seems to get lower.
+// happens on key 12", then "Build it"): a key that reads CHOMPI's sound
+// faster than 1.41x reads a smoothed half-rate copy, past 2.83x a quarter.
+static float High104(uint64_t n){ const float t=(float)n/48000.f;
+  return .2f*sinf(2*(float)M_PI*1000.f*t)+.2f*sinf(2*(float)M_PI*20000.f*t+1.f); }
+static void Image104(int key, double* r, double* db){
+  std::vector<float> v; cap=&v;
+  Press(Key(key)); Wait(700); Release(Key(key)); cap=nullptr; Wait(400);
+  const size_t a=2400, n=16384; double best=0, fw=0;
+  for(double f=500; f<6000; f+=5){ const double p=Goertzel(v,a,n,f); if(p>best){ best=p; fw=f; } }
+  *r = fw/1000.0; double fi = 20000.0 * *r; while(fi > 24000.0) fi = fabs(48000.0 - fi);
+  double img=0; for(double f=fi-40; f<=fi+40; f+=2){ const double p=Goertzel(v,a,n,f); if(p>img) img=p; }
+  *db = 10*log10(img/best + 1e-30);
+}
+static void Controls104Mip(){
+  printf("--- controls-104: high keys read a smoothed copy ---\n");
+  PowerOn(false);
+  RecordWith(High104, 1500); Wait(500);
+  for(int i = 0; i < 3000 && !eng->MipReady(); i++) Wait(1);
+  Check(eng->MipReady() && eng->mip_buf_ == &eng->temp_, "CHOMPI's sound gets its smoothed copies");
+  double r1, d1, r0, d0, rq, dq;
+  eng->mip_reads_ = 0; Image104(12, &r1, &d1); const uint32_t at12 = eng->mip_reads_;
+  printf("  key 12: %.3fx, %lu smoothed reads\n", r1, (unsigned long)at12);
+  eng->mip_reads_ = 0; Image104(24, &r0, &d0); const uint32_t at24 = eng->mip_reads_;
+  eng->mip_off_ = true; eng->MipDropAll(); Wait(50);
+  double rx, dx; Image104(24, &rx, &dx);
+  eng->mip_off_ = false; for(int i = 0; i < 3000 && !eng->MipReady(); i++) Wait(1);
+  printf("  key 24: %.3fx, the 20 kHz partial's fold %.1f dB under the tone (without the copy %.1f dB), %lu smoothed reads\n",
+         r0, -d0, -dx, (unsigned long)at24);
+  Check(at12 == 0, "key 12 (its own speed) reads the sound itself");
+  Check(at24 > 10000 && r0 > 1.5, "a key past 1.41x reads the half copy");
+  Check(d0 < -45.0 && dx > d0 + 20.0, "the high partial no longer folds down to a lower tone");
+  { // 4x: the quarter copy (knob 1 an octave up on top of key 24)
+    for(int i = 0; i < 60 && eng->GetSpeedMagnitude() < 1.45f; i++) Turn(0, 1);
+    Wait(300);
+    eng->mip_reads_ = 0; Image104(24, &rq, &dq);
+    printf("  key 24, an octave up: %.3fx, fold %.1f dB under\n", rq, -dq);
+    Check(rq > 2.9 && eng->mip_reads_ > 10000 && dq < -45.0, "past 2.83x: the quarter copy, still no fold");
+    Tap(KNOB1_SW); Wait(400); }
+  { // a CHOMPI press takes the buffer back; it's made again after
+    const uint32_t m0 = eng->MipMadeCount();
+    Press(CHOMPI); Wait(150);
+    Check(!eng->MipReady(), "a CHOMPI press takes the buffer back");
+    Release(CHOMPI); Wait(4500); // the pick window closes
+    Check(eng->MipReady() && eng->MipMadeCount() > m0, "and the copies are made again after");
+    eng->mip_reads_ = 0; Image104(24, &r0, &d0);
+    Check(eng->mip_reads_ > 10000 && d0 < -45.0, "still clean after"); }
+}
 // controls-103 (Steve Dec 22: "can we auto-choose samples with notes to show
 // up on white keys, and samples w/o notes to show up on black keys. (until
 // we run out, i guess)", then "pitched on white keys"): the key a new take
@@ -7485,6 +7529,7 @@ int main(){
   if(getenv("ONLY_C102S")){ Controls102Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C104M")){ Controls104Mip(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101")){ Controls101Cubic(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100")){ Controls100Layer(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_KNOCK")){ KnockProbe(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7628,6 +7673,7 @@ int main(){
   Controls102Save();
   Controls103Keys();
   Controls101Cubic();
+  Controls104Mip();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();
