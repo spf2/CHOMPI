@@ -182,13 +182,14 @@ static constexpr float  kKidSusMaxFadeDbS = 30.f;  // fastest held fade, dB/s
 // like a new pluck. controls-70 (Steve, on 69's short frozen loop:
 // "sustain is better, but can you pick a longer slice or somehow
 // something more natural sounding?"): a pitched sound that fades faster
-// than kKidSusPluckDbS loops a ~0.2 s stretch from just after its attack,
+// than kKidSusPluckDbS loops a stretch (0.8 s since controls-105) from just after its attack,
 // and each pass the stretch slides on through the tail by a fifth of its
 // length (whole periods). The held note goes on changing like the string,
 // about five times slower, with no jump back to the bright start. At the
-// end of the tail it holds there and fades at kKidSusPluckDbS.
-static constexpr float  kKidSusPluckDbS     = 3.f;
-static constexpr float  kKidSusPluckLoopSec = .3f;  // the stretch (found: 70-100% of it)
+// end of the tail it holds there and fades at kKidSusPluckFadeDbS.
+static constexpr float  kKidSusPluckDbS     = 3.f;  // faster than this = a pluck
+static constexpr float  kKidSusPluckFadeDbS = 6.f;  // controls-105: a held pluck fades this fast (was kKidSusPluckDbS, 3)
+static constexpr float  kKidSusPluckLoopSec = .8f;  // the stretch (found: 70-100% of it); controls-105 (was .3, Steve: "uke does indeed sound like an organ")
 static constexpr float  kKidSusPluckStep    = .2f;  // slide per pass, of the stretch
 // controls-77 (Steve Dec 16, a held uke chord: "it makes a sample from a
 // uke sound like an organ, but organs have nicer harmonics", "i feel like
@@ -1947,7 +1948,12 @@ public:
     inline uint32_t TempCopyCount() const { return temp_copies_; }
     void TempUnalias(bool keep)
     {
-        MipDrop(&temp_); // controls-104: CHOMPI's audio may be about to change
+        // controls-105: no MipDrop here. A knob turn copies the key's audio
+        // over unchanged, so the smoothed copies still hold; they follow it
+        // to CHOMPI's own memory. (104 dropped them on every knob edit, so
+        // high keys played full rate while they were made again: Steve's
+        // bell "gets loud and lower for a fraction of a second".) Whatever
+        // really writes CHOMPI's audio drops them itself.
         if(temp_alias_ < 0) return;
         const int s = temp_alias_;
         if(keep)
@@ -1958,13 +1964,16 @@ public:
             main_busy_ = false;
             temp_copies_++;
         }
+        const bool follow = keep && mip_buf_ == &temp_ && mip_src_ == temp_.mem;
         temp_.mem = temp_own_;
+        if(follow) mip_src_ = temp_own_; // same audio, now in CHOMPI's memory
         temp_alias_ = -1;
     }
     // Every emptying of CHOMPI's buffer: first its generation (a voice on
     // it stops reading), then its own memory back.
     void TempClear()
     {
+        MipDrop(&temp_); // controls-105
         temp_.Clear();
         TempUnalias(false);
     }
@@ -2496,6 +2505,7 @@ public:
     KID_SMALL void CutPressClick(size_t frames = 0)
     {
         TempUnalias(true); // controls-90
+        MipDrop(&temp_);   // controls-105: writes CHOMPI's audio in place
         const size_t cut = frames > 0 ? frames : kPressClickFrames;
         if((frames == 0 && record_source_ != KidRecordSource::MIC)
            || temp_.Length() < cut + kPressFadeFrames)
@@ -2518,6 +2528,7 @@ public:
     KID_SMALL void CutStopClick()
     {
         TempUnalias(true); // controls-90
+        MipDrop(&temp_);   // controls-105: writes CHOMPI's audio in place
         const size_t len = temp_.Length();
         if(record_source_ != KidRecordSource::MIC || len < 2 * kPressClickFrames) return;
         const size_t end = len - kPressClickFrames;
@@ -2653,6 +2664,7 @@ public:
     KID_SMALL void CleanHiss()
     {
         TempUnalias(true); // controls-90
+        MipDrop(&temp_);   // controls-105: writes CHOMPI's audio in place
         const size_t len = temp_.Length(), blk = 512, nb = len / blk;
         if(record_source_ != KidRecordSource::MIC || nb < 2 || nb > 1400) return;
         int16_t* m = temp_.mem;
@@ -3897,7 +3909,7 @@ public:
                 if(avail > kKidSusPluckLoopSec * sr_) avail = kKidSusPluckLoopSec * sr_;
                 out->step = kKidSusPluckStep;
                 out->se = T1;
-                out->lnk = -pl;
+                out->lnk = -kKidSusPluckFadeDbS * 0.11512925f / sr_; // controls-105
             }
             const float P = sr_ / key.f0;
             // Too short a steady part (a word that dies away fast, like
@@ -9202,7 +9214,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-104";
+    static constexpr const char* kKidFwTag = "controls-105";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -12544,6 +12556,7 @@ public:
             // from the card (store_fx_), not here.
             if(!temp_waiting_ || temp_.Empty() || recording_ || TempLong()) return false;
             TempUnalias(true); // controls-90: the bake writes it in place
+            MipDrop(&temp_);   // controls-105
             temp_.gen = temp_.gen + 1; // voices stop reading it
         }
         else

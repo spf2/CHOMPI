@@ -240,6 +240,12 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-105, a knob turn keeps the smoothed copies, and a held pluck rings longer
+
+Steve on 104 (Dec 22): "turning speed knob while playing bell has some weird artifacts tho. it gets loud and lower for a fraction of a second." Every knob edit copied CHOMPI's audio (controls-90's copy on first turn) and dropped the smoothed copies with it, so a high key read the full-rate sound (folded overtones, the "loud and lower") until they were made again. Now a turn keeps them: when CHOMPI copies a key's audio on the first turn the audio is the same, so the copies just follow it to CHOMPI's own memory. Only what really writes CHOMPI's audio drops them: the press-click and stop-click cuts, the hiss clean, an effect baked in, and emptying CHOMPI.
+
+Steve on the held uke (Dec 22): "uke does indeed sound like an organ", "yeah i want sustain, i just want it to sound less processed". A held pluck now loops a 0.8 s stretch (was 0.3 s), so the repeat is harder to hear, still sliding on through the tail by a fifth of the stretch each pass. Once it reaches the tail's end it fades at 6 dB a second (was 3), so it dies away like a string. What counts as a pluck is unchanged (fading faster than 3 dB a second). Steve's voice wobble on high keys is the singer's own vibrato sped up with the recording (about 13 Hz on key 24 from 6.5 Hz); it isn't touched here.
+
 ### controls-104, high keys read a smoothed copy, and a held note plays clean
 
 - Bells (Steve Dec 22: "on higher notes it seems to get lower. happens on key 12", then "Build it"). Key 12 plays a sound at its own speed; keys above read it faster, so a bell's top overtones went past half the sample rate and folded back down as lower tones, lower the higher the key. A filter after the read can't undo that. The main loop now keeps two smoothed copies of the sound the keys play (CHOMPI's, or with CHOMPI empty in chromatic the picked key's): half the samples (a 47-tap halfband takes out what's above ~10 kHz first) and a quarter. A key faster than 1.41x reads the half copy at half the speed, past 2.83x the quarter copy; what still folds lands above ~14 kHz. Held notes (the sustain loop) read them too. In the simulator a 20 kHz partial played on key 24 folded to 2.5 dB under the tone; with the copy, 79 dB under.

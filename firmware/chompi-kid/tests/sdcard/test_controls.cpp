@@ -563,8 +563,8 @@ static void SustainReal(){
     if(ci==1){ // controls-69 (Steve Dec 15: "it's like it's playing again", then "sustain doesn't sustain at all anymore")
       Check(m.has_pitch && r.ok && r.pitched && r.sus && r.wraps >= 1, "controls-69: a held piano-like (plucked) note sustains");
       { const KidSustain& su=eng->GetSustain(4);
-        Check(r.loop_ms <= 310.f && r.ls_ms >= 140.f && r.into_attack == 0 && su.step > 0.f && su.se > su.le + 48000.f * .5f,
-              "controls-70: it loops a short stretch that slides on through the tail (no jump back to the bright start)"); }
+        Check(r.loop_ms >= 500.f && r.loop_ms <= 810.f && r.ls_ms >= 140.f && r.into_attack == 0 && su.step > 0.f && su.se > su.le + 48000.f * .5f,
+              "controls-70/105: it loops a 0.8 s stretch (was 0.3 s) that slides on through the tail (no jump back to the bright start)"); }
       Check(r.alive && r.seam_jump <= r.att_ms + 1.f, "controls-69: held 8 s it's still sounding (a tap ends with the take), with no jump at the joins");
       continue; }
     Check(m.has_pitch && r.ok && r.pitched && r.sus, ci==0? "a real sung note gets the tail loop (it used to fall back to repeating the whole sound)" : "a piano-like note gets the tail loop");
@@ -7089,6 +7089,51 @@ static void Controls104Mip(){
     eng->mip_reads_ = 0; Image104(24, &r0, &d0);
     Check(eng->mip_reads_ > 10000 && d0 < -45.0, "still clean after"); }
 }
+// controls-105 (Steve Dec 22, on 104: "turning speed knob while playing
+// bell has some weird artifacts tho. it gets loud and lower for a fraction
+// of a second."): a knob turn no longer drops the smoothed copies, so a
+// high key never falls back to the full-rate read. And (his "uke does
+// indeed sound like an organ"): a held pluck loops 0.8 s, fading 6 dB/s.
+static void Controls105(){
+  printf("--- controls-105: knob turns keep the smoothed copies; held plucks ring longer ---\n");
+  PowerOn(false);
+  RecordWith(High104, 1500); Wait(500);
+  for(int i = 0; i < 3000 && !eng->MipReady(); i++) Wait(1);
+  Check(eng->MipReady() && eng->mip_buf_ == &eng->temp_, "(CHOMPI's sound has its copies)");
+  { const uint32_t m0 = eng->MipMadeCount();
+    bool kept = true;
+    Press(Key(24)); Wait(30);
+    eng->cubic_reads_ = 0; eng->mip_reads_ = 0;
+    for(int t = 0; t < 6; t++){ Turn(0, 1); for(int w = 0; w < 50; w++){ Wait(1); if(!eng->MipReady()) kept = false; } }
+    const uint32_t cub = eng->cubic_reads_, mip = eng->mip_reads_;
+    Release(Key(24)); Wait(400);
+    printf("  key 24 held while knob 1 turns 6 clicks: %lu smoothed reads, %lu cubic reads, copies made %lu times\n",
+           (unsigned long)mip, (unsigned long)cub, (unsigned long)(eng->MipMadeCount() - m0));
+    Check(kept && eng->MipMadeCount() == m0, "knob 1 turns keep the copies (104 made them again on every click)");
+    Check(kept && mip > 10000, "the copies are ready every millisecond of the hold, so the high key reads them throughout (no loud, lower blip)");
+    Tap(KNOB1_SW); Wait(400); }
+  { // per-key: a pad on CHOMPI reads the key's own audio until the first turn copies it; the copies follow
+    PowerOn(true);
+    RecordWith(High104, 1500); KeepOn(0); Wait(2500);
+    ClearWaiting(); Wait(300);
+    Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
+    for(int i = 0; i < 3000 && !eng->MipReady(); i++) Wait(1);
+    const bool alias = eng->TempAliased(), ready = eng->MipReady() && eng->mip_buf_ == &eng->temp_;
+    const uint32_t m0 = eng->MipMadeCount();
+    Turn(1, 4); Wait(60);
+    Check(alias && ready, "(per-key: the pad on CHOMPI, not copied yet, with its smoothed copies)");
+    Check(!eng->TempAliased() && eng->MipReady() && eng->mip_src_ == eng->temp_.mem && eng->MipMadeCount() == m0,
+          "the first turn copies the pad's audio, and the smoothed copies follow it (not made again)");
+    Wait(3000);
+    Check(eng->MipReady() && eng->MipMadeCount() == m0, "still the same copies after: the trim moved, the audio didn't"); }
+  { // a held pluck: the slow fade once the stretch reaches the tail's end is 6 dB a second
+    PowerOn(false); RecordWith(PianoReal, 4500); KeepOn(4); Wait(3000); eng->DiscardTemp();
+    HeldResult r = ProbeHeld(4, .15f);
+    const KidSustain& su = eng->GetSustain(4);
+    const float dbs = -su.lnk * 48000.f / 0.11512925f;
+    printf("  held pluck: loop %.0f ms, held fade %.1f dB/s\n", r.loop_ms, dbs);
+    Check(su.step > 0.f && r.loop_ms >= 500.f && fabsf(dbs - 6.f) < .1f, "a held pluck loops 0.8 s and fades 6 dB a second at the tail's end (was 0.3 s, 3 dB)"); }
+}
 // controls-103 (Steve Dec 22: "can we auto-choose samples with notes to show
 // up on white keys, and samples w/o notes to show up on black keys. (until
 // we run out, i guess)", then "pitched on white keys"): the key a new take
@@ -7529,6 +7574,7 @@ int main(){
   if(getenv("ONLY_C102S")){ Controls102Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C105")){ Controls105(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C104M")){ Controls104Mip(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101")){ Controls101Cubic(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100")){ Controls100Layer(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7674,6 +7720,7 @@ int main(){
   Controls103Keys();
   Controls101Cubic();
   Controls104Mip();
+  Controls105();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();
