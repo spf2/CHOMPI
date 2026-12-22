@@ -933,7 +933,17 @@ namespace chompi
                 else if(released)
                 {
                     if(KnobRelease(3, now) && !engine_->IsBaking())
-                        TapReset(3, now);
+                    {
+                        // controls-101: under held blue with no layer
+                        // tapped, there is no effect to reset: amber.
+                        if(loop_held_ && TrimLayer() < 0)
+                        {
+                            loop_peeled_ = true;
+                            Nope(4, true);
+                        }
+                        else
+                            TapReset(3, now);
+                    }
                 }
                 return true;
             }
@@ -1057,7 +1067,8 @@ namespace chompi
                         // layer's pitch back as recorded.
                         const int L = TrimLayer();
                         loop_peeled_ = true;
-                        if(L >= 0 && engine_->SetLayerShift(L, 0))
+                        if(L < 0) Nope(kPthKnob1, true); // controls-101: no layer tapped
+                        else if(engine_->SetLayerShift(L, 0))
                         {
                             reset_flash_until_[0] = now + kTapFlashMs;
                             reset_flash_len_[0] = kTapFlashMs;
@@ -1096,8 +1107,17 @@ namespace chompi
                 return true;
             // controls-80: knob 4 under blue changes a layer: the turn is
             // the gesture, so blue's release doesn't play or pause.
-            if(encoderID == 3 && loop_held_ && TrimLayer() >= 0)
+            if(encoderID == 3 && loop_held_)
+            {
                 loop_peeled_ = true;
+                // controls-101 (Steve Dec 22): no layer tapped, no effect,
+                // on the loop or on CHOMPI's sound: an amber blink.
+                if(TrimLayer() < 0)
+                {
+                    if(!(nope_.led == 4 && nope_.pth)) Nope(4, true);
+                    return true;
+                }
+            }
             // A turn while the knob is held means "adjusting", not
             // "resetting": it suppresses the ~2 s reset for this hold
             // (and, for knob 4, the page cycle and the bypass — the
@@ -1167,7 +1187,12 @@ namespace chompi
                 // gone: a first loop is 2 bars, or closes on his beat.)
                 bars_turned_ = true; // the turn was the gesture: no tap
                 const int L = TrimLayer();
-                if(L < 0) return true;
+                if(L < 0)
+                {
+                    // controls-101: no layer tapped: nothing to shift.
+                    if(!(nope_.led == kPthKnob1 && nope_.pth)) Nope(kPthKnob1, true);
+                    return true;
+                }
                 const int s = engine_->GetLayerShift(L) + (turns > 0 ? 1 : -1);
                 if(!engine_->SetLayerShift(L, s))
                     Nope(1, true); // an octave each way
@@ -1430,8 +1455,9 @@ namespace chompi
                 // fade is the layers' age, Steve Dec 13: "Build it, drop
                 // the knob". It peeled layers until controls-23.) The turn
                 // still counts as the gesture, so blue's release does
-                // nothing.
-                RestingTurn();
+                // nothing. controls-101 (Steve Dec 22, "Yes, amber
+                // blink"): it blinks amber, a layer to bend not yet tapped.
+                if(!(nope_.led == 5 && nope_.pth)) Nope(5, true);
                 loop_peeled_ = true;
                 return true;
             }
@@ -4218,6 +4244,11 @@ namespace chompi
         {
             if(engine_->IsLoopEmpty()) return -1;
             if(LayerPicked()) return sel_layer_;
+            // controls-101 (Steve Dec 22, "i guess 1", "Yes, amber
+            // blink"): under held blue nothing is green until he taps a
+            // layer. Until then the layer knobs blink amber and volume
+            // sets the whole loop.
+            if(loop_held_) return -1;
             return engine_->GetLoopLayerCount() - 1;
         }
         void DrawLoopLayers()
@@ -4399,7 +4430,10 @@ namespace chompi
         void SetSignal(const Signal& g, float r, float gr, float b)
         {
             if(g.pth)
+            {
                 SetPthLedFloat(g.led, r, gr, b);
+                if(g.led == 5) SetPthLedFloat(6, r, gr, b); // the purple knob has two
+            }
             else
                 SetSmtLedFloat(g.led, r, gr, b);
         }
@@ -5501,7 +5535,9 @@ namespace chompi
                 float frac = 0.f;
                 FxDialAmounts(enc_values_[3], a, &seg, &frac);
                 const bool on_loop = engine_->FxBuf() >= 0;
-                const bool live = on_loop || engine_->TempWaiting() || SynthPicked();
+                // controls-101: under held blue, dark until a layer is tapped.
+                const bool live = !(loop_held_ && TrimLayer() < 0)
+                                  && (on_loop || engine_->TempWaiting() || SynthPicked());
                 if(!live) { r = g = b = 0.f; }
                 else if(seg < 0)
                 {
