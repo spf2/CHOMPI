@@ -2967,7 +2967,12 @@ namespace chompi
                 return;
             FocusLoop();
             ResetCommonPageState();
-            RecallTimingDisplay();
+            // controls-100 (Steve Dec 22: "i restored aloop and the trim
+            // visualization is on the keyboard for no reason. stays there
+            // until i tap a key"): no trim display. A loop is never
+            // trimmed, so it showed CHOMPI's sound (or the picked key's),
+            // and waited for that sound to play to end. It shows only on a
+            // trim knob's turn.
         }
         // The synth is what the knobs edit: nothing waiting, no loop
         // picked, and the picked key is empty.

@@ -6253,9 +6253,12 @@ static void Controls89Chord(){
   // The looper's loop saved as it is: a press on another saved loop puts it back.
   Press(Key(4)); Wait(30);
   Check(eng->IsLoopReopening() || eng->GetLoopSlot() == 4, "a press on a saved loop puts it back at once (nothing unsaved)");
-  Release(Key(4)); Wait(1500);
+  Release(Key(4)); bool wave89 = false; for(int i = 0; i < 1500; i++){ Wait(1); if(page->timing_on_) wave89 = true; }
   Check(eng->IsLoopPlaying() && eng->GetLoopSlot() == 4 && !eng->LoopUnkept() && eng->loop_.Length() == lenA
         && eng->loop_end_frame_ - eng->loop_start_frame_ == wA, "the first loop is back in the looper, playing, as saved");
+  // controls-100 (Steve Dec 22: "i restored aloop and the trim visualization
+  // is on the keyboard for no reason. stays there until i tap a key").
+  Check(!wave89 && !page->timing_on_, "a loop put back shows no trim display on the keys");
   // Changed, then a 2 s hold over a saved loop saves over it.
   eng->loop_changed_ = true; Wait(30);
   Check(eng->LoopUnkept(), "(the loop changed)");
@@ -6322,6 +6325,14 @@ static void Controls89Chord(){
   Check(eng->LoopSlotHas(4) && eng->LoopSlotHas(10) && !eng->LoopSlotHas(6), "the loop slots come back at power on");
   Chord(); Press(Key(12)); Wait(40); Release(Key(12)); Wait(1500);
   Check(eng->IsLoopPlaying() && eng->GetLoopSlot() == 12, "and it goes back in the looper from the window");
+  // controls-100 (Steve Dec 22: "i restored aloop and the trim visualization
+  // is on the keyboard for no reason. stays there until i tap a key"): it
+  // showed CHOMPI's waiting sound, which wasn't playing, so it never ended.
+  Tap(PLAY); Wait(1200); Record(1300); Wait(300);
+  Check(eng->TempWaiting() && !page->timing_on_, "(a take waiting on CHOMPI, no trim display)");
+  Chord(); Press(Key(4)); Wait(40); Release(Key(4));
+  { bool wave = false; for(int i = 0; i < 3000; i++){ Wait(1); if(page->timing_on_) wave = true; }
+    Check(eng->GetLoopSlot() == 4 && !wave, "a loop put back shows no trim display on the keys"); }
 }
 
 // controls-89: a loop over 7 s goes onto CHOMPI from the card.
