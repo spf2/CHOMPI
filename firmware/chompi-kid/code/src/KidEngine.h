@@ -3439,7 +3439,7 @@ public:
         return b == mip_buf_ && b->gen == mip_gen_ && b->Length() == mip_len_
                && b->mem == mip_src_ && preroll_.mem == mip_mem_;
     }
-    void MipTaps()
+    KID_SMALL void MipTaps()
     {
         if(mip_taps_ok_) return;
         // Windowed sinc at a quarter of the rate (Blackman), its odd taps;
@@ -3459,7 +3459,7 @@ public:
         mip_taps_ok_ = true;
     }
     // y[i] = the smoothed x at 2i (no delay), for i in [i0, i1).
-    void MipHalve(const int16_t* x, size_t nx, int16_t* y, size_t i0, size_t i1) const
+    KID_SMALL void MipHalve(const int16_t* x, size_t nx, int16_t* y, size_t i0, size_t i1) const
     {
         for(size_t i = i0; i < i1; i++)
         {
@@ -3480,7 +3480,7 @@ public:
             }
         }
     }
-    void PollMip()
+    KID_SMALL void PollMip()
     {
         if(mip_off_ || preroll_.mem == nullptr || recording_ || prerolling_ || hf_armed_ || lt_mode_ != 0
            || IsBaking() || IsLoadingSlots() || store_active_)
