@@ -4949,7 +4949,7 @@ static void Controls80Sung(){
     size_t o = 0; while(o < r.size() && fabsf(r[o]) < .02f) o++;
     const float p1 = PitchOf(r, o + 4800, 2400), p3 = PitchOf(r, o + 52000, 2400);
     printf("  backwards on the knob: %.1f Hz then %.1f\n", p1, p3);
-    Check(eng->GetReverse() && p3 > p1 * 1.3f, "knob 1 backwards: a sung take still plays forwards (first note first)"); }
+    Check(eng->GetReverse() && p1 > p3 * 1.3f, "knob 1 backwards: a sung take plays backwards (last note first)"); }
   Tap(KNOB1_SW); Wait(1500);
   // Held past its end: it sustains, not silent.
   { std::vector<float> h; cap = &h; Press(Key(12)); Wait(2500); cap = nullptr; Release(Key(12)); Wait(1500);
@@ -7070,6 +7070,48 @@ static void Controls101Cubic(){
     eng->SetLoopSpeedRatio(1.f); }
   Check(r < .9 && db < -30.0 && note_cubic > 0, "a 9 kHz partial slowed: its image up high is more than 30 dB under it (a line gave 21 dB)");
 }
+// controls-102 (Steve Dec 22: bells "maybe a little better" with cubic;
+// then the speed-tracking filter): below 0.97x a 2-pole lowpass follows the
+// speed and cuts what the read leaves above the slowed sound's own top.
+static void Controls102Lp(){
+  printf("--- controls-102: a slowed sound's lowpass follows its speed ---\n");
+  { KidLp f; float l = .3f, r = -.2f;
+    Check(!KidLpRun(f, 1.f, 48000.f, &l, &r) && l == .3f && r == -.2f && !KidLpRun(f, -.98f, 48000.f, &l, &r),
+          "at 1x (or 0.98x, either way) no filter: the sound as it was");
+    bool flat = true; for(int i = 0; i < 200; i++){ float a = .5f, b = .5f; KidLpRun(f, .5f, 48000.f, &a, &b); if(fabsf(a - .5f) > 1e-4f) flat = false; }
+    Check(f.on && flat, "turned on, it starts settled on the sound: no click");
+    KidLp g; double in = 0, out = 0;
+    for(int i = 0; i < 9600; i++){ float a = sinf(2 * (float)M_PI * 19500.f * i / 48000.f), b = a; KidLpRun(g, .5f, 48000.f, &a, &b); if(i > 2400){ in += .5; out += a * a; } }
+    const double att = 10 * log10(out / in);
+    KidLp h; double out2 = 0;
+    for(int i = 0; i < 9600; i++){ float a = sinf(2 * (float)M_PI * 4500.f * i / 48000.f), b = a; KidLpRun(h, .5f, 48000.f, &a, &b); if(i > 2400) out2 += a * a; }
+    const double keep = 10 * log10(out2 / in);
+    printf("  at 0.5x: 19.5 kHz %.1f dB, 4.5 kHz %.2f dB\n", att, keep);
+    Check(att < -15.0 && keep > -1.0, "at half speed: the image band well down, the slowed sound's own range kept"); }
+  PowerOn(false);
+  RecordWith(Bells101, 1500);
+  std::vector<float> v; cap=&v; eng->lp_runs_=0;
+  Press(Key(0)); Wait(1200); Release(Key(0)); cap=nullptr; Wait(500);
+  const uint32_t runs = eng->lp_runs_;
+  const size_t a=3000, n=16384; double best=0, fw=0;
+  for(double f=1000; f<12000; f+=10){ const double p=Goertzel(v,a,n,f); if(p>best){ best=p; fw=f; } }
+  for(double f=fw-10; f<=fw+10; f+=1){ const double p=Goertzel(v,a,n,f); if(p>best){ best=p; fw=f; } }
+  double fi=fw/9000.0*(48000.0-9000.0); const double r=fw/9000.0; if(fi>24000.0) fi=48000.0-fi;
+  double img=0; for(double f=fi-30; f<=fi+30; f+=1){ const double p=Goertzel(v,a,n,f); if(p>img) img=p; }
+  const double db=10*log10(img/best);
+  printf("  played at %.3fx: image near %.0f Hz at %.1f dB (cubic alone: -33.8), %lu filter runs\n", r, fi, db, (unsigned long)runs);
+  Check(r < .9 && runs > 0 && db < -42.0, "the slowed 9 kHz partial's image is over 42 dB under it");
+  { Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(1000); Tap(LOOP); Wait(6000);
+    const bool playing = eng->IsLoopPlaying();
+    eng->lp_runs_ = 0; Wait(1000); const uint32_t at1 = eng->lp_runs_;
+    eng->SetLoopSpeedRatio(.5f); Wait(500);
+    std::vector<float> w; cap=&w; eng->lp_runs_ = 0; Wait(10500); cap=nullptr; const uint32_t slow = eng->lp_runs_; // a whole pass
+    float jump=0; for(size_t i=1;i<w.size();i++) jump=fmaxf(jump,fabsf(w[i]-w[i-1]));
+    float pk=0; for(float x : w) pk=fmaxf(pk,fabsf(x));
+    printf("  loop: filter runs %u at 1x, %u at half speed, peak %.3f, biggest step %.3f\n", at1, slow, pk, jump);
+    Check(playing && at1 == 0 && slow > 100000 && pk > .01f && jump < .25f, "a loop at 1x has no filter; slowed, its layer does and is heard, with no click");
+    eng->SetLoopSpeedRatio(1.f); }
+}
 static void Controls100Layer(){
   printf("--- controls-100: a layer on a 1-bar beat is one bar ---\n");
   bool ok = true;
@@ -7415,6 +7457,7 @@ int main(){
   if(getenv("ONLY_LIM")){ LayerLimit(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_LOUD")){ LayerLoud(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C102")){ Controls102Lp(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101")){ Controls101Cubic(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100")){ Controls100Layer(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7558,6 +7601,7 @@ int main(){
   Controls100Blue();
   Controls101Cubic();
   Controls101Blue();
+  Controls102Lp();
   Controls83Strum();
   Controls83Fixes();
   LongLoopKey();

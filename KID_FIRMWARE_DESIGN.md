@@ -240,6 +240,11 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-102, a lowpass that follows speed, and a sung take reverses
+
+- **Speed-tracking lowpass (Steve Dec 22, on controls-101's bells: "the bells still don't sound great, maybe a little better", then "that's fine yeah" to adding a filter).** Below 0.97x a sound or loop layer runs through a gentle lowpass (2-pole, corner 21.6 kHz times the speed, so 10.8 kHz at half speed) after the cubic read, which takes out what cubic left of the mirror image up high (the simulator's bells partial at half speed: -57 dB against -34 dB with cubic alone). At 0.97x and up it is off and costs nothing; it starts already settled, so turning past 0.97x never clicks. The tone under the corner is untouched (4.5 kHz at half speed loses 0.07 dB). kid_load.txt shows the peak block's filter runs per frame as "lp".
+- **Sung take on knob 1 backwards (Steve Dec 22: "bug: i tried to reverse a recorded sung tune, and it didn't reverse").** A sung take always played forwards, since controls-80 harmonized it. Now knob 1 backwards plays it backwards on tape like any other sound, last note first, pitch and length following speed. Forwards it still harmonizes with his timing kept. A note already sounding keeps its direction until the next press.
+
 ### controls-101, smoother varispeed, and held blue acts on a tapped layer
 
 - **Cubic interpolation (Steve Dec 22, on a Muse draft: "add it to next binary").** A sound in memory or a loop layer played off 1x now reads between samples with a 4-point cubic (Catmull-Rom) instead of a straight line, so a high sound slowed down leaves a much weaker mirror image up high (the simulator's 9 kHz partial at half speed: the image -34 dB against -21 dB before). At exactly 1x it reads samples as they are, at no cost. Card-streamed sounds, sustain and sung takes stay as they were. kid_load.txt shows the peak block's cubic reads per frame.

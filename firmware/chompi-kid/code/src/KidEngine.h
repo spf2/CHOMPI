@@ -519,6 +519,63 @@ struct KidStreamChannel
     int    chunk[2] = {-1, -1}; // chunk index in each buffer, -1 = empty
 };
 
+// controls-102 (Steve Dec 22, after cubic: "the bells still don't sound
+// great, maybe a little better"; then the speed-tracking filter, a known
+// good state first): a 2-pole lowpass behind a note or a loop layer read
+// slower than 1x, its corner at 90% of the slowed sound's own top (21.6 kHz
+// times the speed), so the mirror images the read leaves above it are cut.
+// At 0.97x and up it's off and costs nothing. Turned on, it starts from the
+// sound's level, so it never clicks in.
+struct KidLp
+{
+    float rate = 1.f, b0 = 1.f, a1 = 0.f, a2 = 0.f;
+    float zl1 = 0.f, zl2 = 0.f, zr1 = 0.f, zr2 = 0.f;
+    bool on = false;
+};
+static constexpr float kKidLpTop = .97f;  // at this speed and up: no filter
+static constexpr float kKidLpHz = 21600.f; // corner at 1x
+// Returns true when it filtered.
+__attribute__((noinline)) static bool KidLpRun(KidLp& f, float rate, float sr, float* l, float* r)
+{
+    rate = fabsf(rate);
+    if(rate >= kKidLpTop)
+    {
+        f.on = false;
+        return false;
+    }
+    if(!f.on || rate > f.rate * 1.02f || rate < f.rate * .98f)
+    {
+        float fc = kKidLpHz * rate;
+        if(fc < 150.f) fc = 150.f;
+        const float w = 6.2831853f * fc / sr;
+        const float cw = cosf(w), al = sinf(w) * .70710678f; // Q .707
+        const float a0 = 1.f / (1.f + al);
+        f.b0 = .5f * (1.f - cw) * a0;
+        f.a1 = -2.f * cw * a0;
+        f.a2 = (1.f - al) * a0;
+        f.rate = rate;
+        if(!f.on)
+        {
+            // Settled on what plays now: out = in.
+            f.zl1 = (1.f - f.b0) * *l;
+            f.zl2 = (f.b0 - f.a2) * *l;
+            f.zr1 = (1.f - f.b0) * *r;
+            f.zr2 = (f.b0 - f.a2) * *r;
+            f.on = true;
+        }
+    }
+    const float xl = *l, xr = *r;
+    const float yl = f.b0 * xl + f.zl1;
+    f.zl1 = 2.f * f.b0 * xl - f.a1 * yl + f.zl2;
+    f.zl2 = f.b0 * xl - f.a2 * yl;
+    const float yr = f.b0 * xr + f.zr1;
+    f.zr1 = 2.f * f.b0 * xr - f.a1 * yr + f.zr2;
+    f.zr2 = f.b0 * xr - f.a2 * yr;
+    *l = yl;
+    *r = yr;
+    return true;
+}
+
 // ---- one voice -------------------------------------------------------------
 struct KidVoice
 {
@@ -551,6 +608,7 @@ struct KidVoice
     float sus_ph = 0.f; // controls-78: the right side's swing
     float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
     bool looping = false; // loop-sourced slot: loops; re-press stops it
+    KidLp lp;             // controls-102: the slowed note's lowpass
     double pos = 0.0;       // read position, stereo frames. Double: at
                             // very slow speeds a float position past a
                             // few seconds rounds the step (0.01 frame)
@@ -9025,7 +9083,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-101";
+    static constexpr const char* kKidFwTag = "controls-102";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9278,6 +9336,7 @@ public:
         const int pp = load_peak_pads_, pl = load_peak_layers_;
         const int pn = load_peak_notes_, mn = load_most_notes_;
         const float pc = load_peak_cubic_;
+        const float pf = load_peak_lp_;
         const uint32_t sh = load_shed_;
         load_most_notes_ = 0;
         load_shed_ = 0;
@@ -9328,9 +9387,9 @@ public:
             if(where[0]) strncat(where, "]", sizeof(where) - strlen(where) - 1);
         }
         snprintf(line, sizeof(line),
-                 "%lus: avg %d%% peak %d%%%s (%d pads, %d layers, %d notes, %d.%d cubic%s) | notes at most %d, cut %lu | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
+                 "%lus: avg %d%% peak %d%%%s (%d pads, %d layers, %d notes, %d.%d cubic, %d.%d lp%s) | notes at most %d, cut %lu | since on: peak %d%% (%d pads, %d layers), late blocks %lu\r\n",
                  (unsigned long)(now / 1000), (int)(100.0 * sum / (double)(n ? n : 1) + .5),
-                 (int)(pk * 100.f + .5f), where, pp, pl, pn, (int)pc, (int)(pc * 10.f + .5f) % 10, what, mn, (unsigned long)sh, (int)(load_boot_peak_ * 100.f + .5f),
+                 (int)(pk * 100.f + .5f), where, pp, pl, pn, (int)pc, (int)(pc * 10.f + .5f) % 10, (int)pf, (int)(pf * 10.f + .5f) % 10, what, mn, (unsigned long)sh, (int)(load_boot_peak_ * 100.f + .5f),
                  (int)load_boot_pads_, (int)load_boot_layers_, (unsigned long)load_over_);
         AppendLoadLog(line);
     }
@@ -9920,6 +9979,8 @@ public:
                 voice.env += coef * (voice.env_target - voice.env);
                 float s_l = 0.f, s_r = 0.f;
                 RenderVoiceSample(voice, &s_l, &s_r);
+                if(!voice.sine && KidLpRun(voice.lp, voice.speed, sr_, &s_l, &s_r)) // controls-102
+                    lp_runs_++;
                 if(voice.xf_left > 0)
                     SnapCrossfade(voice, &s_l, &s_r);
                 vl[i] += s_l * voice.env * slot_vol;
@@ -11135,6 +11196,7 @@ private:
 
         voice.key = key;
         voice.seq = ++voice_seq_;
+        voice.lp.on = false; // controls-102: a new note starts its own filter
         voice.stream_ch = -1;
         voice.slot = -1;
         voice.is_temp = false;
@@ -11301,8 +11363,11 @@ private:
                 if(voice.end_frame <= voice.start_frame)
                     voice.end_frame = (float)len;
                 voice.pos = (voice.speed >= 0.f) ? voice.start_frame : voice.end_frame;
-                // controls-80: a sung take harmonizes, always forwards.
-                if(BufferSung(*src))
+                // controls-80: a sung take harmonizes, forwards. controls-102
+                // (Steve: "bug: i tried to reverse a recorded sung tune, and
+                // it didn't reverse"): knob 1 backwards plays it backwards
+                // on tape, like any other sound.
+                if(BufferSung(*src) && voice.speed >= 0.f)
                 {
                     voice.psola = true;
                     voice.pos = voice.start_frame;
@@ -11543,6 +11608,9 @@ private:
                 sl += (float)m[(i0 + d) * 2] * (1.f - fr) + (float)m[(i1 + d) * 2] * fr;
                 sr += (float)m[(i0 + d) * 2 + 1] * (1.f - fr) + (float)m[(i1 + d) * 2 + 1] * fr;
             }
+            // controls-102: slowed, the layer's mirror images cut.
+            if(KidLpRun(layer_lp_[b], spd * bend_rate_[b], sr_, &sl, &sr))
+                lp_runs_++;
             const LayerFxRt& f = isr_fx_[k];
             if(f.on)
             {
@@ -11992,6 +12060,8 @@ public:
         // on average over this block's frames.
         const float cub = block_frames_ ? (float)cubic_reads_ / (float)block_frames_ : 0.f;
         cubic_reads_ = 0;
+        const float lpn = block_frames_ ? (float)lp_runs_ / (float)block_frames_ : 0.f; // controls-102
+        lp_runs_ = 0;
         ShedForLate(x);
         load_sum_ += x;
         load_blocks_ = load_blocks_ + 1;
@@ -12003,6 +12073,7 @@ public:
             load_peak_layers_ = lvl_count_;
             load_peak_notes_ = nv;
             load_peak_cubic_ = cub;
+            load_peak_lp_ = lpn;
             load_peak_tag_ = tag;
             // controls-94: and where its time went, as shares of the block:
             // [0] the buttons and knobs read before the engine, then each
@@ -12938,6 +13009,9 @@ private:
     size_t block_frames_ = 0;
     uint32_t cubic_reads_ = 0;            // controls-101: cubic reads this block (audio interrupt only)
     volatile float load_peak_cubic_ = 0.f; // and how many readers that was, in the peak block
+    uint32_t lp_runs_ = 0;                // controls-102: lowpass runs this block (audio interrupt only)
+    volatile float load_peak_lp_ = 0.f;   // and how many filters that was, in the peak block
+    KidLp layer_lp_[kKidLoopLevels + 1];  // controls-102: each layer buffer's lowpass
     uint32_t cyc_[7] = {0, 0, 0, 0, 0, 0, 0}; // controls-94: where this block is (KID_CYC)
     float load_peak_part_[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     volatile bool main_busy_ = false; // the main loop is reading or copying a lot of audio
