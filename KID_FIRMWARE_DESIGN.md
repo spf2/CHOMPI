@@ -240,6 +240,10 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-106, no white flashes on the trim knobs
+
+Steve (Dec 23, trying 105 as the Christmas build): "the white blinks on the trim knobs are interesting, but can also be confusing. we should drop those." controls-97's white flash on knob 2 as a sound starts and on knob 3 as it ends is gone. The two knobs keep their steady trim colour (white untrimmed, yellower the more of the sound that side cuts, at the same brightness as before), dark with nothing to trim. A tap that resets a trim knob still blinks white once, as on every knob. Nothing else changed from 105.
+
 ### controls-105, a knob turn keeps the smoothed copies, and a held pluck rings longer
 
 Steve on 104 (Dec 22): "turning speed knob while playing bell has some weird artifacts tho. it gets loud and lower for a fraction of a second." Every knob edit copied CHOMPI's audio (controls-90's copy on first turn) and dropped the smoothed copies with it, so a high key read the full-rate sound (folded overtones, the "loud and lower") until they were made again. Now a turn keeps them: when CHOMPI copies a key's audio on the first turn the audio is the same, so the copies just follow it to CHOMPI's own memory. Only what really writes CHOMPI's audio drops them: the press-click and stop-click cuts, the hiss clean, an effect baked in, and emptying CHOMPI.

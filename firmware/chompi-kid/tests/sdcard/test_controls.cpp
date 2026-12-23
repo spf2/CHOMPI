@@ -6756,7 +6756,7 @@ static void WatchFlashes(int k, int hold_ms, int ms, int* f2, int* f3, int* n2, 
   if(hold_ms >= ms) Release(Key(k));
 }
 static void Controls97Lights(){
-  printf("--- controls-97: trim knobs yellow, dimmer with trim; white flashes as the sound runs ---\n");
+  printf("--- controls-97: trim knobs yellow, dimmer with trim (106: no white flashes as the sound runs) ---\n");
   PowerOn(false);
   Record(2000); Wait(400);
   Check(eng->TempWaiting(), "(a 2 s take waiting on CHOMPI)");
@@ -6784,19 +6784,20 @@ static void Controls97Lights(){
   Check(TrimYellow(led_pth[2]) && TrimTint(led_pth[2]) > .1f, "knob 2 yellower as it cuts the start");
   Check(TrimYellow(led_pth[3]) && TrimTint(led_pth[3]) > .1f, "knob 3 yellower as it cuts the end");
   Tap(KNOB2_SW); Tap(KNOB3_SW); Wait(1200);
-  // Played through: knob 2 flashes at the start, knob 3 at the end.
+  // controls-106 (Steve Dec 23: "the white blinks on the trim knobs are
+  // interesting, but can also be confusing. we should drop those."):
+  // played through or held, neither knob flashes; both keep their colour.
   int f2, f3, n2, n3;
   WatchFlashes(5, 40, 3000, &f2, &f3, &n2, &n3);
   const float secs = eng->temp_.Length() / 48000.f * (1.f - eng->temp_meta_.start_trim - eng->temp_meta_.end_trim);
   printf("  a tap on a %.2f s sound: knob 2 flash at %d ms (%d), knob 3 at %d ms (%d)\n", secs, f2, n2, f3, n3);
-  Check(f2 >= 0 && f2 < 60 && n2 == 1, "Steve Dec 21 (\"a white waveform that moves from one dial to the next\"): knob 2 flashes white as the sound starts");
-  Check(f3 > 900 && n3 == 1, "and knob 3 as it reaches its end");
-  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]), "then both back to their trim colour");
+  Check(n2 == 0 && n3 == 0, "controls-106: a tap on a long sound, no white flash on knob 2 or 3");
+  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]), "both keep their trim colour");
   Wait(500);
   // Held past its end.
   WatchFlashes(5, 4500, 5500, &f2, &f3, &n2, &n3);
   printf("  held 4.5 s: knob 2 flashes %d (first %d ms), knob 3 flashes %d (first %d ms), sustain %d\n", n2, f2, n3, f3, (int)kKidSmartSustain);
-  Check(n2 >= 1 && f2 < 60, "held: knob 2 flashes as it starts");
+  Check(n2 == 0 && n3 == 0, "controls-106: held, no flashes either");
   Wait(1000);
   // A short sound: no flashes.
   ClearWaiting();
