@@ -240,6 +240,17 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-108, single notes play as grains on the keys
+
+Steve (Dec 26): "i recorded a distorted electric guitar. it didn't sound natural like the uke did when played across the chromatic keyboard."; "definitely the tone was off. i think the pitch was ok bit not 100% sure."; "Build 108". On tape, a key plays the sound faster or slower, so the amp and speaker's tone moves with the note. Sung takes (two notes or more) already played as grains (controls-80), which move only the note.
+
+- **Which takes:** a pitched take whose note-by-note reading finds one held note gets pitch marks too, worked out the same way as a sung take's, in the main loop whenever it turns up in a buffer (CHOMPI or a key). No lip-smack pass, no sung-note key lights, and its held behaviour is a note's (below). Chords, strums, drums, beatbox, long takes, loops and layers stay on tape. A take of very high notes (over 4096 marks) stays on tape.
+- **Playing:** forwards, between .25x and 3x (key times knob 1), a key plays it as grains: the note moves, its tone and timing stay. Past 3x or below .25x, backwards, or before its marks are ready, it plays on tape (with controls-104's smoothed copies). A grain voice reads the take at its own rate, so it never folds high partials down.
+- **Held:** it sustains on the same tail loop a tape note gets (plucks slide on and fade 6 dB a second at the tail's end, controls-105). Each grain is evened out to the loop end's level as it starts, so the level doesn't jump where the loop goes round.
+- **Per-key focus:** a pad's grain note sounding on CHOMPI's copy goes on from its key when another pad is pressed, as tape notes do.
+- **Cost:** about 300 bytes of code (99.63% SRAM_EXEC). No new memory: every key and CHOMPI already had a pitch-mark table. CPU per grain voice is about a tape voice's on middle keys and more on high ones (up to about 6 grains at 3x); not measured on the device.
+- **Changes beyond the guitar:** single uke, piano and bell notes, and a single sung note, now play as grains too (a single sung note's vibrato keeps its speed on high keys).
+
 ### controls-107, a dark key takes only a fresh take
 
 Steve (Dec 26, George's first day): "he tries to restore from dark keys and saves the current sound on all of them." A sound stays on CHOMPI once it's kept, and in per-key a pad just played is on CHOMPI too, so a CHOMPI tap and then any dark key copied it there, every time. Steve: "once you save something there's no need to save it again unless you change it", "i feel like the important edit is getting the trim right. you kind of only want to do that once. the fx and speed are more things you want to tweak on the fly", and he accepted losing two trims of one raw sound ("fix 2").

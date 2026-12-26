@@ -7056,11 +7056,15 @@ static void Image104(int key, double* r, double* db){
   double img=0; for(double f=fi-40; f<=fi+40; f+=2){ const double p=Goertzel(v,a,n,f); if(p>img) img=p; }
   *db = 10*log10(img/best + 1e-30);
 }
+// controls-108: a single note plays as grains on the keys; these tests are
+// about the tape read, so its pitch marks are put aside once worked out.
+static void TapeOnly(){ for(int i = 0; i < 3000 && !eng->TempGrains(); i++) Wait(1); eng->temp_.marks_ok = 0; }
 static void Controls104Mip(){
   printf("--- controls-104: high keys read a smoothed copy ---\n");
   PowerOn(false);
   RecordWith(High104, 1500); Wait(500);
   for(int i = 0; i < 3000 && !eng->MipReady(); i++) Wait(1);
+  TapeOnly();
   Check(eng->MipReady() && eng->mip_buf_ == &eng->temp_, "CHOMPI's sound gets its smoothed copies");
   double r1, d1, r0, d0, rq, dq;
   eng->mip_reads_ = 0; Image104(12, &r1, &d1); const uint32_t at12 = eng->mip_reads_;
@@ -7087,8 +7091,78 @@ static void Controls104Mip(){
     Check(!eng->MipReady(), "a CHOMPI press takes the buffer back");
     Release(CHOMPI); Wait(4500); // the pick window closes
     Check(eng->MipReady() && eng->MipMadeCount() > m0, "and the copies are made again after");
+    TapeOnly();
     eng->mip_reads_ = 0; Image104(24, &r0, &d0);
     Check(eng->mip_reads_ > 10000 && d0 < -45.0, "still clean after"); }
+}
+// A distorted guitar: a plucked string (bright, decaying), clipped hard by
+// the amp, then a speaker's roll-off.
+static float g108_hz = 110.f;
+static float Dist108(uint64_t n){ const float t=(float)n/48000.f; const float t0=.3f; static float lp1=0, lp2=0;
+  if(t<t0){ lp1=lp2=0; return .003f*rnd(); } const float u=t-t0;
+  float x=0.f; for(int h=1;h<=12;h++) x+=sinf(2*(float)M_PI*g108_hz*h*u+.5f*h)*expf(-u*(.6f+.25f*h))/h;
+  x = tanhf(12.f*x);
+  lp1 += .35f*(x-lp1); lp2 += .35f*(lp1-lp2);
+  return .3f*lp2*fminf(u/.003f,1.f)*expf(-u/3.f) + .003f*rnd(); }
+// controls-108 (Steve Dec 26: "i recorded a distorted electric guitar. it
+// didn't sound natural like the uke did when played across the chromatic
+// keyboard."; "definitely the tone was off"; "Build 108"): a single held
+// note gets pitch marks and plays as grains on the keys, so the note moves
+// and its tone (the amp and speaker's tilt) stays where it was.
+static void Controls108(){
+  printf("--- controls-108: single notes play as grains on the keys ---\n");
+  PowerOn(false);
+  int reads = 0; // every guitar note from low E up reads as a note and gets grains
+  for(float hz : {82.4f, 146.8f, 246.9f}){ g108_hz = hz; RecordWith(Dist108, 2600); Wait(500);
+    for(int i = 0; i < 4000 && !eng->TempGrains(); i++) Wait(1);
+    if(eng->TempPitched() && !eng->temp_meta_.chord && eng->TempGrains() && !eng->TempSung()) reads++; }
+  Check(reads == 3, "distorted guitar notes (low E, D, B): read as notes, with grains, not sung");
+  const uint32_t m0 = eng->MonoCount(), s0 = eng->SungCount();
+  g108_hz = 110.f; RecordWith(Dist108, 2600); Wait(500);
+  for(int i = 0; i < 4000 && !eng->TempGrains(); i++) Wait(1);
+  Check(eng->TempGrains() && !eng->TempSung() && eng->MonoCount() == m0 + 1 && eng->SungCount() == s0,
+        "a single guitar note gets pitch marks (grains), and isn't sung");
+  auto Tone = [](int key, bool* grains, double* f0, double* tilt){
+    std::vector<float> v; cap=&v; Press(Key(key)); Wait(5);
+    *grains = false; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].psola) *grains = true;
+    Wait(600); Release(Key(key)); cap=nullptr;
+    int ms = 0; for(; ms < 8000; ms += 10){ bool any=false; for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active) any=true; if(!any) break; Wait(10); }
+    const size_t a=2400, n=16384; double best=0; *f0=0;
+    for(double f=60; f<400; f+=1){ const double p=Goertzel(v,a,n,f); if(p>best){ best=p; *f0=f; } }
+    double lo=0, hi=0; // its harmonics' energy, 1 to 2 kHz against 2.5 to 4 kHz
+    for(int k=1; k*(*f0)<4000.0; k++){ const double f=k*(*f0); double p=0; for(double d=-4; d<=4; d+=1) p=std::max(p,Goertzel(v,a,n,f+d));
+      if(f>=1000 && f<=2000) lo+=p; if(f>=2500 && f<=4000) hi+=p; }
+    *tilt = 10*log10(lo/(hi+1e-30)+1e-30); };
+  bool g12, g24, gt; double f12, f24, ft, t12, t24, tt;
+  Tone(12, &g12, &f12, &t12); Tone(24, &g24, &f24, &t24);
+  eng->temp_.marks_ok = 0; Tone(24, &gt, &ft, &tt); eng->temp_.marks_ok = 1;
+  printf("  key 12: %.0f Hz, tilt %.1f dB; key 24 as grains: %.0f Hz, tilt %.1f dB; key 24 on tape: %.0f Hz, tilt %.1f dB\n", f12, t12, f24, t24, ft, tt);
+  Check(g12 && g24 && fabs(f24 / f12 - 2.0) < .03, "key 24 plays it an octave up, as grains");
+  Check(!gt && fabs(ft / f12 - 2.0) < .03, "(tape, for comparison: the same octave)");
+  Check(fabs(t24 - t12) + 4.0 < fabs(tt - t12), "the tone stays closer to the recording as grains than on tape");
+  { int mi = 0; float lv = 0.f; Press(Key(12)); Wait(200); const bool lit = eng->SungNoteNow(&mi, &lv); Release(Key(12)); Wait(400);
+    Check(!lit, "no sung-note key lights for a single note"); }
+  { // held: it sustains on its tail, grains and all
+    Wait(2000); Press(Key(12)); Wait(5); bool sus = false, wrapped = false; int vi=-1;
+    for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].held && eng->voices_[i].key==Key(12)) vi=(int)i;
+    std::vector<float> o; cap=&o;
+    for(int w = 0; w < 5000; w += 20){ Wait(20); if(vi>=0 && eng->voices_[vi].active){ sus = sus || eng->voices_[vi].sus; wrapped = wrapped || eng->voices_[vi].wrapped; } }
+    cap=nullptr;
+    const bool still = vi>=0 && eng->voices_[vi].active && eng->voices_[vi].psola;
+    Release(Key(12)); Wait(1500);
+    float d0=0, d1=0; for(size_t i=4801;i<o.size();i++){ const float d=fabsf(o[i]-o[i-1]); if(i<4800+28800) d0=std::max(d0,d); else d1=std::max(d1,d); }
+    printf("  held: sus %d wrapped %d still %d; biggest step first 0.6 s %.4f, after %.4f\n", (int)sus, (int)wrapped, (int)still, d0, d1);
+    Check(d1 < 1.2f * d0, "no clicks where the held grains go round");
+    Check(sus && wrapped && still, "held, the grains sustain on the tail loop"); }
+  { // knob 1 an octave up on key 24 (4x): past the grains' 3x, tape
+    for(int i = 0; i < 60 && eng->GetSpeedMagnitude() < 1.9f; i++) Turn(0, 1);
+    Wait(300); bool g; double f, b; Tone(24, &g, &f, &b);
+    Check(!g, "past 3x (key 24, knob 1 an octave up): tape");
+    Tap(KNOB1_SW); Wait(400); }
+  { // kept on a key, it plays as grains there too
+    KeepOn(4); Wait(3000); eng->DiscardTemp(); Wait(300);
+    for(int i = 0; i < 4000 && !eng->SlotGrains(4); i++) Wait(1);
+    Check(eng->SlotGrains(4), "kept on a key: its marks there too"); }
 }
 // controls-107 (Steve Dec 26, George's first day: "he tries to restore
 // from dark keys and saves the current sound on all of them"; "once you
@@ -7135,6 +7209,7 @@ static void Controls105(){
   PowerOn(false);
   RecordWith(High104, 1500); Wait(500);
   for(int i = 0; i < 3000 && !eng->MipReady(); i++) Wait(1);
+  TapeOnly();
   Check(eng->MipReady() && eng->mip_buf_ == &eng->temp_, "(CHOMPI's sound has its copies)");
   { const uint32_t m0 = eng->MipMadeCount();
     bool kept = true;
@@ -7610,6 +7685,8 @@ int main(){
   if(getenv("ONLY_C102S")){ Controls102Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_SR")){ SustainReal(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C108")){ Controls108(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C107")){ Controls107(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C105")){ Controls105(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C104M")){ Controls104Mip(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7759,6 +7836,7 @@ int main(){
   Controls104Mip();
   Controls105();
   Controls107();
+  Controls108();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();

@@ -2186,7 +2186,11 @@ public:
         {
             KidVoice& v = voices_[i];
             if(!(v.active || v.env > .0005f) || !v.is_temp || v.sine) continue;
-            if(can && v.stream_ch < 0 && v.src == &temp_ && !v.psola && v.src_gen == temp_.gen)
+            // controls-108: a single note's grains go on too, when the key
+            // has the same marks (its own audio, worked out the same).
+            const bool grains_ok = !v.psola
+                || (can && !BufferSung(temp_) && BufferGrains(slots_[slot]) && slots_[slot].nmarks == temp_.nmarks);
+            if(can && v.stream_ch < 0 && v.src == &temp_ && grains_ok && v.src_gen == temp_.gen)
             {
                 v.own_speed = v.ratio != 0.f ? v.speed / v.ratio : 1.f;
                 v.src = &slots_[slot];
@@ -2934,9 +2938,16 @@ public:
                 if(b.note != nullptr) for(size_t e = 0; e < kKidTuneSteps; e++) b.note[e] = -1;
                 strum_count_++;
             }
-            else if(held >= 2 && b.marks != nullptr)
+            else if(held >= 1 && b.marks != nullptr)
             {
+                // controls-108 (Steve Dec 26: "i recorded a distorted
+                // electric guitar. it didn't sound natural like the uke
+                // did when played across the chromatic keyboard."; "Build
+                // 108"): a single held note gets pitch marks too, so the
+                // keys move its note and keep its tone (no lip smacks, no
+                // sung key lights, and held it sustains on its tail).
                 tune_mk_on_ = true;
+                tune_mk_sung_ = held >= 2;
                 tune_mk_ph_ = 0;
                 tune_mk_cur_ = 0;
                 tune_mk_lm_ = -1;
@@ -2954,7 +2965,7 @@ public:
                 tune_mk_ph_ = 1;
                 tune_mk_i_ = 0;
                 tune_mk_top_ = 0;
-                if(tune_mk_n_ > 0 && tune_mk_n_ < kKidMarkCap)
+                if(tune_mk_sung_ && tune_mk_n_ > 0 && tune_mk_n_ < kKidMarkCap)
                     return; // the lip smacks next
             }
             else if(!SmackStep(b))
@@ -2964,9 +2975,9 @@ public:
             {
                 b.nmarks = tune_mk_n_;
                 b.marks_gen = tune_job_gen_;
-                b.sung = 1;
+                b.sung = tune_mk_sung_ ? 1 : 0;
                 b.marks_ok = 1;
-                sung_done_++;
+                if(tune_mk_sung_) sung_done_++; else mono_done_++;
             }
         }
         b.tune_f0 = tune_job_f0_;
@@ -3337,7 +3348,7 @@ public:
         {
             const KidVoice& v = voices_[i];
             if(v.active && v.psola && v.env_target > 0.f && v.src != nullptr
-               && (best == nullptr || v.seq > best->seq))
+               && BufferSung(*v.src) && (best == nullptr || v.seq > best->seq))
                 best = &v;
         }
         if(best == nullptr || best->src->note == nullptr || best->src->gen != best->src_gen) return false;
@@ -3379,6 +3390,15 @@ public:
         *level = best->lvl;
         return true;
     }
+    // controls-108: a single note's pitch marks, or a sung take's: it
+    // plays as grains on the keys.
+    inline bool BufferGrains(const KidBuffer& b) const
+    {
+        return b.marks_ok && b.marks_gen == b.gen && b.nmarks > 0;
+    }
+    inline uint32_t MonoCount() const { return mono_done_; }
+    bool TempGrains() const { return BufferGrains(temp_); }
+    bool SlotGrains(int s) const { return s >= 0 && s < (int)kKidNumSlots && BufferGrains(slots_[s]); }
     inline bool BufferSung(const KidBuffer& b) const
     {
         return b.sung && b.marks_ok && b.marks_gen == b.gen && b.nmarks > 0;
@@ -9214,7 +9234,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-107";
+    static constexpr const char* kKidFwTag = "controls-108";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10026,7 +10046,10 @@ public:
                 // controls-82 (Steve Dec 17: "singing should repeat whole
                 // sample, not sustain"): a sung take held replays the whole
                 // take from its start (RenderPsola), never a tail loop.
-                if(idx >= 0 && idx <= (int)kKidNumSlots && voice.speed >= 0.f && !voice.psola)
+                // controls-108: a single note played as grains sustains on
+                // its tail like a tape note.
+                if(idx >= 0 && idx <= (int)kKidNumSlots && voice.speed >= 0.f
+                   && !(voice.psola && BufferSung(*voice.src)))
                 {
                     const KidSustain& c = sus_cache_[idx][sus_active_[idx]];
                     const bool same = c.gen == voice.src->gen
@@ -10046,7 +10069,7 @@ public:
                         // controls-70: sliding, the tail's own fade; at
                         // the end of the tail, the slow held fade.
                         voice.sus_step = voice.sus_le + c.step <= c.se ? c.step : 0.f;
-                        if(voice.sus_step > 0.f && !voice.psola) voice.sus_lnk = 0.f;
+                        if(voice.sus_step > 0.f) voice.sus_lnk = 0.f;
                     }
                 }
             }
@@ -10747,6 +10770,12 @@ private:
         g.inc_l = 256.f / (float)pl;
         g.inc_r = 256.f / (float)pr;
         g.g = spacing / (float)pr; // the windows overlap ratio times
+        // controls-108: held round its tail, each grain evened out to the
+        // loop end's level, as on tape (SusRead), so a fading note doesn't
+        // swell at each pass; per grain, so the grains still sounding from
+        // before a jump keep their own level.
+        if(v.sus && v.wrapped && v.sus_lev != 0.f)
+            g.g *= expf(v.sus_lev * (v.sus_le - (float)c));
         g.half = 0;
     }
     void RenderPsola(KidVoice& voice, float* l, float* r)
@@ -10833,11 +10862,15 @@ private:
         }
         voice.pos += 1.0;
         // Held: round its sustain loop (whole periods of the tail), grains
-        // carrying on across the jump.
+        // carrying on across the jump; a pluck's loop slides on (controls-70).
         if(voice.sus && (voice.held || voice.sus_keep) && voice.pos >= (double)voice.sus_le
            && voice.sus_le > voice.sus_ls)
         {
-            voice.pos -= (double)(voice.sus_le - voice.sus_ls);
+            const float st = voice.sus_step;
+            voice.pos -= (double)(voice.sus_le - voice.sus_ls - st);
+            voice.sus_off += st;
+            voice.sus_ls += st;
+            voice.sus_le += st;
             voice.wrapped = true;
         }
         if(voice.oneshot && !voice.held && voice.pos >= end)
@@ -11501,7 +11534,10 @@ private:
                 // (Steve: "bug: i tried to reverse a recorded sung tune, and
                 // it didn't reverse"): knob 1 backwards plays it backwards
                 // on tape, like any other sound.
-                if(BufferSung(*src) && voice.speed >= 0.f)
+                // controls-108: a single note too, within the grains' reach
+                // (.25x to 3x); past it, tape.
+                if(BufferGrains(*src) && voice.speed >= 0.f
+                   && (BufferSung(*src) || (voice.speed >= .25f && voice.speed <= 3.f)))
                 {
                     voice.psola = true;
                     voice.pos = voice.start_frame;
@@ -13293,11 +13329,11 @@ private:
     float tune_job_f0_ = 0.f;
     size_t tune_w_ = 0, tune_nw_ = 0, tune_scan_ = 0;
     // controls-80: the pitch mark job, after a sung take's notes
-    bool tune_mk_on_ = false, tune_mk_lv_ = false;
+    bool tune_mk_on_ = false, tune_mk_lv_ = false, tune_mk_sung_ = false;
     uint8_t tune_mk_ph_ = 0; // 0 marks, 1 lip smacks
     uint32_t tune_mk_i_ = 0, tune_mk_top_ = 0;
     int64_t tune_mk_cur_ = 0, tune_mk_lm_ = -1;
-    uint32_t tune_mk_n_ = 0, sung_done_ = 0;
+    uint32_t tune_mk_n_ = 0, sung_done_ = 0, mono_done_ = 0;
     bool melody_pend_ = false;      // controls-81: a pitchless take waits for its note read
     uint32_t melody_pend_gen_ = 0, melody_count_ = 0;
     float hann_[258] = {}; // controls-80: half a raised cosine, 0 to 1
