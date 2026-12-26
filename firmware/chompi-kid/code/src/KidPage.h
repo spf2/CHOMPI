@@ -2913,9 +2913,15 @@ namespace chompi
         // controls-68: a dark key pressed in the pick window keeps
         // CHOMPI's sound (or the loop) there at once. Nothing to keep, or
         // the last dark key (controls-25): amber.
+        // controls-107 (Steve Dec 26, George tapping dark keys to get a
+        // sound back saved a copy on each: "once you save something there's
+        // no need to save it again unless you change it", then "fix 2"): a
+        // dark key takes only a fresh take, once. A sound already on a key,
+        // edited or not, blinks amber; an edit goes back over its own key
+        // with the 2 s hold. The loop is unchanged.
         void KeepOnDarkKey(int slot, int key)
         {
-            const bool can = pick_mode_ == PickMode::BRING ? CanKeep() : SendCan();
+            const bool can = (pick_mode_ != PickMode::BRING && send_loop_) ? LoopCanGo() : TakeUnsaved();
             if(!can || LastDarkKey(slot))
                 Nope((int)led_map[key], false);
             else

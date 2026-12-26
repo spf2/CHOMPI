@@ -240,6 +240,12 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-107, a dark key takes only a fresh take
+
+Steve (Dec 26, George's first day): "he tries to restore from dark keys and saves the current sound on all of them." A sound stays on CHOMPI once it's kept, and in per-key a pad just played is on CHOMPI too, so a CHOMPI tap and then any dark key copied it there, every time. Steve: "once you save something there's no need to save it again unless you change it", "i feel like the important edit is getting the trim right. you kind of only want to do that once. the fx and speed are more things you want to tweak on the fly", and he accepted losing two trims of one raw sound ("fix 2").
+
+Now, after a CHOMPI tap, a dark key takes only a fresh take that isn't on a key yet, and only once (it is then that key's sound). A sound already on a key, edited or not, blinks amber on the dark key and nothing is copied. An edit goes back over its own key with the 2 s hold, as before (the old sound to kid_old.wav). The loop's send to a dark key is unchanged. A 2 s hold over another lit key still writes CHOMPI's sound over it.
+
 ### controls-106, no white flashes on the trim knobs
 
 Steve (Dec 23, trying 105 as the Christmas build): "the white blinks on the trim knobs are interesting, but can also be confusing. we should drop those." controls-97's white flash on knob 2 as a sound starts and on knob 3 as it ends is gone. The two knobs keep their steady trim colour (white untrimmed, yellower the more of the sound that side cuts, at the same brightness as before), dark with nothing to trim. A tap that resets a trim knob still blinks white once, as on every knob. Nothing else changed from 105.

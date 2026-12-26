@@ -3027,10 +3027,10 @@ static void PerKeyEdit(){
     Record(1300);
     Check(eng->GetTempOrigin() != 1 && eng->GetSlotTrimStart(1) == o1, "a new recording replaces the copy; key 2 is untouched");
   }
-  // Saving a copy on a dark key duplicates it.
+  // controls-107: a sound already on a key doesn't go on a dark key (no copy).
   Tap(CHOMPI); Tap(Key(1)); Wait(600);
   KeepOn(6); Wait(2500);
-  Check(eng->SlotHasRecording(6) && eng->slots_[6].Length() == eng->slots_[1].Length() && eng->SlotHasRecording(1), "a copy kept on a dark key makes a second key with that sound");
+  Check(!eng->SlotHasRecording(6) && eng->SlotHasRecording(1), "controls-107: a key's sound tapped onto a dark key makes no copy");
   }
 }
 
@@ -3383,18 +3383,18 @@ static void LongTake(){
   out_peak=0; Press(Key(3)); Wait(300);
   Check(StreamVoices()==1 && out_peak > .05f, "per-key, the long key streams from its file");
   Release(Key(3)); Wait(200);
-  // Brought to CHOMPI and sent to another key: copied from the card.
+  // Brought to CHOMPI: a dark key takes no copy (controls-107).
   Tap(CHOMPI); Tap(Key(3)); Wait(300);
   Check(eng->TempLong() && strcmp(eng->temp_file_, "key_2_3.wav")==0, "one tap and the long key: CHOMPI plays its file");
   KeepOn(8); Wait(4000);
-  Check(eng->SlotLong(8) && FileExists("key_5_6.wav") && eng->slot_meta_[8].file_frames==ff, "sent to another key, it's copied on the card");
-  // With an effect: baked from the card, the trims open.
-  Tap(CHOMPI); Tap(Key(8)); Wait(300);
+  Check(!eng->SlotHasRecording(8) && !FileExists("key_5_6.wav"), "controls-107: a dark key takes no copy of it");
+  // With an effect, held 2 s over its own key: baked from the card, the trims open.
+  Tap(CHOMPI); Tap(Key(3)); Wait(300);
   Turn(3, 30); Wait(300);
   const uint32_t bc = eng->BakeCount();
-  KeepOn(10); Wait(8000);
-  printf("  baked long key: %.2f s, bakes %u->%u, trim %.3f, fx %d\n", eng->slot_meta_[10].file_frames/48000.f, bc, eng->BakeCount(), eng->slot_meta_[10].start_trim, (int)eng->FxIsOn());
-  Check(eng->BakeCount()==bc+1 && eng->SlotLong(10) && eng->slot_meta_[10].start_trim==0.f && !eng->FxIsOn(),
+  KeepOver(3); Wait(8000);
+  printf("  baked long key: %.2f s, bakes %u->%u, trim %.3f, fx %d\n", eng->slot_meta_[3].file_frames/48000.f, bc, eng->BakeCount(), eng->slot_meta_[3].start_trim, (int)eng->FxIsOn());
+  Check(eng->BakeCount()==bc+1 && eng->SlotLong(3) && eng->slot_meta_[3].start_trim==0.f && !eng->FxIsOn(),
         "kept with an effect, it's baked in as it's written, and the knob goes back to none");
   // The copy overwrites its own key: the old file is moved aside first.
   Tap(CHOMPI); Tap(Key(3)); Wait(300);
@@ -6625,7 +6625,7 @@ static void Controls90LazyCopy(){
   Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
   Check(eng->GetTempOrigin() == 1 && eng->TempAliased(), "pad 2 played: on CHOMPI, not copied");
   KeepOn(5); Wait(2500);
-  Check(SameAudio(5, a1) && SameAudio(1, a1), "kept on a dark key: the same sound, pad 2 untouched");
+  Check(!eng->SlotHasRecording(5) && SameAudio(1, a1), "controls-107: a dark key takes no copy of it, pad 2 untouched");
   Check(SameAudio(0, a0) && SameAudio(2, a2), "pads 1 and 3 untouched");
   // A sound kept over the pad CHOMPI reads.
   Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
@@ -7089,6 +7089,41 @@ static void Controls104Mip(){
     Check(eng->MipReady() && eng->MipMadeCount() > m0, "and the copies are made again after");
     eng->mip_reads_ = 0; Image104(24, &r0, &d0);
     Check(eng->mip_reads_ > 10000 && d0 < -45.0, "still clean after"); }
+}
+// controls-107 (Steve Dec 26, George's first day: "he tries to restore
+// from dark keys and saves the current sound on all of them"; "once you
+// save something there's no need to save it again unless you change it";
+// "fix 2"): after a CHOMPI tap, a dark key takes only a fresh take, once.
+// A sound already on a key, edited or not, blinks amber there and nothing
+// is copied; an edit goes back over its own key with the 2 s hold.
+static void Controls107(){
+  printf("--- controls-107: dark keys take only a fresh take ---\n");
+  for(int pk = 0; pk < 2; pk++){
+    const char* m = pk ? "per-key" : "chromatic";
+    PowerOn(pk == 1);
+    Record(1300); Wait(2500);
+    Tap(CHOMPI); Wait(100); Tap(Key(4)); Wait(2500);
+    Check(eng->SlotHasRecording(4) && eng->TempWaiting(), pk ? "per-key: a fresh take, CHOMPI tap, a dark key: saved there" : "chromatic: a fresh take, CHOMPI tap, a dark key: saved there");
+    bool none = true, amber = true;
+    for(int k : {7, 9, 11}){ Tap(CHOMPI); Wait(100); const float* c = led_smt[KidPage::led_map[Key(k)]];
+      Press(Key(k)); const int n = AmberBlinks(c); Release(Key(k)); Wait(2500);
+      if(eng->SlotHasRecording(k)) none = false; if(n != 2) amber = false; }
+    printf("  %s: the saved sound still on CHOMPI, three dark-key taps: copies %d, amber each %d\n", m, (int)!none, (int)amber);
+    Check(none && amber, "the same sound again: each dark key blinks amber twice, nothing copied");
+    // Brought back from its key and edited (a trim): still no copy on a dark key.
+    Tap(CHOMPI); Wait(100); Tap(Key(4)); Wait(400);
+    const float st0 = eng->slot_meta_[4].start_trim;
+    Turn(1, 12); Wait(300);
+    Check(eng->TempEdited(), "(brought back and trimmed: an unsaved edit)");
+    Tap(CHOMPI); Wait(100); Tap(Key(13)); Wait(2500);
+    Check(!eng->SlotHasRecording(13), "an edited sound doesn't go on a dark key either");
+    // Its own key, held 2 s: the edit saved there.
+    Tap(CHOMPI); Wait(100); Press(Key(4)); Wait(2800); Release(Key(4)); Wait(2500);
+    printf("  %s: own key held 2 s: trim %.3f -> %.3f, edit pending %d\n", m, st0, eng->slot_meta_[4].start_trim, (int)eng->TempEdited());
+    Check(eng->slot_meta_[4].start_trim > st0 + .005f && !eng->TempEdited(), "the edit goes back over its own key with the 2 s hold");
+    int lit = 0; for(int s = 0; s < 25; s++) if(eng->SlotHasRecording(s)) lit++;
+    Check(lit == 1, "one sound, one key");
+  }
 }
 // controls-105 (Steve Dec 22, on 104: "turning speed knob while playing
 // bell has some weird artifacts tho. it gets loud and lower for a fraction
@@ -7575,6 +7610,7 @@ int main(){
   if(getenv("ONLY_C102S")){ Controls102Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C107")){ Controls107(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C105")){ Controls105(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C104M")){ Controls104Mip(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101")){ Controls101Cubic(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7722,6 +7758,7 @@ int main(){
   Controls101Cubic();
   Controls104Mip();
   Controls105();
+  Controls107();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();
