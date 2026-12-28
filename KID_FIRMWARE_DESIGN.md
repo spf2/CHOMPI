@@ -240,6 +240,12 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-109, held grain notes blend at each loop pass
+
+Steve, Dec 28, with 108 on the device: "i like how the guitar sounds on the low and high keys, but now i hear the attack when i try to sustain", then "Build 109".
+
+A held note keeps going on a loop of its tail that starts about 140 ms after the pick. On tape the loop's last 80 ms blend into its start, so each pass is smooth. In 108 the grains jumped straight back, so the brighter tone just after the pick came back at each pass and sounded like a fresh pluck. Now, over the loop's last 80 ms, each grain is joined by the same grain one loop back (the loop is cut where the waveform matches, so the two stay in phase) and the two cross over, as on tape. In the tests the tone jump at each pass on a note that darkens as it rings went from 9.9 dB to 2.2 dB (tape: 1.8 dB). Nothing else changes.
+
 ### controls-108, single notes play as grains on the keys
 
 Steve (Dec 26): "i recorded a distorted electric guitar. it didn't sound natural like the uke did when played across the chromatic keyboard."; "definitely the tone was off. i think the pitch was ok bit not 100% sure."; "Build 108". On tape, a key plays the sound faster or slower, so the amp and speaker's tone moves with the note. Sung takes (two notes or more) already played as grains (controls-80), which move only the note.

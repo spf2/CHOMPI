@@ -9234,7 +9234,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-108";
+    static constexpr const char* kKidFwTag = "controls-109";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10777,6 +10777,26 @@ private:
         if(v.sus && v.wrapped && v.sus_lev != 0.f)
             g.g *= expf(v.sus_lev * (v.sus_le - (float)c));
         g.half = 0;
+        // controls-109 (Steve Dec 28, 108 on the device: "now i hear the
+        // attack when i try to sustain"): held, the grains blend into the
+        // loop's start over its last xf frames, as tape does (SusRead), so
+        // each pass doesn't jump back onto the brighter part by the pick.
+        const double xs = (double)(v.sus_le - v.sus_xf);
+        if(v.sus && (v.held || v.sus_keep) && v.sus_xf > 0.f && t > xs && v.ngr < kKidGrains)
+        {
+            float a = (float)((t - xs) / (double)v.sus_xf);
+            a = a > 1.f ? 1.f : a;
+            // the same grain one loop back: the loop is cut where the
+            // waveform matches, so the two stay in phase
+            const int32_t c2 = c - (int32_t)lrintf(v.sus_le - v.sus_ls - v.sus_step);
+            KidVoice::Grain& h = v.gr[v.ngr++];
+            h = g;
+            h.src = c2 - pl;
+            h.g = spacing / (float)pr * a;
+            if(v.sus_lev != 0.f)
+                h.g *= expf(v.sus_lev * (v.sus_le - (float)c2));
+            g.g *= 1.f - a;
+        }
     }
     void RenderPsola(KidVoice& voice, float* l, float* r)
     {

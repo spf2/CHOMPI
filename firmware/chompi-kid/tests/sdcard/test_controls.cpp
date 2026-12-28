@@ -7164,6 +7164,40 @@ static void Controls108(){
     for(int i = 0; i < 4000 && !eng->SlotGrains(4); i++) Wait(1);
     Check(eng->SlotGrains(4), "kept on a key: its marks there too"); }
 }
+// controls-109 (Steve Dec 28, 108 on the device: "i like how the guitar
+// sounds on the low and high keys, but now i hear the attack when i try to
+// sustain"; "Build 109"): a held note played as grains blends into its
+// loop's start over the loop's last 80 ms, as on tape, so each pass doesn't
+// jump back onto the brighter tone near the pick.
+static float Morph109(uint64_t n){ const float t=(float)n/48000.f; const float t0=.3f; static double ph=0;
+  if(t<t0){ ph=0; return .003f*rnd(); } const float u=t-t0;
+  ph+=2*M_PI*220.0/48000.0; if(ph>2*M_PI) ph-=2*M_PI; const float p=(float)ph;
+  const float a2 = fmaxf(0.f, 1.f - u/2.2f); // bright by the pick, darker later
+  return .2f*fminf(u/.003f,1.f)*(sinf(p) + a2*sinf(2*p+.4f)) + .003f*rnd(); }
+static void Controls109(){
+  printf("--- controls-109: held grains blend at each loop pass ---\n");
+  PowerOn(false); RecordWith(Morph109, 2600); Wait(500);
+  for(int i=0;i<4000 && !eng->TempGrains();i++) Wait(1); for(int i=0;i<60;i++) Wait(20);
+  const KidSustain& su=eng->GetSustain(kKidNumSlots);
+  Check(eng->TempGrains() && su.ok && su.xf > 0.f, "a held note with grains and a blended tail loop");
+  double res[2]={0,0}, ref[2]={0,0}; int nw[2]={0,0};
+  for(int tape=0; tape<2; tape++){ if(tape) eng->temp_.marks_ok=0; Wait(50);
+    std::vector<float> o; cap=&o; Press(Key(12)); Wait(5); int vi=-1;
+    for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].held) vi=(int)i;
+    const bool gr = vi>=0 && eng->voices_[vi].psola; std::vector<int> wr; double last=-1;
+    for(int ms=0; ms<6000; ms++){ Wait(1); if(vi<0 || !eng->voices_[vi].active) break; const double p=eng->voices_[vi].pos; if(last>=0 && p<last-100) wr.push_back((int)o.size()); last=p; }
+    cap=nullptr; Release(Key(12)); Wait(2000); if(tape) eng->temp_.marks_ok=1;
+    Check(tape ? !gr : gr, tape ? "(tape, for comparison)" : "held: grains");
+    double best=0, f0=0; for(double f=100; f<1000; f+=1){ const double q=Goertzel(o,4800,8192,f); if(q>best){ best=q; f0=f; } }
+    if(Goertzel(o,4800,8192,f0/2) > .05*best) f0/=2;
+    std::vector<double> h2; for(size_t a=0; a+480<=o.size(); a+=480) h2.push_back(10*log10(Goertzel(o,a,480,2*f0)/(Goertzel(o,a,480,f0)+1e-30)+1e-30));
+    for(int w: wr){ const int k=w/480; if(k<8 || k+8>=(int)h2.size()) continue; nw[tape]++;
+      if(getenv("DUMP")){ printf("   pass:"); for(int j=k-12;j<k+6;j++) printf(" %.1f",h2[j]); printf("\n"); }
+      for(int j=k-6;j<k+6;j++) res[tape]=std::max(res[tape], fabs(h2[j+1]-h2[j])); }
+    for(size_t j=60; j+1<h2.size(); j++){ bool nearw=false; for(int w: wr) if(abs((int)j-w/480)<10) nearw=true; if(!nearw) ref[tape]=std::max(ref[tape], fabs(h2[j+1]-h2[j])); }
+    printf("  %s: f0 %.0f Hz, %d passes; biggest tone step near a pass %.1f dB (elsewhere %.1f dB)\n", gr?"grains":"tape", f0, nw[tape], res[tape], ref[tape]); }
+  Check(nw[0] >= 1 && res[0] < ref[0] + 1.5 && res[0] < res[1] + 1.5, "each pass blends in: no tone jump bigger than on tape");
+}
 // controls-107 (Steve Dec 26, George's first day: "he tries to restore
 // from dark keys and saves the current sound on all of them"; "once you
 // save something there's no need to save it again unless you change it";
@@ -7686,6 +7720,7 @@ int main(){
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_SR")){ SustainReal(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C109")){ Controls109(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C108")){ Controls108(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C107")){ Controls107(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C105")){ Controls105(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7837,6 +7872,7 @@ int main(){
   Controls105();
   Controls107();
   Controls108();
+  Controls109();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();
