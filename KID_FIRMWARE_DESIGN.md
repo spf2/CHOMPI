@@ -46,7 +46,7 @@ Hidden at boot (never exposed to the kid): CHOMPI + blue + yellow held = shippin
 
 ## 3. CHOMPI: the workbench
 
-CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or nothing. The knobs edit what's on CHOMPI; the keys play it in chromatic mode. A kept key is never edited in place: bring it to CHOMPI, change it, then write it back over the key with a 2 s hold. A quick tap on its own key saves any edit instead (controls-99): with only knob 1, the trims and fades or volume changed, only the settings file is written; with an effect, the dry take is kept and the wet copy written, as the hold does.
+CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or nothing. The knobs edit what's on CHOMPI; the keys play it in chromatic mode. A kept key is never edited in place: bring it to CHOMPI, change it, then write it back over the key with a 2 s hold. A quick tap on its own key brings its saved sound back and drops the edit (controls-111; controls-99's tap save is gone).
 
 **CHOMPI's light:** blue breathing slowly (about 2 s a breath) = a take not yet kept; solid blue = a sound that matches a key; dim blue (a quarter) = there's a sound, but the loop has the knobs; dark = empty; red = recording; blinking red = hands-free armed; crisp quick blink = the keys are open after a tap, with a sound a dark key would take (3 s).
 
@@ -71,10 +71,10 @@ CHOMPI holds one sound at a time: a new recording, a copy of a key's sound, or n
 ### One tap, then a key
 After one tap the keys with a sound light steady for 3 s, dim white (sound or loop), and the key the sound on CHOMPI came from full blue (controls-51, Steve Dec 14: "it should be blue among white"; "once we pick a color like blue for samples, we want to use it only for salience"). CHOMPI blinks crisp if it holds a sound. The controls-44 wink on the key saved last is gone. No other key blinks in those 3 s: in per-key mode the take's pad holds steady at full. Empty keys stay dark, even with a sound on CHOMPI (controls-50, Steve Dec 14: "i was expecting only keys with recordings to be lit"; the faint save glow read the same as a lit key on the device). A key pressed in those 3 s lights at once: a lit key goes to its own colour at full until 0.5 s, when a hold starts to drain it. Then the key decides:
 - **A dark key:** CHOMPI's sound is kept there at once. The blink runs from CHOMPI into the key, which fills with blue over 0.3 s as CHOMPI dims (the pour), then blinks until the card write is done. With CHOMPI empty, nothing happens and the key blinks amber twice. **The last dark key** blinks amber twice and keeps nothing: one key always stays empty, so 24 of the 25 keys hold sounds.
-- **A lit key, with a kept, unchanged sound on CHOMPI:** any press, short or long, brings the key's sound (controls-46, Steve Dec 13: "Sounds right"), so looking for a sound can't write over one.
+- **One rule for a lit key, whatever CHOMPI holds** (controls-111, Steve Dec 30: "the depends on what chompi holds seems way too complicated"; "Build 111"): a quick tap brings its sound, a 2 s hold puts CHOMPI's sound over it. controls-46's "an unchanged sound only brings" is gone.
 - **A lit key, let go within 0.5 s:** its sound (with its trims, pitch, fades, volume and speed) comes to CHOMPI; a blue blink runs from the key along the white keys to CHOMPI. It happens on the release, since a hold means something else. The key keeps its original until something is written over it.
 - **A green (loop) key, let go within 0.5 s:** the loop goes back into the looper (section 6); the blink runs to yellow.
-- **A lit key, held 2 s, while CHOMPI breathes** (a fresh take, or a brought sound changed with a knob): CHOMPI's sound goes over it. From 0.5 s the key's colour drains, then CHOMPI's pours in. Let go after the drain starts and it runs back, twice as fast, with nothing written and nothing brought. With CHOMPI empty, the hold clears the key (it drains over the 1.5 s).
+- **A lit key, held 2 s:** CHOMPI's sound goes over it, changed or not (an unchanged sound from another key is copied there). Its own key held 2 s saves an edit. In per-key, a pad's parked edits come back when it's played, then CHOMPI and a 2 s hold on it saves them. From 0.5 s the key's colour drains, then CHOMPI's pours in. Let go after the drain starts and it runs back, twice as fast, with nothing written and nothing brought. With CHOMPI empty, the hold clears the key (it drains over the 1.5 s).
 - **No key** (just the tap): CHOMPI's sound comes back under the knobs if the loop had them.
 - **Green** (an unsaved loop, CHOMPI's tap blinks green): what goes out is the loop instead (section 6). A dark key keeps it; its own key held 2 s takes the changed loop over it; any other lit key held 2 s is cleared, as with CHOMPI empty, so a loop never goes over another sound and a key can always be cleared (controls-83, Steve Dec 18: "i think we lost the ability to delete a sample b/c of the loop overloading"). A quick tap on a lit key still brings its sound.
 - After a keep, the sound stays on CHOMPI as that key's copy, so he can keep tweaking and write it back with a hold.
@@ -239,6 +239,13 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 # History
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
+
+### controls-111, a softer let-go, and one rule for a lit key after CHOMPI
+
+Steve Dec 30, on 110: "guitar dies after letting go", "maybe it could fade more like the default synth?", "the depends on what chompi holds seems way too complicated", then "Build 111".
+
+- A held sound let go fades at least as slowly as the synth's let-go (the synth's 0.12 s release, about half a second to 40 dB down) instead of the sound's own short decay. A long take or song stopped by a second press still stops quickly.
+- CHOMPI, then a lit key: a quick tap brings its sound and a 2 s hold puts CHOMPI's sound over it, every time. CHOMPI empty: the hold clears it. A tap on CHOMPI's own key drops an edit and brings the saved sound back; the hold saves it. Removed: controls-46's hold that only brought an unchanged sound, controls-99's tap save, controls-87's hold that saved a pad's parked edits without playing it first.
 
 ### controls-110, held guitar notes loop late, and a save that won't go to the card
 

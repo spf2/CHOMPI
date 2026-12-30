@@ -2819,7 +2819,7 @@ static void Controls41(){
     Wait(3000); const float* d2 = led_smt[KidPage::led_map[Key(9)]];
     Check(d2[0] + d2[1] + d2[2] == 0.f, "the pick window over, dark keys are dark again"); }
   Send(); Press(Key(2)); Wait(400);
-  Check(!page->store_pending_, "controls-46: CHOMPI holds a kept, unchanged sound: a lit key press just brings");
+  Check(page->store_pending_, "controls-111: a lit key pressed can be a hold, whatever CHOMPI holds");
   Release(Key(2)); Wait(500);
   Check(eng->GetTempOrigin() == 2 && eng->slots_[2].Length() == la, "and let go, it's a bring (nothing written)");
   // Three taps arm hands-free and leave CHOMPI as it was.
@@ -3667,17 +3667,22 @@ static void LiveNote43(){
 static float Frac(float x){ return x - floorf(x); }
 static float CircDist(float a, float b){ const float d = fabsf(Frac(a) - Frac(b)); return fminf(d, 1.f - d); }
 static void Controls46(){
-  printf("--- controls-46: holds over a lit key only write something new ---\n");
+  printf("--- controls-46/111: a 2 s hold over a lit key puts CHOMPI's sound there ---\n");
   PowerOn(false);
   Record(1300); KeepOn(2); Wait(500);
   Record(1600); KeepOn(4); Wait(500);
   const size_t l2 = eng->slots_[2].Length(), l4 = eng->slots_[4].Length();
   Check(l2 > 0 && l4 > 0 && l2 != l4, "two kept sounds");
   Check(!page->ChompiUnsaved(), "kept: CHOMPI doesn't breathe");
-  // A kept, unchanged sound on CHOMPI: a long press on a lit key brings.
-  KeepOver(2); Wait(500);
-  Check(eng->slots_[2].Length() == l2 && eng->GetTempOrigin() == 2 && !page->ChompiUnsaved(),
-        "a 2 s hold on a lit key, CHOMPI unchanged: it just brings, nothing written");
+  // controls-111: a kept, unchanged sound on CHOMPI goes over a lit key
+  // held 2 s too (one rule, whatever CHOMPI holds).
+  Record(1450); KeepOn(7); Wait(500); Check(eng->slots_[7].Length() > 0 && eng->slots_[7].Length() != l4, "a third kept sound");
+  Send(); Tap(Key(4)); Wait(500);
+  KeepOver(7); Wait(1500);
+  Check(eng->slots_[7].Length() == l4 && eng->slots_[2].Length() == l2 && !page->ChompiUnsaved(),
+        "a 2 s hold on a lit key, CHOMPI unchanged: CHOMPI's sound goes over it");
+  Send(); Tap(Key(2)); Wait(500);
+  Check(eng->GetTempOrigin() == 2 && eng->slots_[2].Length() == l2 && !page->ChompiUnsaved(), "a quick tap brings a key");
   // An edit makes it breathe; then a 2 s hold writes it back.
   Turn(2, -5); Wait(100);
   Check(page->ChompiUnsaved() && eng->TempEdited(), "a knob turn on a brought sound: CHOMPI breathes");
@@ -6059,58 +6064,44 @@ static void CloseFlashes(const float* y, int* flashes, int* lit){
   *flashes = 0; *lit = 0; bool was = false;
   for(int i = 0; i < 400; i++){ Wait(1); const bool w = WhiteY(y); if(w){ (*lit)++; if(!was) (*flashes)++; } was = w; }
 }
-// controls-99 (Steve Dec 21: "Yes, tap saves"): settings-only edits on
-// CHOMPI's own key save with a tap; new audio still needs the hold.
+// controls-111 (Steve Dec 30: "the depends on what chompi holds seems way
+// too complicated"; "Build 111"): a tap on a lit key always brings it, so a
+// tap on CHOMPI's own key drops an edit (controls-99's tap save is gone); the
+// 2 s hold saves it.
 static void TapSave(){
-  printf("--- controls-99: a tap saves settings-only edits to CHOMPI's own key ---\n");
+  printf("--- controls-111: a tap on CHOMPI's own key brings it back; the hold saves ---\n");
   PowerOn(false);
   Record(1300); KeepOn(2); Wait(500);
   const size_t l2 = eng->slots_[2].Length();
-  std::vector<int16_t> a2(eng->slots_[2].mem, eng->slots_[2].mem + l2 * 2);
-  f_unlink("kid_old.wav");
+  const float e0 = eng->slot_meta_[2].end_trim;
   Send(); Tap(Key(2)); Wait(500);
   Check(eng->GetTempOrigin() == 2 && !page->ChompiUnsaved() && page->store_blink_key_ < 0,
         "no change: a tap on CHOMPI's own key only brings it, no save blink");
   Turn(2, -5); Wait(100); // knob 3: the end trim
   const float st = eng->temp_meta_.end_trim;
-  Check(page->ChompiUnsaved() && fabsf(st - eng->slot_meta_[2].end_trim) > 1e-3f, "a trim edit: CHOMPI breathes");
-  Send(); Tap(Key(2)); Wait(20);
-  Check(page->store_blink_key_ == (int)Key(2), "a tap on its own key saves: the key blinks blue");
-  Wait(1500);
-  Check(!page->ChompiUnsaved() && fabsf(eng->slot_meta_[2].end_trim - st) < 1e-6f, "the trim is the key's now; CHOMPI stops breathing");
-  Check(!FileExists("kid_old.wav") && eng->slots_[2].Length() == l2
-        && std::equal(a2.begin(), a2.end(), eng->slots_[2].mem), "only the settings changed: no wav moved aside, same audio");
-  Turn(0, 3); Wait(100); // knob 1: speed
-  eng->SetTempVol(eng->GetTempVol() * .5f);
-  Wait(500); // knob 1 settles on its note
-  const float sk = eng->cur_settings_.speed_knob, vv = eng->GetTempVol();
-  Send(); Tap(Key(2)); Wait(1500);
-  Check(fabsf(eng->slot_meta_[2].settings.speed_knob - sk) < 1e-6f && fabsf(eng->slot_meta_[2].volume - vv) < 1e-6f
-        && !page->ChompiUnsaved() && !FileExists("kid_old.wav"), "knob 1 and volume save with a tap too");
-  Check(fabsf(sk - .5f) > 1e-3f, "(knob 1 really moved)");
+  Check(page->ChompiUnsaved() && fabsf(st - e0) > 1e-3f, "a trim edit: CHOMPI breathes");
+  Send(); Tap(Key(2)); Wait(1000);
+  Check(page->store_blink_key_ < 0 && !page->ChompiUnsaved() && eng->GetTempOrigin() == 2
+        && fabsf(eng->temp_meta_.end_trim - e0) < 1e-6f && fabsf(eng->slot_meta_[2].end_trim - e0) < 1e-6f,
+        "a tap on its own key: the edit is dropped, the key's saved sound is back on CHOMPI");
+  Turn(2, -5); Wait(100);
+  const float st2 = eng->temp_meta_.end_trim;
+  KeepOver(2); Wait(1500);
+  Check(!page->ChompiUnsaved() && fabsf(eng->slot_meta_[2].end_trim - st2) < 1e-6f && eng->slots_[2].Length() == l2,
+        "a 2 s hold on its own key saves the edit");
   Reboot(false); Wait(3000);
-  Check(fabsf(eng->slot_meta_[2].end_trim - st) < 1e-6f && fabsf(eng->slot_meta_[2].settings.speed_knob - sk) < 1e-6f
-        && fabsf(eng->slot_meta_[2].volume - vv) < 1e-6f, "after a power cycle the key keeps them");
-  // controls-99 (Steve: "the ux should be the same for fx as for other
-  // metadata"): an effect edit saves with the tap too, the dry take kept.
+  Check(fabsf(eng->slot_meta_[2].end_trim - st2) < 1e-6f, "after a power cycle the key keeps it");
+  // An effect: a tap drops it, the hold keeps it (dry take beside it).
   char dn[16]; KidEngine::SlotFile(2, "dry", dn, sizeof(dn));
   Send(); Tap(Key(2)); Wait(500);
   DialTo(0, .8f); eng->MarkTempEdited(); Wait(100);
   Check(page->ChompiUnsaved() && !FileExists(dn), "an effect on CHOMPI's copy: it breathes");
-  Send(); Tap(Key(2)); Wait(20);
-  Check(page->store_blink_key_ == (int)Key(2), "a tap on its own key saves the effect: the key blinks blue");
-  Wait(2500);
-  Check(!page->ChompiUnsaved() && FileExists("kid_old.wav") && FileExists(dn)
-        && !std::equal(a2.begin(), a2.end(), eng->slots_[2].mem), "the key plays the wet copy; the dry take is kept beside it");
-  // Brought back: CHOMPI holds the dry take; a trim edit saves with a tap.
-  f_unlink("kid_old.wav");
   Send(); Tap(Key(2)); Wait(1500);
-  Check(eng->GetTempOrigin() == 2 && !page->ChompiUnsaved(), "brought back unchanged: nothing to save");
-  Turn(2, -4); Wait(500);
-  Check(page->ChompiUnsaved(), "a trim edit on the dry take: it breathes");
-  Send(); Tap(Key(2)); Wait(2500);
-  Check(!page->ChompiUnsaved() && FileExists("kid_old.wav") && FileExists(dn), "a tap saves it, the dry take still kept");
-  // Another lit key: a tap still only brings it.
+  Check(!page->ChompiUnsaved() && !FileExists(dn), "a tap on its own key drops the effect too");
+  DialTo(0, .8f); eng->MarkTempEdited(); Wait(100);
+  KeepOver(2); Wait(2500);
+  Check(!page->ChompiUnsaved() && FileExists(dn), "the hold keeps the effect, the dry take beside it");
+  // Another lit key: a tap only brings it.
   Record(1100); KeepOn(4); Wait(500);
   Send(); Tap(Key(2)); Wait(500);
   Turn(2, -3); Wait(300);
@@ -7177,6 +7168,22 @@ static float Dark110(uint64_t n){ const float t=(float)n/48000.f; const float t0
   float x=0.f, e=0.f; for(int h=1;h<=16;h++){ const float a=expf(-u*.1f*(h-1))/h; x+=a*sinf(h*p+.3f*h); e+=a*a; }
   return .25f*fminf(u/.003f,1.f)*x/sqrtf(e) + .003f*rnd(); }
 static double Bright110(const std::vector<float>& o, size_t a, size_t n){ double e=0,d=0; for(size_t i=a+1;i<a+n && i<o.size();i++){ e+=o[i]*o[i]; const double q=o[i]-o[i-1]; d+=q*q; } return 10*log10(d/(e+1e-20)+1e-20); }
+// controls-111 (Steve Dec 30: "guitar dies after letting go"; "maybe it
+// could fade more like the default synth?"; "Build 111"): a held sound let
+// go fades out at least as softly as the synth's let-go.
+static void Controls111(){
+  printf("--- controls-111: let go of a held sound, it fades like the synth ---\n");
+  PowerOn(false); RecordWith(Dark110, 5500); Wait(500);
+  for(int i=0;i<6000 && !eng->TempGrains();i++) Wait(1); for(int i=0;i<100;i++) Wait(20);
+  double t40[2] = {-1, -1};
+  for(int k=0;k<2;k++){ // k 0: the held sound; k 1: the theremin, for comparison
+    if(k==1){ Wait(450); Tap(CHOMPI); Tap(CHOMPI); Wait(450); }
+    std::vector<float> o; cap=&o; Press(Key(12)); Wait(7000); const size_t rel=o.size(); Release(Key(12)); Wait(2000); cap=nullptr;
+    double e=0; for(size_t i=rel-4800;i<rel;i++) e+=o[i]*o[i]; const double ref=10*log10(e/4800+1e-12);
+    for(size_t a=rel;a+480<=o.size();a+=480){ double q=0; for(size_t i=a;i<a+480;i++) q+=o[i]*o[i]; if(10*log10(q/480+1e-12) < ref-40){ t40[k]=(a-rel)/48000.0; break; } } }
+  printf("  let go after 7 s: 40 dB down in %.2f s (theremin %.2f s)\n", t40[0], t40[1]);
+  Check(t40[0] > .45 && t40[0] < 1.0 && fabs(t40[0]-t40[1]) < .15, "a held sound let go fades out as softly as the synth (about half a second)");
+}
 // controls-110 (Steve Dec 29: "once i save it, it offers another breathing
 // blue key to save it to", and the key had blinked red): a card error is
 // tried again before a save counts as failed; a save that still fails
@@ -7743,9 +7750,11 @@ static void Controls87Focus(){
   // The card still has pad 2 as saved.
   eng->SaveSlotMeta();
   Check(eng->meta_buf_.slots[1].start_trim == o1, "the card keeps pad 2 as saved");
-  // Save pad 2 from out of focus: CHOMPI, then hold it 2 s.
+  // controls-111: save pad 2's edit: play it (on CHOMPI, its edit back),
+  // then CHOMPI and hold it 2 s.
   Press(Key(2)); Wait(40); Release(Key(2)); Wait(300);
   Check(eng->GetTempOrigin() == 2, "pad 3 played: on CHOMPI");
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(300);
   KeepOver(1); Wait(2500);
   printf("  pad 2 trim %.4f (edit %.4f), pending %d\n", eng->GetSlotTrimStart(1), t1, (int)eng->SlotPending(1));
   Check(!eng->SlotPending(1) && fabsf(eng->GetSlotTrimStart(1) - t1) < 1e-6f && eng->slots_[1].Length() > 0, "CHOMPI, then hold pad 2: its own edit is saved");
@@ -7813,6 +7822,8 @@ int main(){
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_SR")){ SustainReal(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C46")){ Controls46(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C111")){ Controls111(); TapSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C110S")){ Controls110Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C110")){ Controls110(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C109")){ Controls109(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7967,7 +7978,7 @@ int main(){
   Controls105();
   Controls107();
   Controls108();
-  Controls109(); Controls110(); Controls110Save();
+  Controls109(); Controls110(); Controls110Save(); Controls111();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();

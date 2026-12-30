@@ -557,6 +557,7 @@ struct KidVoice
     uint8_t ngr = 0;
     float lvl = 0.f;      // controls-80: how loud it plays (its key's light)
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
+    bool soft_rel = false; // controls-111: let go of a held sound: the synth's fade
     float sus_ph = 0.f; // controls-78: the right side's swing
     float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
     bool looping = false; // loop-sourced slot: loops; re-press stops it
@@ -2026,6 +2027,9 @@ public:
     {
         return temp_waiting_ && temp_origin_ == s && !FocusBusy();
     }
+    // controls-111: a tap on CHOMPI's own key: its edit is dropped, so the
+    // bring that follows copies the key's saved sound back.
+    void DropEdit(int s) { temp_edited_ = false; Unpend(s); }
     void Unpend(int s)
     {
         KidPendEdit& p = pend_[s];
@@ -9320,7 +9324,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-110";
+    static constexpr const char* kKidFwTag = "controls-111";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10106,7 +10110,8 @@ public:
                 dec_sec = kSynthRel;
             }
             const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
-            const float r = voice.fast_release ? kKidFastReleaseSec : dec_sec;
+            const float r = voice.fast_release ? kKidFastReleaseSec
+                          : voice.soft_rel && dec_sec < kSynthRel ? kSynthRel : dec_sec;
             const float up_coef = 1.f - expf(-1.f / (a * sr_));
             const float dn_coef = 1.f - expf(-1.f / (r * sr_));
             // One-shot end fade, in source frames (live: follows knob 3),
@@ -11382,6 +11387,7 @@ private:
             {
                 voices_[i].key = -1;
                 voices_[i].held = false;
+                voices_[i].soft_rel = false; // a stop, not a let-go
                 voices_[i].env_target = 0.f;
                 if(stream_ch >= 0)
                     MarkStreamClosing(stream_ch);
@@ -11510,6 +11516,7 @@ private:
         voice.oneshot = false;
         voice.looping = false;
         voice.fast_release = false;
+        voice.soft_rel = false;
         voice.tmul = 1.f;
         voice.src_gen = 0;
         voice.tail_frames = 0.f;
@@ -11719,6 +11726,10 @@ private:
             if(v.active && v.key == key && v.oneshot && v.held)
             {
                 v.held = false;
+                // controls-111 (Steve Dec 30: "guitar dies after letting
+                // go"; "maybe it could fade more like the default synth?";
+                // "Build 111"): it fades out at least as softly as the synth.
+                v.soft_rel = true;
                 // Let go inside the first pass's end fade: the tail gain
                 // would jump in; fade from here with the decay instead.
                 const float remaining = (float)((v.speed >= 0.f || v.psola)

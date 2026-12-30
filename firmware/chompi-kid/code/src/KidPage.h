@@ -570,32 +570,16 @@ namespace chompi
                         if(pick_mode_ == PickMode::BRING)
                         {
                             // controls-41: one CHOMPI tap, then the key
-                            // says what. A lit key brings on a quick tap
-                            // (KeyTap), so a 2 s hold can still write over
-                            // it.
-                            // controls-46 (Steve: "Sounds right"): with a
-                            // kept, unchanged sound on CHOMPI, any press on a
-                            // lit key, short or long, just brings its sound:
-                            // looking for a sound can't write over one.
-                            // controls-87: a pad with edits of its own kept in
-                            // RAM isn't just looked at: held 2 s, it saves them.
-                            const bool own = engine_->GetPerKeyMode() && engine_->SlotPending(slot)
-                                             && engine_->GetTempOrigin() != slot;
-                            if(engine_->SlotHasRecording(slot) && CanKeep() && !ChompiUnsaved() && !own)
-                            {
-                                KeyTap(slot, (int)buttonID);
-                                return true;
-                            }
+                            // says what. controls-111 (Steve Dec 30: "the
+                            // depends on what chompi holds seems way too
+                            // complicated"; "Build 111"): one rule for a lit
+                            // key, whatever CHOMPI holds: a quick tap brings
+                            // its sound (KeyTap, on the release), a 2 s hold
+                            // puts CHOMPI's sound over it (CHOMPI empty: it's
+                            // cleared). The drain starts only once it can't
+                            // be a tap.
                             if(engine_->SlotHasRecording(slot))
                             {
-                                // controls-87: its own edits come to CHOMPI
-                                // first, so the hold saves them onto it.
-                                store_focus_ = own && engine_->RequestFocus(slot);
-                                // A lit key: let go quickly and its sound
-                                // comes here (KeyTap on the release); hold
-                                // 2 s and CHOMPI's sound goes over it (or,
-                                // CHOMPI empty, it's cleared). The drain
-                                // starts only once it can't be a tap.
                                 store_pending_ = true;
                                 store_bring_ = true;
                                 store_key_ = (int)buttonID;
@@ -626,7 +610,6 @@ namespace chompi
                         if(engine_->SlotHasRecording(slot) && !own_key)
                         {
                             store_pending_ = true;
-                            store_focus_ = false;
                             store_bring_ = true;
                             store_key_ = (int)buttonID;
                             store_slot_ = slot;
@@ -654,7 +637,6 @@ namespace chompi
                             // only a 2 s hold, which keeps the edited loop
                             // over it.
                             store_pending_ = true;
-                            store_focus_ = false;
                             store_bring_ = send_loop_ && slot != engine_->GetLoopPad();
                             store_key_ = (int)buttonID;
                             store_slot_ = slot;
@@ -2322,7 +2304,6 @@ namespace chompi
                 return;
             }
             store_pending_ = true;
-            store_focus_ = false;
             store_bring_ = true;
             store_lwin_ = true;
             store_key_ = key;
@@ -2617,17 +2598,6 @@ namespace chompi
             // sound; with CHOMPI empty the key is cleared. The key drains
             // (and fills) as it's held (ComposeLeds). The SD work runs in
             // the main loop (PollBeginStore).
-            // controls-87: a hold saving a pad's own edits waits for them
-            // to be on CHOMPI (and its dry take read back); a second at most.
-            const bool focus_wait = store_pending_ && store_focus_
-                && !engine_->FocusSettled(store_slot_)
-                && now - store_key_time_ < kClearHoldMs + kFocusWaitMs;
-            if(store_pending_ && store_focus_ && !focus_wait
-               && !engine_->FocusSettled(store_slot_) && now - store_key_time_ >= kClearHoldMs)
-            {
-                store_pending_ = false; // it never got there: nothing saved
-                store_key_ = -1;
-            }
             if(store_pending_ && store_lwin_ && now - store_key_time_ >= kClearHoldMs)
             {
                 // controls-89: a loop slot held 2 s: the loop goes over it,
@@ -2649,7 +2619,7 @@ namespace chompi
                 store_lwin_ = false;
                 store_key_ = -1;
             }
-            if(store_pending_ && !focus_wait && now - store_key_time_ >= kClearHoldMs)
+            if(store_pending_ && now - store_key_time_ >= kClearHoldMs)
             {
                 if(store_keep_ && (store_loop_ ? LoopCanGo() : CanKeep()))
                 {
@@ -2855,37 +2825,19 @@ namespace chompi
             // empty it), so only a lit key gets here.
             if(!engine_->SlotHasRecording(slot))
                 return;
-            // The key already on CHOMPI: keep the edits.
+            // The key already on CHOMPI: controls-111 (one rule: a tap
+            // brings the key's sound): an edit is dropped and the key's
+            // saved sound comes back (an edit is saved with the 2 s hold;
+            // controls-99's tap save is gone).
             if(engine_->GetTempOrigin() == slot)
             {
                 loop_picked_ = false;
-                // controls-99 (Steve Dec 21: "Yes, tap saves"): settings
-                // changed only, so the tap saves them (the settings file
-                // only); the key blinks blue as for any save, until the card
-                // has them.
-                if(engine_->TapSaveSettings(slot))
+                if(!ChompiUnsaved())
                 {
-                    store_blink_key_ = key;
-                    store_blink_loop_ = false;
-                    store_blink_start_ = now_;
-                    bring_key_ = -1;
+                    bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
                     return;
                 }
-                // controls-99 (Steve Dec 21: "the ux should be the same for
-                // fx as for other metadata"): an effect edit saves with the
-                // tap too, as the hold would: the dry take and knob 4's
-                // setting kept, the wet copy written for the key to play.
-                if(engine_->TapKeepOk(slot))
-                {
-                    engine_->RequestKeep(slot, false);
-                    store_blink_key_ = key;
-                    store_blink_loop_ = false;
-                    store_blink_start_ = now_;
-                    bring_key_ = -1;
-                    return;
-                }
-                bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
-                return;
+                engine_->DropEdit(slot);
             }
             loop_picked_ = false;
             if(engine_->LoadSlotToTemp(slot))
@@ -6012,9 +5964,7 @@ namespace chompi
 
         // Tap-CHOMPI + hold-a-key to store.
         bool store_pending_ = false;
-        bool store_focus_ = false;   // controls-87: the hold saves the pad's own edits
         uint32_t seen_focus_ = 0;    // controls-87
-        static const uint32_t kFocusWaitMs = 1000;
         int store_key_ = -1;  // SwId of the destination key
         int store_slot_ = -1; // slot (0..24) of the destination key
         uint32_t store_key_time_ = 0;
