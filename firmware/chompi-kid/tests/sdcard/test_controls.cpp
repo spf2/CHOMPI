@@ -7172,6 +7172,47 @@ static double Bright110(const std::vector<float>& o, size_t a, size_t n){ double
 // pad plays its own sound, and an edited one's copy fades softly.
 static float Pluck112(uint64_t n){ const float t = n / 48000.f; if(t < .05f) return 0.f;
   const float u = t - .05f; return .45f * expf(-1.4f * u) * (sinf(2*M_PI*196.f*u) + .3f * sinf(2*M_PI*392.f*u)); }
+static void PutFile(const char* n, const char* src){ FILE* f=fopen(src,"rb"); if(!f){ printf("  no %s\n",src); return; } std::vector<uint8_t> b; int c; while((c=fgetc(f))!=EOF) b.push_back((uint8_t)c); fclose(f);
+  FIL o; FRESULT r=f_open(&o,n,FA_WRITE|FA_CREATE_ALWAYS); static uint8_t chunk[4096]; size_t at=0; UINT w=0; FRESULT r2=FR_OK;
+  while(at<b.size() && r2==FR_OK){ size_t k=std::min(b.size()-at,sizeof chunk); memcpy(chunk,&b[at],k); r2=f_write(&o,chunk,(UINT)k,&w); at+=k; } f_close(&o); printf("  put %s %zu bytes r %d %d\n",n,b.size(),(int)r,(int)r2); }
+static void Probe112B(){
+  printf("--- probe: Steve's key_8_9, hit A a few times ---\n");
+  PowerOn(true);
+  RecordWith(Pluck112, 1300); Wait(300); KeepOn(2); Wait(3000); ClearWaiting(); Wait(500);
+  PutFile("key_8_9.wav", "/mnt/project-files/uploads/hearth/53080961-4ecd-4a8f-960f-578ff889a92f");
+  PutFile("key_8_9.dry", "/mnt/project-files/uploads/hearth/8f3833ee-e11e-4756-bc51-ba4ad9043205");
+  eng->load_exists_ |= 1u<<13; eng->load_slot_=13; eng->load_open_=false; for(int i=0;i<100000 && !eng->PollSlotLoad();i++){} 
+  printf("  has13 %d len %.2f dry %d\n", (int)eng->SlotHasRecording(13), eng->slots_[13].Length()/48000.0, (int)FileExists("key_8_9.dry"));
+  int A=-1, B=-1; for(int i=0;i<25;i++) if(eng->SlotHasRecording(i)){ printf("  slot %d len %.2f\n", i, eng->slots_[i].Length()/48000.0); if(eng->slots_[i].Length()>48000*3) A=i; else if(B<0) B=i; }
+  int gap = getenv("GAP") ? atoi(getenv("GAP")) : 700;
+  auto hit = [&](int k, int g){ std::vector<float> o; cap=&o; Press(Key(k)); Wait(getenv("HOLD")?atoi(getenv("HOLD")):60); Release(Key(k)); Wait(g); cap=nullptr;
+    auto db=[&](double a,double b){ size_t s0=(size_t)(a*48000), s1=std::min(o.size(),(size_t)(b*48000)); if(s1<=s0) return -999.0; double e=0; for(size_t i=s0;i<s1;i++) e+=o[i]*o[i]; return 10*log10(e/(s1-s0)+1e-12); };
+    int tmp=0, slot=0; for(auto& v: eng->voices_) if(v.active){ if(v.is_temp) tmp++; else slot++; }
+    printf("  hit %d: 0-.3 %.1f .3-.6 %.1f 1-1.5 %.1f 2-2.5 %.1f 3-3.4 %.1f | origin %d edited %d tlen %.2f vol t %.3f s %.3f | v temp %d slot %d\n", k, db(0,.3), db(.3,.6), db(1,1.5), db(2,2.5), db(3,3.4), eng->GetTempOrigin(), (int)eng->temp_edited_, eng->temp_.Length()/48000.0, eng->temp_meta_.volume, eng->slot_meta_[k].volume, tmp, slot); };
+  hit(A, 3500);
+  for(int i=0;i<4;i++) hit(A, gap);
+  hit(A, 3500);
+  hit(B, 1500);
+  hit(A, 3500);
+}
+static void Probe112A(){
+  printf("--- probe: A A A on a pad with a baked effect ---\n");
+  PowerOn(true);
+  RecordWith(Pluck112, 1500); Wait(300);
+  Turn(3, getenv("FXT") ? atoi(getenv("FXT")) : -90); Wait(500);
+  printf("  fx: echo %.2f rev %.2f filt %.2f\n", eng->GetFxAmount(kFxEcho), eng->GetFxAmount(kFxReverb), eng->GetFxAmount(kFxFilter));
+  KeepOn(0); Wait(4000);
+  Record(1300); KeepOn(1); Wait(2500);
+  ClearWaiting(); Wait(500);
+  printf("  pad 1 %.2f s\n", eng->slots_[0].Length()/48000.0);
+  auto hit = [&](int k, int gap){ std::vector<float> o; cap=&o; Press(Key(k)); Wait(40); Release(Key(k)); Wait(gap); cap=nullptr;
+    auto db=[&](double a,double b){ size_t s0=(size_t)(a*48000), s1=std::min(o.size(),(size_t)(b*48000)); double e=0; for(size_t i=s0;i<s1;i++) e+=o[i]*o[i]; return 10*log10(e/std::max<size_t>(1,s1-s0)+1e-12); };
+    int tmp=0, slot=0; for(auto& v: eng->voices_) if(v.active){ if(v.is_temp) tmp++; else slot++; }
+    printf("  hit pad %d: 0-.3 %.1f, .5-1 %.1f, 1-1.5 %.1f, 2-2.5 %.1f  (origin %d edited %d dry %d temp len %.2f, voices temp %d slot %d)\n", k+1, db(0,.3), db(.5,1), db(1,1.5), db(2,2.5), eng->GetTempOrigin(), (int)eng->temp_edited_, (int)eng->dry_loading_, eng->temp_.Length()/48000.0, tmp, slot); };
+  for(int i=0;i<4;i++) hit(0, 3000);
+  hit(1, 1500);
+  for(int i=0;i<2;i++) hit(0, 3000);
+}
 static void Controls112(){
   printf("--- controls-112: a tap rings on; an untouched pad keeps its own sound ---\n");
   PowerOn(false); RecordWith(Pluck112, 2000); Wait(500);
@@ -7541,38 +7582,74 @@ static void Controls100Layer(){
 // to get 4 beats on 4/4"; "Work out fixed bar", then "All three"): the first
 // take is always one bar of four clicks at the knob's tempo, from his first
 // hit; it closes on the fifth click. No beat guessing, no quiet-bar close.
+// controls-113 (Steve Dec 30, on 112: "there's no click", "i've never
+// plugged in headphones"; "i guess" to his four hits setting the beat):
+// his first four hits set the beat; the loop is one bar of it, closing
+// where his fifth hit would land. Uneven hits fall back to the knob.
+static size_t Take113(const std::vector<int>& at_ms, uint32_t* closed_ms = nullptr, bool* his = nullptr, float bpm = 100.f){
+  PowerOn(false);
+  eng->SetLoopBarsAuto(); eng->SetTempoBpm(bpm);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Wait(200);
+  const uint32_t t0 = daisy::System::GetNow();
+  int t = 0;
+  for(size_t i = 0; i < at_ms.size(); i++){
+    if(at_ms[i] > t){ Wait(at_ms[i] - t); t = at_ms[i]; }
+    if(i > 0 && !FirstTake()) break;
+    Press(Key(7 + (i % 3))); Wait(40); Release(Key(7 + (i % 3))); t += 40;
+  }
+  if(his) *his = eng->played_bf_ > 0;
+  for(int i = 0; i < 20000 && FirstTake(); i++) Wait(1);
+  if(his) *his = eng->played_bf_ > 0;
+  if(closed_ms) *closed_ms = daisy::System::GetNow() - t0;
+  Wait(500);
+  return eng->IsLoopPlaying() ? eng->loop_.Length() : 0;
+}
+static std::vector<int> Hits(std::initializer_list<int> g){ std::vector<int> v{0}; for(int x : g) v.push_back(v.back() + x); return v; }
 static void Controls98Loop(){
-  printf("--- controls-112: a new loop is one bar at the click's tempo ---\n");
-  const long bar = 4 * 28800; // 4 beats of the knob's 0.6 s
-  uint32_t ms = 0;
-  const int one[] = {0, 600, 1200, 1800};
-  size_t L = Take98(one, 4, 0, &ms);
-  printf("  one bar of notes: loop %.3f s, closed at %.2f s\n", L/48000.f, ms/1000.f);
-  Check(labs((long)L - bar) < 480, "a one-bar riff makes a 1-bar loop");
-  Check(ms > 2300 && ms < 2700, "it closes on the fifth click and plays at once");
-  const int two[] = {0, 600, 1200, 1800, 2400, 3000, 3600, 4200};
-  L = Take98(two, 8, 0, &ms);
-  printf("  two bars of notes: loop %.3f s, closed at %.2f s\n", L/48000.f, ms/1000.f);
-  Check(labs((long)L - bar) < 480, "playing on: still one bar");
-  const int held[] = {0};
-  L = Take98(held, 1, 3200);
-  printf("  one key held 3.2 s: loop %.3f s\n", L/48000.f);
-  Check(labs((long)L - bar) < 480, "a key held over the bar line: still one bar");
-  const int odd[] = {0, 250, 900, 1000, 1700};
-  L = Take98(odd, 5, 0);
-  Check(labs((long)L - bar) < 480, "uneven hits: one bar at the click, not a guessed beat");
-  for(float bpm : {60.f, 140.f}){
-    PowerOn(false); eng->SetLoopBarsAuto(); eng->SetTempoBpm(bpm); Turn(2, -100);
-    Tap(LOOP); Wait(700);
-    const size_t c0 = eng->click_frame_;
-    Check(eng->GetLoopState() == KidLoopState::ARMED && c0 > 48 * 600, "armed: the click is already going");
-    Press(Key(7)); Wait(40); Release(Key(7)); Wait(5);
-    Check(eng->click_frame_ < 48 * 100, "the first hit starts the click again, on beat 1");
-    for(int i = 0; i < 20000 && FirstTake(); i++) Wait(1);
-    Wait(300);
-    const long want = (long)(4 * 60.f / bpm * 48000.f);
-    printf("  %.0f BPM: loop %.3f s (want %.3f)\n", bpm, eng->loop_.Length()/48000.f, want/48000.f);
-    Check(eng->IsLoopPlaying() && labs((long)eng->loop_.Length() - want) < 480, "one bar at the knob's tempo");
+  printf("--- controls-113: four hits set the beat; the loop is one bar of them ---\n");
+  uint32_t ms = 0; bool his = false;
+  for(int g : {300, 500, 800, 1200}){
+    std::vector<int> v = Hits({g, g, g, g, g, g});
+    size_t L = Take113(v, &ms, &his);
+    printf("  even hits %4d ms apart: loop %.3f s = %.2f hits, closed %.2f s after the first\n", g, L/48000.f, L/48000.f/(g/1000.f), ms/1000.f - .0f);
+    Check(his && labs((long)L - 4 * g * 48) < 480, "four even hits make a loop four hits long");
+  }
+  { size_t L = Take113(Hits({550, 450, 520}), &ms, &his);
+    Check(his && labs((long)L - 4 * 507 * 48) < 960, "a little uneven (450 to 550 ms): the beat is their average"); }
+  { size_t L = Take113(Hits({500, 500, 500}), &ms, &his);
+    Check(his && labs((long)L - 2000 * 48) < 480, "he stops after four: the loop still closes where the fifth would land");
+    Check(ms < 2300, "and plays at once (no quiet bar to wait out)"); }
+  { size_t L = Take113(Hits({250, 900, 100, 700}), &ms, &his, 100.f);
+    printf("  uneven hits: loop %.3f s, his beat %d\n", L/48000.f, (int)his);
+    Check(!his && L > 0 && L % (4 * 28800) == 0, "four uneven hits: whole bars at the knob's tempo"); }
+  { size_t L = Take113(Hits({600, 600}), &ms, &his, 100.f);
+    printf("  three hits then a pause: loop %.3f s, closed %.2f s\n", L/48000.f, ms/1000.f);
+    Check(!his && L == 4 * 28800, "three hits and a pause: a bar at the knob's tempo"); }
+  { std::vector<int> v = Hits({500, 500, 500, 500, 500, 500, 500});
+    size_t L = Take113(v, &ms, &his);
+    Check(his && labs((long)L - 2000 * 48) < 480, "playing on past four: still one bar of his beat"); }
+}
+// controls-113: how uneven can four hits be? Hits with a random spread,
+// as a kid or an adult taps.
+static void FourHitsSweep(){
+  printf("--- controls-113: four hits with a human spread ---\n");
+  uint32_t seed = 12345;
+  auto rnd = [&](){ seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; };
+  auto gauss = [&](){ float u = rnd() + 1e-6f, v = rnd(); return sqrtf(-2.f * logf(u)) * cosf(6.2831853f * v); };
+  for(float sd : {.05f, .10f, .15f, .20f, .30f}){
+    int took = 0, tries = 0; float worst = 0, sum = 0;
+    for(int beat : {350, 500, 750}){
+      for(int k = 0; k < 6; k++){
+        std::vector<int> v{0};
+        for(int i = 0; i < 6; i++) v.push_back(v.back() + (int)(beat * (1.f + sd * gauss())));
+        bool his = false; size_t L = Take113(v, nullptr, &his);
+        tries++;
+        if(his){ took++; const float e = fabsf(L / 48000.f / (4 * beat / 1000.f) - 1.f); sum += e; worst = fmaxf(worst, e); }
+      }
+    }
+    printf("  spread %2.0f%%: his beat %2d of %d, loop length off his tempo by %.0f%% on average, %.0f%% at worst\n",
+           sd * 100, took, tries, took ? 100 * sum / took : 0.f, 100 * worst);
   }
 }
 static void Controls97(){
@@ -7872,6 +7949,10 @@ int main(){
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_SR")){ SustainReal(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C46")){ Controls46(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
+  if(getenv("ONLY_C113")){ Controls98Loop(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("P112B")){ Probe112B(); return 0; }
+  if(getenv("P112A")){ Probe112A(); return 0; }
   if(getenv("ONLY_C112")){ Controls112(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C111")){ Controls111(); TapSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C110S")){ Controls110Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }

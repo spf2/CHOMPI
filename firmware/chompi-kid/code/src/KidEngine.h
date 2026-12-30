@@ -4483,6 +4483,7 @@ public:
         close_beat_found_ = false;
         onset_count_ = 0;
         played_n_ = 0;
+        four_uneven_ = false;
         played_bf_ = 0;
         rec_last_ = 0;
         key_last_ = 0;
@@ -4546,6 +4547,7 @@ public:
         const size_t len = loop_.Length();
         if(L == 0) return;
         const int n = onset_count_;
+#ifndef __arm__ // controls-113: the host tests' fixed bar count only (nothing on the device sets it)
         if(n != played_n_)
         {
             played_n_ = n;
@@ -4590,16 +4592,53 @@ public:
             auto_close_count_++;
             return;
         }
-        // controls-112 (Steve Dec 30: "i can't figure out what i'm
-        // supopsed to do to get 4 beats on 4/4"; "Work out fixed bar", then
-        // "All three"): the first take is always one bar of four clicks at
-        // the knob's tempo, from his first hit; it closes on the fifth
-        // click and plays at once. No beat guessing, no quiet-bar close.
-        L = 4 * bf;
-        if(L > loop_.capacity_frames) L = loop_.capacity_frames;
+#endif
+        // controls-113 (Steve Dec 30, on 112's click he couldn't hear: he
+        // plays on the speaker, never headphones; "i guess" to setting the
+        // tempo by playing): his first four hits set the beat. Their
+        // spacing (first to fourth, over three) is the beat, and the loop
+        // is one bar of four such beats from his first hit: it closes
+        // where his fifth hit would land and plays at once. Each gap may
+        // be up to kFourHitsSlack off that beat. Four uneven hits, or
+        // fewer than four then a pause, fall back to the purple knob's
+        // tempo: whole bars of it, closing at the next bar line.
+        const size_t kb = 4 * bf; // one bar at the knob's tempo
+        if(n >= 4 && played_bf_ == 0 && !four_uneven_)
+        {
+            const float b = (float)(onset_frames_[3] - onset_frames_[0]) / 3.f;
+            bool ok = b >= sr_ * kFourHitsMinBeat && b <= sr_ * kHisBeatMax;
+            for(int i = 1; i < 4 && ok; i++)
+            {
+                const float g = (float)(onset_frames_[i] - onset_frames_[i - 1]);
+                if(fabsf(g - b) > kFourHitsSlack * b) ok = false;
+            }
+            if(ok) played_bf_ = (size_t)(b + .5f);
+            else four_uneven_ = true;
+        }
+        if(played_bf_ > 0)
+        {
+            bf = played_bf_;
+            L = 4 * bf;
+            if(L > loop_.capacity_frames) L = loop_.capacity_frames;
+            if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
+            close_beat_found_ = true; // auto beat: on his beat
+            CloseLoopAt(len, L, bf);
+            auto_close_count_++;
+            return;
+        }
+        const size_t last = n > 0 ? onset_frames_[n - 1] : 0;
+        // Fewer than four hits: wait for the rest, unless he stopped.
+        if(!four_uneven_ && len < last + (size_t)(sr_ * kFourHitsWaitSec)) return;
+        if(kb == 0) return;
+        // The bars his hits fall in (what rang on past them folds over).
+        size_t bars = four_uneven_ ? (len + kb - 1) / kb : last / kb + 1;
+        if(bars < 1) bars = 1;
+        L = bars * kb;
+        if(L > loop_.capacity_frames) L = (loop_.capacity_frames / kb) * kb;
+        if(L == 0) L = loop_.capacity_frames;
         if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
-        close_beat_found_ = true; // auto beat: on the click's beat
-        CloseLoopAt(len, L, bf);
+        close_beat_found_ = true; // auto beat: on the knob's beat
+        CloseLoopAt(len, L, BeatFrames(tempo_bpm_));
         auto_close_count_++;
     }
     // controls-71: the beat the first take keeps so far (the metronome
@@ -4724,6 +4763,7 @@ public:
     // presses land to its grid (anchored on the first press); of the good
     // fits the LONGEST beat wins (a beat's halves fit too), then the beat
     // is fine-tuned to the presses by least squares.
+#ifndef __arm__ // controls-113: host tests only
     __attribute__((noinline)) float FindLoopPulse(size_t len)
     {
         const int n = onset_count_;
@@ -4795,6 +4835,7 @@ public:
         if(P < pmin * .9f || P > sr_ * 2.2f) return 0.f;
         return P;
     }
+#endif
     // ---- Auto beat (controls-31) ----
     // Steve: "fix a wobbly beat analogous to auto tune fixing a wobbly
     // note". When the first take closes, its audio is cut at each key
@@ -9328,7 +9369,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-112";
+    static constexpr const char* kKidFwTag = "controls-113";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10646,9 +10687,9 @@ public:
         // records, a soft tick in the headphones on every beat (a little
         // louder on beat 1 of each bar), so loops land on time. Headphones
         // only, after the recorder: it's never in the loop or line out.
-        // controls-112: from the yellow tap, so he hears the beat before
-        // his first hit (which starts it again, on beat 1).
-        if(loop_state_ == KidLoopState::RECORDING || loop_state_ == KidLoopState::ARMED)
+        // (controls-113: while recording only again; 112's count-in from
+        // the yellow tap went to headphones he never plugs in.)
+        if(loop_state_ == KidLoopState::RECORDING)
         {
             const size_t bf = BeatFrames(tempo_bpm_);
             for(size_t i = 0; i < size && bf > 0; i++)
@@ -13858,6 +13899,10 @@ private:
     volatile size_t close_len_ = 0; // >0: the ISR cuts the take to this
     size_t close_bf_ = 0;           // the beat the close chose
     int played_n_ = 0;              // controls-71: presses seen by the close
+    bool four_uneven_ = false;      // controls-113: his first four hits were uneven
+    static constexpr float kFourHitsSlack = .35f;    // controls-113: each gap within 35% of his beat
+    static constexpr float kFourHitsMinBeat = .18f;  // s: 333 BPM
+    static constexpr float kFourHitsWaitSec = 2.f;   // s: fewer than four hits, then this long, he stopped
     size_t played_bf_ = 0;          // controls-71: his steady beat, 0 if none
     size_t loop_bf_ = 0;            // the loop's beat, in frames
     size_t loop_blank_from_ = 0;    // fade the loop out from here once closed
