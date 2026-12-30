@@ -5478,7 +5478,7 @@ static void Controls81Save(){
   { const float* k = led_smt[KidPage::led_map[Key(5)]]; Check(k[1] > .9f && k[0] < .05f, "its loop's key green beside it"); }
   Wait(3500);
   // Both unsaved: the one worked on last.
-  Tap(LOOP); Wait(1200); Press(Key(15)); Wait(150); Release(Key(15)); Wait(6000);
+  Tap(LOOP); Wait(1200); Press(Key(15)); Wait(150); Release(Key(15)); Wait(9000); // controls-112: the tap rings on
   Check(eng->GetLoopLayerCount() == 3 && eng->LoopUnkept() && eng->TempWaiting() && page->loop_picked_, "(a layer: the loop changed, the knobs on it)");
   // Yellow in the loop's window only closes it.
   Wait(450); Tap(CHOMPI);
@@ -6408,8 +6408,8 @@ static void Controls91PadFx(){
   Check(echo > .3f && filt < .45f, "(pad 1 has an echo, pad 2 a filter)");
   for(int k = 2; k < 5; k++){ Press(Key(k)); Wait(40); Release(Key(k)); Wait(300); Turn(3, 60 + 5 * k); Wait(2500); }
   Press(Key(0)); Wait(40); Release(Key(0)); Wait(300);
-  Wait(14000);
-  printf("  chains after 14 s quiet: %d\n", eng->PadFxCount());
+  Wait(19000); // controls-112: a tap rings on a few seconds more
+  printf("  chains after 19 s quiet: %d\n", eng->PadFxCount());
   for(int c = 0; c < kKidPadFxChains; c++) if(eng->pfx_[c].slot >= 0) printf("   chain %d slot %d voices %d quiet %d pk %.5f warb %.3f lofi %.3f echo %.3f live %d\n", c, eng->pfx_[c].slot, eng->pfx_[c].voices, eng->pfx_[c].quiet, eng->pfx_[c].pk, eng->pfx_[c].cur[kFxWarble], eng->pfx_[c].cur[kFxLofi], eng->pfx_[c].cur[kFxEcho], eng->PadFxLiveSlot());
   for(auto& v: eng->voices_) if(v.active || v.env > .0005f) printf("   voice slot %d temp %d env %.4f tgt %.2f held %d key %d\n", v.slot, (int)v.is_temp, v.env, v.env_target, (int)v.held, eng->VoicePadKey(v));
   Check(eng->PadFxCount() == 0, "all quiet: no chain kept");
@@ -6427,7 +6427,7 @@ static void Controls91PadFx(){
   Check(eng->GetTempOrigin() == 1 && eng->GetFxAmount(kFxEcho) < .001f && !(eng->GetFxAmount(kFxFilter) > .499f),
         "knob 4 is pad 2's; a save of pad 2 bakes only pad 2's filter");
   Release(Key(1)); Release(Key(0));
-  Wait(14000);
+  Wait(19000); // controls-112
   Check(eng->PadFxCount() == 0, "once both stop and their echoes die out, their chains are let go");
   // First hits: wet from the very first note.
   Press(Key(0)); Wait(2);
@@ -6592,12 +6592,12 @@ static void Controls90LazyCopy(){
   // The first turn copies; a note ringing on CHOMPI goes on through it.
   const float st0 = eng->GetTempTrimStart();
   Press(Key(2)); Wait(80);
-  const bool ring0 = TempRinging();
+  const bool ring0 = SlotVoiceSounding(2); // controls-112: untouched, its own sound
   Turn(1, 8); Wait(60);
-  const bool ring1 = TempRinging();
+  const bool ring1 = SlotVoiceSounding(2);
   Check(eng->TempCopyCount() == c0 + 1 && !eng->TempAliased() && eng->temp_.mem != eng->slots_[2].mem,
         "the first turn copies it, once");
-  Check(ring0 && ring1, "the note ringing on CHOMPI goes on through the copy");
+  Check(ring0 && ring1, "the note ringing on pad 3 goes on through the copy");
   Release(Key(2)); Wait(300);
   Check(std::equal(a2.begin(), a2.end(), eng->temp_.mem) && eng->GetTempTrimStart() > st0 + .01f && eng->TempEdited(),
         "the copy is pad 3's sound, and the turn trims it");
@@ -6901,6 +6901,7 @@ static void LayerLoud(){
 static size_t Knocks4(int gap_ms, bool ring, float* beat_s){
   PowerOn(false);
   eng->SetLoopBarsAuto();
+  eng->SetTempoBpm(fminf(140.f, fmaxf(60.f, 60000.f / gap_ms))); // controls-112: the click sets the bar
   if(!ring) Turn(2, -100); // the synth short
   Tap(LOOP); Wait(200);
   for(int i = 0; i < 4; i++){ Press(Key(7)); Wait(40); Release(Key(7)); if(i < 3) Wait(gap_ms - 40); }
@@ -6914,18 +6915,13 @@ static size_t Knocks4(int gap_ms, bool ring, float* beat_s){
 // 4"; then the first loop setting the tempo, "sounds like what we want"):
 // four steady knocks, quick or slow, make one bar at his beat.
 static void KnockProbe(){
-  printf("--- controls-99: four knocks make one bar, at his tempo ---\n");
-  const int gaps[] = {250, 330, 400, 500, 600, 700, 800, 900, 1100};
-  bool all = true, beats = true;
+  printf("--- controls-112: four knocks with the click make one bar ---\n");
+  const int gaps[] = {500, 600, 700, 900};
+  bool all = true;
   for(int r = 0; r < 2; r++) for(int g : gaps){ float b = 0; const size_t L = Knocks4(g, r == 1, &b);
     printf("  knocks %4d ms apart, %s: loop %.2f s = %.2f knocks, beat %.3f s\n", g, r ? "ringing" : "short  ", L / 48000.f, L / 48000.f / (g / 1000.f), b);
-    if(fabsf(L / 48000.f / (g / 1000.f) - 4.f) > .05f) all = false;
-    if(fabsf(b - g / 1000.f) > .01f) beats = false; }
-  Check(all, "four knocks, 250 ms to 1.1 s apart, short or ringing: a loop four knocks long");
-  Check(beats, "the loop's beat is his knock");
-  Check(fabsf(eng->GetTempoBpm() - 60000.f / 1100.f) > 1.f && fabsf(eng->GetTempoBpm() - 60.f) < .01f, "the metronome follows (as near as the tempo knob reaches: 60 BPM)");
-  Knocks4(500, false, nullptr);
-  Check(fabsf(eng->GetTempoBpm() - 120.f) < .5f, "knocks at 120 BPM: the next count-in is 120 BPM");
+    if(fabsf(L / 48000.f / (g / 1000.f) - 4.f) > .05f) all = false; }
+  Check(all, "four knocks on the click, 60 to 120 BPM, short or ringing: a loop four knocks long");
 }
 // controls-100 (Steve Dec 22: "it took a few times to lay down a beat on top
 // of a first 1 measure beat. first time it left a gap in the first
@@ -6934,7 +6930,7 @@ static void KnockProbe(){
 static void WaitBefore(int ms){ // until ms before the loop's next bar line
   const double bar = (double)eng->loop_bf_ * 4; const double want = bar - ms * 48.0;
   for(int i = 0; i < 20000; i++){ double p = fmod(eng->loop_pos_ - (double)eng->loop_start_frame_, bar);
-    if(p >= want - 24 && p < want + 24) return; Wait(1); } }
+    double d = fmod(want - p + 2 * bar, bar); if(d < 48 || d > bar - 1) return; Wait(1); } } // controls-112: wraps at the bar line
 static int Beat100(int off_ms, int hold_last = 40, float decay = 0.f, uint32_t* open_ms = nullptr){
   Knocks4(500, false, nullptr);
   if(decay > 0.f) eng->temp_meta_.decay = decay;
@@ -7171,6 +7167,53 @@ static double Bright110(const std::vector<float>& o, size_t a, size_t n){ double
 // controls-111 (Steve Dec 30: "guitar dies after letting go"; "maybe it
 // could fade more like the default synth?"; "Build 111"): a held sound let
 // go fades out at least as softly as the synth's let-go.
+// controls-112 (Steve Dec 30: a quick tap "dies fast"; A A B cut A's ring
+// off; "All three"): a tapped note rings on past its recording, an untouched
+// pad plays its own sound, and an edited one's copy fades softly.
+static float Pluck112(uint64_t n){ const float t = n / 48000.f; if(t < .05f) return 0.f;
+  const float u = t - .05f; return .45f * expf(-1.4f * u) * (sinf(2*M_PI*196.f*u) + .3f * sinf(2*M_PI*392.f*u)); }
+static void Controls112(){
+  printf("--- controls-112: a tap rings on; an untouched pad keeps its own sound ---\n");
+  PowerOn(false); RecordWith(Pluck112, 2000); Wait(500);
+  for(int i = 0; i < 100; i++) Wait(20);
+  const double R = (eng->temp_.Length() * (1.0 - eng->GetTempTrimStart())) / 48000.0;
+  std::vector<float> o; cap = &o; Press(Key(12)); Wait(60); Release(Key(12)); Wait(8000); cap = nullptr;
+  auto db = [&](double a, double b){ size_t s0 = (size_t)(a * 48000), s1 = std::min(o.size(), (size_t)(b * 48000)); double e = 0; for(size_t i = s0; i < s1; i++) e += o[i] * o[i]; return 10 * log10(e / std::max<size_t>(1, s1 - s0) + 1e-12); };
+  const double pk = db(.0, .3), after = db(R + .3, R + .6), late = db(R + 4.5, R + 5.0);
+  printf("  take %.2f s: first 0.3 s %.1f dB, 0.3 s past its end %.1f dB, 4.5 s past %.1f dB\n", R, pk, after, late);
+  Check(after > pk - 45, "a quick tap rings on past the end of its recording");
+  Check(late < pk - 60, "and is gone a few seconds later");
+  // A drum: no ring.
+  PowerOn(false); RecordDrum(); Wait(500);
+  Press(Key(12)); Wait(60); Release(Key(12)); Wait(20);
+  bool ring = false; for(auto& v: eng->voices_) if(v.active && v.tap_ring) ring = true;
+  Check(!ring, "a drum hit plays as before");
+  // Per-key: A A B. Untouched, pad 1 plays its own sound; B cuts nothing.
+  PowerOn(true);
+  for(int k = 0; k < 3; k++){ Record(1300); KeepOn(k); Wait(2500); }
+  ClearWaiting(); Wait(300);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(150);
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(150);
+  bool tmp = false; for(auto& v: eng->voices_) if(v.active && v.is_temp) tmp = true;
+  Press(Key(1)); Wait(40); Release(Key(1)); Wait(60);
+  Check(!tmp && SlotVoiceRinging(0) && !PadCut(0), "A A B: pad 1 plays its own sound and rings on through pad 2");
+  Wait(2000);
+  // Edited: pad 1's copy fades softly when pad 2 takes the knobs.
+  Press(Key(0)); Wait(40); Release(Key(0)); Wait(400);
+  Turn(1, 8); Wait(300);
+  Press(Key(0)); Wait(150);
+  bool on = false; for(auto& v: eng->voices_) if(v.active && v.is_temp && v.env_target > 0.f) on = true;
+  Press(Key(1)); Wait(40);
+  float env = 0.f; bool fast = false;
+  for(auto& v: eng->voices_) if((v.active || v.env > .0005f) && (v.is_temp || v.slot == 0)){ env = fmaxf(env, v.env); fast |= v.fast_release; }
+  Release(Key(0)); Release(Key(1)); Wait(2000);
+  printf("  edited copy 40 ms after pad 2: env %.2f\n", env);
+  { KidVoice& v = eng->voices_[0]; v = KidVoice(); v.active = true; v.is_temp = true; v.env = 1.f; v.env_target = 1.f; v.oneshot = true; v.src = &eng->temp_; v.src_gen = eng->temp_.gen + 1; v.slot = -1;
+    eng->RetargetTempVoices(1); const bool soft = v.retemp_fade && !v.fast_release && v.env_target == 0.f; v = KidVoice();
+    Check(soft, "a copy note that can't move to its pad fades softly (60 ms), not the 4 ms cut"); }
+  Check(on && !fast && env > .2f, "an edited pad's note goes on (or fades softly) when another pad is played, no 4 ms cut");
+}
 static void Controls111(){
   printf("--- controls-111: let go of a held sound, it fades like the synth ---\n");
   PowerOn(false); RecordWith(Dark110, 5500); Wait(500);
@@ -7494,38 +7537,43 @@ static void Controls100Layer(){
   Check(open < 4300, "and it closes a bar after the beat, not two");
   Check(Beat100(20, 900) == 2, "a last key held over the bar line: 2 bars");
 }
+// controls-112 (Steve Dec 30: "i can't figure out what i'm supopsed to do
+// to get 4 beats on 4/4"; "Work out fixed bar", then "All three"): the first
+// take is always one bar of four clicks at the knob's tempo, from his first
+// hit; it closes on the fifth click. No beat guessing, no quiet-bar close.
 static void Controls98Loop(){
-  printf("--- controls-98: the first loop closes itself a quiet bar after he stops ---\n");
+  printf("--- controls-112: a new loop is one bar at the click's tempo ---\n");
   const long bar = 4 * 28800; // 4 beats of the knob's 0.6 s
   uint32_t ms = 0;
   const int one[] = {0, 600, 1200, 1800};
   size_t L = Take98(one, 4, 0, &ms);
   printf("  one bar of notes: loop %.3f s, closed at %.2f s\n", L/48000.f, ms/1000.f);
   Check(labs((long)L - bar) < 480, "a one-bar riff makes a 1-bar loop");
-  Check(ms > 4500 && ms < 5300, "it closes once a whole bar has gone by quiet");
+  Check(ms > 2300 && ms < 2700, "it closes on the fifth click and plays at once");
   const int two[] = {0, 600, 1200, 1800, 2400, 3000, 3600, 4200};
-  L = Take98(two, 8, 0);
-  printf("  two bars of notes: loop %.3f s\n", L/48000.f);
-  Check(labs((long)L - 2 * bar) < 480, "a two-bar melody makes a 2-bar loop");
-  const int three[] = {0, 600, 1200, 1800, 2400, 3000, 3600, 4200, 4800, 5400};
-  L = Take98(three, 10, 0);
-  printf("  into bar 3: loop %.3f s\n", L/48000.f);
-  Check(labs((long)L - 4 * bar) < 480, "into bar 3: rounded up to 4 bars");
-  int many[24]; for(int i = 0; i < 24; i++) many[i] = i * 600;
-  L = Take98(many, 24, 0);
-  printf("  playing on past 4 bars: loop %.3f s\n", L/48000.f);
-  Check(L > 0 && labs((long)L - 4 * bar) < 480, "playing on and on: 4 bars, the most");
+  L = Take98(two, 8, 0, &ms);
+  printf("  two bars of notes: loop %.3f s, closed at %.2f s\n", L/48000.f, ms/1000.f);
+  Check(labs((long)L - bar) < 480, "playing on: still one bar");
   const int held[] = {0};
   L = Take98(held, 1, 3200);
   printf("  one key held 3.2 s: loop %.3f s\n", L/48000.f);
-  Check(labs((long)L - 2 * bar) < 480, "a key held over the bar line keeps it open: 2 bars");
-  const int gap[] = {0, 600, 1200, 1800, 5600};
-  L = Take98(gap, 5, 0, &ms);
-  printf("  a bar-long pause: loop %.3f s, closed at %.2f s\n", L/48000.f, ms/1000.f);
-  Check(labs((long)L - bar) < 480, "a pause of a whole bar ends it: 1 bar, the press after the pause is played over it");
-  { const int16_t* m = eng->loop_.mem; long lit = 0;
-    for(size_t f = 0; f < (size_t)bar; f += 480) if(abs(m[f * 2]) > 300) lit++;
-    Check(lit > 0, "and the bar he played is in the loop"); }
+  Check(labs((long)L - bar) < 480, "a key held over the bar line: still one bar");
+  const int odd[] = {0, 250, 900, 1000, 1700};
+  L = Take98(odd, 5, 0);
+  Check(labs((long)L - bar) < 480, "uneven hits: one bar at the click, not a guessed beat");
+  for(float bpm : {60.f, 140.f}){
+    PowerOn(false); eng->SetLoopBarsAuto(); eng->SetTempoBpm(bpm); Turn(2, -100);
+    Tap(LOOP); Wait(700);
+    const size_t c0 = eng->click_frame_;
+    Check(eng->GetLoopState() == KidLoopState::ARMED && c0 > 48 * 600, "armed: the click is already going");
+    Press(Key(7)); Wait(40); Release(Key(7)); Wait(5);
+    Check(eng->click_frame_ < 48 * 100, "the first hit starts the click again, on beat 1");
+    for(int i = 0; i < 20000 && FirstTake(); i++) Wait(1);
+    Wait(300);
+    const long want = (long)(4 * 60.f / bpm * 48000.f);
+    printf("  %.0f BPM: loop %.3f s (want %.3f)\n", bpm, eng->loop_.Length()/48000.f, want/48000.f);
+    Check(eng->IsLoopPlaying() && labs((long)eng->loop_.Length() - want) < 480, "one bar at the knob's tempo");
+  }
 }
 static void Controls97(){
   printf("--- controls-97: every ringing note counts; a late block cuts the oldest ---\n");
@@ -7725,12 +7773,13 @@ static void Controls87Focus(){
   // Pad 1 held on CHOMPI's copy; pad 2 pressed: pad 1 sounds on, from its key.
   Wait(1500);
   Press(Key(0)); Wait(80);
-  bool on_temp = false; for(auto& v: eng->voices_) if(v.active && v.is_temp && v.env_target > 0.f) on_temp = true;
+  // controls-112: untouched, pad 1 plays its own saved sound.
+  bool on_temp = SlotVoiceSounding(0); for(auto& v: eng->voices_) if(v.active && v.is_temp && v.env_target > 0.f) on_temp = false;
   Press(Key(1)); Wait(60);
   const bool kept = SlotVoiceSounding(0);
   bool p2 = SlotVoiceSounding(1);
   Wait(200);
-  Check(on_temp && kept && p2, "pad 1 rings on CHOMPI's copy; pressing pad 2 cuts nothing (pad 1 goes on from its key)");
+  Check(on_temp && kept && p2, "pad 1 rings on its own sound; pressing pad 2 cuts nothing");
   Check(eng->GetTempOrigin() == 1 && SlotVoiceSounding(0), "pad 2 now on CHOMPI, pad 1 still sounding");
   Release(Key(0)); Release(Key(1)); Wait(1500);
   // Edit pad 2, play pad 1: pad 2 keeps its edit, and plays it.
@@ -7823,6 +7872,7 @@ int main(){
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_SR")){ SustainReal(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C46")){ Controls46(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C112")){ Controls112(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C111")){ Controls111(); TapSave(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C110S")){ Controls110Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C110")){ Controls110(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7978,7 +8028,7 @@ int main(){
   Controls105();
   Controls107();
   Controls108();
-  Controls109(); Controls110(); Controls110Save(); Controls111();
+  Controls109(); Controls110(); Controls110Save(); Controls111(); Controls112();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();

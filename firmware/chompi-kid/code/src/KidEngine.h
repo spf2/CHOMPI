@@ -155,6 +155,13 @@ static constexpr size_t kKidMaxPoly       = 12; // voices; was 7 — a kid
                                                    // bounds the summed mix.
 static constexpr size_t kKidDelayFrames   = 48000; // 1 s stereo delay line
 static constexpr float  kKidLoopSeamSec   = .003f; // held-key loop seam fade
+// controls-112 (Steve Dec 30: a quick tap "dies fast"; "All three"): a
+// tapped note rings on round its sustain loop at its own fade, and a sound
+// that doesn't fade by itself is gone (-30 dB) within this many seconds.
+static constexpr float  kKidTapRingSec    = 3.f;
+// controls-112: a note on CHOMPI's changed copy fades this fast (time
+// constant) when the focus moves to another pad, not the 4 ms cut.
+static constexpr float  kKidRetempFadeSec = .06f;
 // Held keys loop the whole trimmed sound, start to end, while the key is
 // down (controls-10, Dec 4, Steve: "held key loops whole sound", as TAPE
 // does with its auto-loop and sustain on). A quick tap plays it once.
@@ -558,6 +565,8 @@ struct KidVoice
     float lvl = 0.f;      // controls-80: how loud it plays (its key's light)
     bool sus_keep = false; // let go mid-loop: keep looping while it fades
     bool soft_rel = false; // controls-111: let go of a held sound: the synth's fade
+    bool tap_ring = false; // controls-112: a tap rings on past its recording
+    bool retemp_fade = false; // controls-112: CHOMPI's changed copy, left: a short soft fade
     float sus_ph = 0.f; // controls-78: the right side's swing
     float sus_mod = 0.f, sus_lpa = 1.f, sus_yl = 0.f, sus_yr = 0.f; // ramp in, darkening
     bool looping = false; // loop-sourced slot: loops; re-press stops it
@@ -1865,6 +1874,16 @@ public:
     // if i've returned to the same state"): it breathes only while what's
     // on CHOMPI differs from its key: turned back to the same click, or
     // tapped back to the key's own setting, it stops.
+    // controls-112 (Steve Dec 30: A A B cut A's ring off; "All three"):
+    // per-key, the pad CHOMPI's sound came from plays CHOMPI's copy only
+    // once it's been changed (a knob turned, or its volume); untouched, it
+    // plays its own saved sound, so playing another pad can't cut it.
+    inline bool PadPlaysCopy(int slot) const
+    {
+        if(temp_origin_ < 0) return slot == temp_pad_;
+        return slot == temp_origin_ && slot < (int)kKidNumSlots
+            && (temp_edited_ || fabsf(temp_meta_.volume - slot_meta_[slot].volume) > 1e-4f);
+    }
     inline bool TempEdited() const
     {
         return temp_waiting_ && temp_origin_ >= 0 && temp_edited_ && TempDiffers();
@@ -2209,7 +2228,7 @@ public:
             {
                 v.held = false;
                 v.env_target = 0.f;
-                v.fast_release = true;
+                v.retemp_fade = true; // controls-112: was the 4 ms cut
             }
         }
         retemp_ack_ = retemp_ack_ + 1;
@@ -4434,6 +4453,7 @@ public:
     {
         if(LoopLocked()) return; // controls-26: the loop is going to or from a key
         ResetLoopForNew();
+        click_frame_ = 0; // controls-112: the click starts at the yellow tap
         loop_state_ = KidLoopState::ARMED;
     }
     // controls-41 (Dec 8, Steve: "yes", to double tap = clear on every
@@ -4530,7 +4550,7 @@ public:
         {
             played_n_ = n;
             // A later stray press keeps the beat he already set up.
-            float P = n >= 4 ? FindLoopPulse(len) : 0.f;
+            float P = (n >= 4 && loop_bars_fixed_) ? FindLoopPulse(len) : 0.f; // controls-112: tests only
             // Steady means every press lands within 15% of a beat of the
             // grid, and the grid isn't much finer than his playing (at
             // most 2 grid beats per press), else any presses would fit.
@@ -4570,30 +4590,15 @@ public:
             auto_close_count_++;
             return;
         }
-        if(played_bf_ > 0) bf = played_bf_;
-        // controls-98 (Steve Dec 21: "i'd like to have the first be a
-        // single measure, and then to "do the right thing" when he plays a
-        // longer melody"; "first loop closes same way"): the first take
-        // closes like a layer. It runs until a whole bar has gone by with
-        // no key and no sound (a held or ringing note keeps it open), then
-        // it is the bars he played, rounded up to 1, 2 or 4 (loop_bars_
-        // is the most, 4 unless the buffer holds fewer at this beat).
-        const size_t bar = 4 * bf;
-        int maxb = (int)(loop_.capacity_frames / bar);
-        if(maxb > loop_bars_) maxb = loop_bars_;
-        maxb = maxb >= 4 ? 4 : (maxb >= 2 ? 2 : 1);
-        // controls-99: its length counts the bars he played keys in (a key
-        // held on counts); a sound ringing on past a bar line only keeps
-        // the take open, and rings over the start.
-        int kb = (int)(key_last_ / bar);
-        int pw = 1;
-        while(pw < kb + 1 && pw < maxb) pw *= 2;
-        int cb = (int)(rec_last_ / bar) + 2;
-        if(cb > maxb) cb = maxb;
-        if(cb < pw) cb = pw;
-        L = (size_t)pw * bar;
-        if(len + (size_t)(sr_ * kAutoCloseLeadSec) < (size_t)cb * bar) return;
-        close_beat_found_ = played_bf_ > 0; // auto beat: on his own beat
+        // controls-112 (Steve Dec 30: "i can't figure out what i'm
+        // supopsed to do to get 4 beats on 4/4"; "Work out fixed bar", then
+        // "All three"): the first take is always one bar of four clicks at
+        // the knob's tempo, from his first hit; it closes on the fifth
+        // click and plays at once. No beat guessing, no quiet-bar close.
+        L = 4 * bf;
+        if(L > loop_.capacity_frames) L = loop_.capacity_frames;
+        if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
+        close_beat_found_ = true; // auto beat: on the click's beat
         CloseLoopAt(len, L, bf);
         auto_close_count_++;
     }
@@ -7597,8 +7602,7 @@ public:
     {
         stream_open_failed_ = false;
         const int slot = GetSlotForKey(midi);
-        const bool temp_key = !per_key_mode_
-            || (temp_origin_ >= 0 ? slot == temp_origin_ : slot == temp_pad_);
+        const bool temp_key = !per_key_mode_ || PadPlaysCopy(slot);
         if(temp_waiting_ && !temp_.Empty() && temp_key)
             return TempLong() ? ClaimStreamFile(temp_file_, kKidTempTag) : -1;
         if(slot < 0 || slot >= (int)kKidNumSlots)
@@ -9324,7 +9328,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-111";
+    static constexpr const char* kKidFwTag = "controls-112";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -10111,6 +10115,7 @@ public:
             }
             const float a = (atk_sec <= 0.f) ? kKidAttackMinSec : atk_sec;
             const float r = voice.fast_release ? kKidFastReleaseSec
+                          : voice.retemp_fade ? kKidRetempFadeSec
                           : voice.soft_rel && dec_sec < kSynthRel ? kSynthRel : dec_sec;
             const float up_coef = 1.f - expf(-1.f / (a * sr_));
             const float dn_coef = 1.f - expf(-1.f / (r * sr_));
@@ -10168,11 +10173,15 @@ public:
             }
             // The held tail fades at the recording's own rate; when it
             // has faded away, the voice ends even with the key down.
-            if(voice.sus && voice.wrapped && voice.held)
+            if(voice.sus && voice.wrapped && (voice.held || voice.tap_ring))
             {
-                voice.sus_gain *= expf(voice.sus_lnk * (voice.psola ? 1.f : fabsf(voice.speed)) * (float)size);
+                float k = voice.sus_lnk * (voice.psola ? 1.f : fabsf(voice.speed));
+                if(voice.tap_ring)
+                    k = fminf(k, -3.5065579f / (kKidTapRingSec * sr_)); // ln(.03)
+                voice.sus_gain *= expf(k * (float)size);
                 if(voice.sus_gain < .03f)
                 {
+                    voice.tap_ring = false;
                     voice.held = false;
                     voice.sus_keep = true;
                     voice.env_target = 0.f;
@@ -10637,7 +10646,9 @@ public:
         // records, a soft tick in the headphones on every beat (a little
         // louder on beat 1 of each bar), so loops land on time. Headphones
         // only, after the recorder: it's never in the loop or line out.
-        if(loop_state_ == KidLoopState::RECORDING)
+        // controls-112: from the yellow tap, so he hears the beat before
+        // his first hit (which starts it again, on beat 1).
+        if(loop_state_ == KidLoopState::RECORDING || loop_state_ == KidLoopState::ARMED)
         {
             const size_t bf = BeatFrames(tempo_bpm_);
             for(size_t i = 0; i < size && bf > 0; i++)
@@ -11388,6 +11399,7 @@ private:
                 voices_[i].key = -1;
                 voices_[i].held = false;
                 voices_[i].soft_rel = false; // a stop, not a let-go
+                voices_[i].tap_ring = false;
                 voices_[i].env_target = 0.f;
                 if(stream_ch >= 0)
                     MarkStreamClosing(stream_ch);
@@ -11402,11 +11414,11 @@ private:
         const int pk_slot = GetSlotForKey(midi_note);
         // controls-87: while CHOMPI's sound changes hands (the focus moves
         // to another pad, or a dry take swaps in), nothing new starts on it.
-        const bool temp_key = TempOpen() && (!per_key_mode_
-            || (temp_origin_ >= 0 ? pk_slot == temp_origin_ : pk_slot == temp_pad_));
+        const bool temp_key = TempOpen() && (!per_key_mode_ || PadPlaysCopy(pk_slot));
         // controls-32: CHOMPI's sound is silent while its effect is baked
         // in (a moment, at a keep).
-        if(bake_kind_ == BakeKind::TEMP && temp_key)
+        if(bake_kind_ == BakeKind::TEMP && TempOpen() && (!per_key_mode_
+            || (temp_origin_ >= 0 ? pk_slot == temp_origin_ : pk_slot == temp_pad_)))
         {
             if(stream_ch >= 0)
                 MarkStreamClosing(stream_ch);
@@ -11517,6 +11529,8 @@ private:
         voice.looping = false;
         voice.fast_release = false;
         voice.soft_rel = false;
+        voice.tap_ring = false;
+        voice.retemp_fade = false;
         voice.tmul = 1.f;
         voice.src_gen = 0;
         voice.tail_frames = 0.f;
@@ -11745,6 +11759,14 @@ private:
                 }
                 else if(v.wrapped || remaining < v.tail_frames)
                     v.env_target = 0.f;
+                // controls-112: a tap (let go before its sustain loop):
+                // it plays on, then rings round that loop at its own fade
+                // instead of stopping where the recording ends.
+                else if(v.sus && v.stream_ch < 0 && (v.speed >= 0.f || v.psola))
+                {
+                    v.sus_keep = true;
+                    v.tap_ring = true;
+                }
             }
         }
     }
@@ -13766,7 +13788,7 @@ private:
     bool  temp_waiting_ = false;
     int   temp_origin_ = -1; // key copied onto CHOMPI to edit (controls-24)
     // controls-87: per-key focus.
-    static constexpr uint32_t kRetempTimeoutMs = 250;
+    static constexpr uint32_t kRetempTimeoutMs = 500; // controls-112: room for the soft fade
     KidPendEdit pend_[kKidNumSlots];
     volatile int tap_save_slot_ = -1; // controls-99: a tap save's settings, to the card
     volatile int focus_slot_ = -1;      // the pad the focus is moving to
