@@ -191,6 +191,7 @@ static constexpr float  kKidSusPluckDbS     = 3.f;  // faster than this = a pluc
 static constexpr float  kKidSusPluckFadeDbS = 6.f;  // controls-105: a held pluck fades this fast (was kKidSusPluckDbS, 3)
 static constexpr float  kKidSusPluckLoopSec = .8f;  // the stretch (found: 70-100% of it); controls-105 (was .3, Steve: "uke does indeed sound like an organ")
 static constexpr float  kKidSusPluckStep    = .2f;  // slide per pass, of the stretch
+static constexpr float  kKidSusHeldLoopSec  = 1.5f; // controls-110: a darkening held note loops at least its tail's last 1.5 s
 // controls-77 (Steve Dec 16, a held uke chord: "it makes a sample from a
 // uke sound like an organ, but organs have nicer harmonics", "i feel like
 // adding some variance to the harmonics? or slight misalignment?"): once a
@@ -549,6 +550,8 @@ struct KidVoice
     bool psola = false;
     float gr_next = 0.f;  // frames until the next grain starts
     uint32_t mk = 0;      // the mark at or before pos
+    int32_t gr_mofs = 0;  // controls-110: held, grains sit this far off the marks
+    bool gr_jump = false; //   since a loop pass, so they follow on from the blend
     struct Grain { int32_t src; int32_t lo, hi; float ph, inc_l, inc_r, g; uint8_t half; };
     Grain gr[kKidGrains];
     uint8_t ngr = 0;
@@ -2845,6 +2848,10 @@ public:
     }
     void PollTune()
     {
+        // controls-110 (Steve Dec 29: saves blinked red from 108 on, which
+        // first read a single note's pitch marks; "Build 110"): no note
+        // reading while a save goes to the card; it carries on after.
+        if(store_active_) return;
         if(tune_buf_ == nullptr)
         {
             // Next: CHOMPI's take first, then the keys in turn.
@@ -3889,7 +3896,7 @@ public:
         t1b -= (int32_t)(.03f * bps + .5f);
         if(t1b <= t0b)
             return;
-        const float T0 = (float)(s + t0b * B);
+        float T0 = (float)(s + t0b * B);
         const float T1 = (float)(s + t1b * B);
         // How the level moves across the tail: a straight line through
         // ln(level), so a slow swell or wobble doesn't throw it off.
@@ -3930,6 +3937,42 @@ public:
                 out->step = kKidSusPluckStep;
                 out->se = T1;
                 out->lnk = -kKidSusPluckFadeDbS * 0.11512925f / sr_; // controls-105
+            }
+            else
+            {
+                // controls-110 (Steve Dec 29, his electric guitar on 109:
+                // "i still hear the attack with electric guitar"): a note
+                // that keeps its level but darkens (a distorted guitar)
+                // looped from just after the pick to its end jumps back to
+                // the bright tone by the pick at each pass. Its loop starts
+                // where the tone is within 2 dB of the tail's end (upper
+                // against all, 20 ms), at the latest 1.5 s before the end;
+                // a steady tone (a sung note) keeps its long loop.
+                const int32_t Wb = (int32_t)(.02f * sr_);
+                auto tone = [&](int32_t a, float* d, float* en) {
+                    float sd = 0.f, se = 0.f;
+                    for(int32_t i = a; i < a + Wb; i++)
+                    {
+                        const float v = x(i), q = v - x(i - 1);
+                        sd += q * q;
+                        se += v * v;
+                    }
+                    *d = sd;
+                    *en = se + 1.f;
+                };
+                float d1, e1;
+                tone((int32_t)T1 - Wb, &d1, &e1);
+                const float lim = T1 - kKidSusHeldLoopSec * sr_;
+                while(T0 < lim)
+                {
+                    float d0, e0;
+                    tone((int32_t)T0, &d0, &e0);
+                    const float r = d0 * e1, q = d1 * e0;
+                    if(r <= 1.585f * q && r >= .631f * q)
+                        break;
+                    T0 += .05f * sr_;
+                }
+                avail = T1 - T0;
             }
             const float P = sr_ / key.f0;
             // Too short a steady part (a word that dies away fast, like
@@ -7891,13 +7934,36 @@ public:
         if(until) *until = store_result_until_;
         return store_result_;
     }
+    // controls-110 (Steve Dec 29: "once i save it, it offers another
+    // breathing blue key to save it to", and the key had blinked red): a
+    // key save's card error goes in kid_log.txt always, as the song's do.
+    KID_SMALL void SaveLog(const char* step, int fr)
+    {
+        snprintf(lt_log_, sizeof(lt_log_), "key %d save: %s failed, code %d, try %d\r\n",
+                 store_slot_ + 1, step, fr, store_tries_ + 1);
+        lt_log_tries_ = 20;
+        lt_log_at_ = daisy::System::GetNow();
+    }
+    // A fresh take that never reached the card leaves its dark key dark
+    // again: CHOMPI goes on breathing and offers that same key.
+    KID_SMALL void DropFailedKey()
+    {
+        if(!store_was_dark_ || store_kind_ != StoreKind::TEMP || store_slot_ != temp_origin_)
+            return;
+        SlotWillChange(store_slot_);
+        slots_[store_slot_].Clear();
+        slot_meta_[store_slot_] = KidSlotMeta();
+    }
     inline void SetStoreResult(StoreResult r, int slot, uint32_t until)
     {
         if(slot == loop_pad_) loop_pad_ = -1; // its key changed
         // controls-42: a take that didn't reach the card isn't saved, so
         // it goes on breathing on CHOMPI (the key keeps a RAM copy).
         if(r == StoreResult::FAIL && slot >= 0 && slot == temp_origin_)
-            temp_origin_ = -1; temp_edited_ = false;
+        {
+            temp_origin_ = -1;
+            temp_edited_ = false;
+        }
         store_result_ = r;
         store_result_slot_ = slot;
         store_result_until_ = until;
@@ -8007,6 +8073,8 @@ public:
         }
 
         StopAllVoices();
+        store_was_dark_ = !SlotHasRecording(slot); // controls-110
+        store_tries_ = 0;
         // Over a sound: its file is moved out of the way first.
         if(SlotHasRecording(slot))
             MoveSlotAside(slot);
@@ -8126,8 +8194,14 @@ public:
         SlotFile(slot, "wav", name, sizeof(name));
         strcpy(store_final_name_, name);
         store_t0_ = daisy::System::GetNow();
-        if(f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+        // controls-110: a card error is tried again, three times in all.
+        FRESULT ofr;
+        while((ofr = f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE)) != FR_OK && ++store_tries_ < 3)
+            SaveLog("open", ofr);
+        if(ofr != FR_OK)
         {
+            SaveLog("open", ofr);
+            DropFailedKey();
             lay_store_ = false;
             // The RAM copy (TEMP) already done; the slot plays fine, it just
             // won't survive a power cycle. Show it as a failure so the
@@ -8362,6 +8436,18 @@ public:
                 f_close(&store_file_);
                 char tmp[16];
                 SlotFile(store_slot_, "tmp", tmp, sizeof(tmp));
+                SaveLog("write", wr);
+                // controls-110: a card error starts the file again, three
+                // tries in all, before the save counts as failed.
+                if(!dry_writing_ && ++store_tries_ < 3
+                   && f_open(&store_file_, tmp, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
+                {
+                    WriteWavHeader(&store_file_, store_total_frames_);
+                    store_frames_written_ = 0;
+                    return false;
+                }
+                if(!dry_writing_)
+                    DropFailedKey();
                 f_unlink(tmp);
                 store_active_ = false;
                 store_kind_ = StoreKind::NONE;
@@ -9234,7 +9320,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-109";
+    static constexpr const char* kKidFwTag = "controls-110";
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -9306,7 +9392,8 @@ public:
     // Save now; on failure, retry from PollSaveMeta.
     bool SaveSlotMetaOrRetry()
     {
-        if(SaveSlotMeta())
+        // controls-110: three tries now before the save counts as failed.
+        if(SaveSlotMeta() || SaveSlotMeta() || SaveSlotMeta())
             return true;
         meta_retry_at_ = daisy::System::GetNow() + 2000;
         meta_retries_ = 1;
@@ -9455,11 +9542,12 @@ public:
         meta_fail_count_++;
         meta_fail_until_ = daisy::System::GetNow() + kFaultMs;
         if(meta_fail_until_ == 0) meta_fail_until_ = 1;
-        char line[96];
-        snprintf(line, sizeof(line), "save (%s): FAILED at %s, code %d (#%lu)\r\n",
+        // controls-110: in kid_log.txt always, once the card takes it.
+        snprintf(lt_log_, sizeof(lt_log_), "save (%s): FAILED at %s, code %d (#%lu)\r\n",
                  save_reason_ ? save_reason_ : "?", step, (int)fr,
                  (unsigned long)meta_fail_count_);
-        AppendLog(line);
+        lt_log_tries_ = 20;
+        lt_log_at_ = daisy::System::GetNow();
         return false;
     }
     // controls-92 (Steve Dec 20: "Add the logging"): how hard the audio
@@ -10731,6 +10819,11 @@ private:
     // pitch. The ratio is knob 1 times the key times the note's tuning,
     // backwards or not (a sung take always plays forwards).
     inline uint32_t MarkAt(const KidBuffer* b, uint32_t i) const { return b->marks[i] & kKidMarkFrame; }
+    // the mark nearest t, from i (the last at or before t)
+    inline uint32_t NearMark(const KidBuffer* b, uint32_t i, double t) const
+    {
+        return (i + 1 < b->nmarks && (double)MarkAt(b, i + 1) - t < t - (double)MarkAt(b, i)) ? i + 1 : i;
+    }
     void StartGrain(KidVoice& v, float ratio)
     {
         const KidBuffer* b = v.src;
@@ -10747,15 +10840,40 @@ private:
             v.mk = lo;
         }
         while(v.mk + 1 < n && (double)MarkAt(b, v.mk + 1) <= t) v.mk++;
-        uint32_t i = v.mk;
-        if(i + 1 < n && (double)MarkAt(b, i + 1) - t < t - (double)MarkAt(b, i)) i++;
-        const int32_t c = (int32_t)MarkAt(b, i);
-        int32_t pl = i > 0 ? c - (int32_t)MarkAt(b, i - 1) : -1;
-        int32_t pr = i + 1 < n ? (int32_t)MarkAt(b, i + 1) - c : -1;
+        uint32_t i = NearMark(b, v.mk, t);
+        const int32_t ci = (int32_t)MarkAt(b, i);
+        int32_t pl = i > 0 ? ci - (int32_t)MarkAt(b, i - 1) : -1;
+        int32_t pr = i + 1 < n ? (int32_t)MarkAt(b, i + 1) - ci : -1;
         if(pl < 0) pl = pr > 0 ? pr : kKidMarkUnv;
         if(pr < 0) pr = pl;
         pl = pl < 24 ? 24 : (pl > 1200 ? 1200 : pl);
         pr = pr < 24 ? 24 : (pr > 1200 ? 1200 : pr);
+        // controls-110: the loop length is a whole number of periods, but
+        // not of the marks there, so the first grains after a pass would
+        // land up to half a period off the blend's (a comb on the upper
+        // harmonics for a moment). They, and all after them, keep the
+        // blend's offset off the marks, less any whole period.
+        const int32_t Lr = (int32_t)lrintf(v.sus_le - v.sus_ls - v.sus_step);
+        if(v.gr_jump)
+        {
+            v.gr_jump = false;
+            uint32_t j = 0;
+            {
+                uint32_t lo = 0, hi = n;
+                const double u = t + (double)Lr;
+                while(hi - lo > 1)
+                {
+                    const uint32_t mid = (lo + hi) / 2;
+                    if((double)MarkAt(b, mid) <= u) lo = mid; else hi = mid;
+                }
+                j = NearMark(b, lo, u);
+            }
+            int32_t o = (int32_t)MarkAt(b, j) + v.gr_mofs - Lr - ci;
+            while(o > pr / 2) o -= pr;
+            while(o < -pr / 2) o += pr;
+            v.gr_mofs = o;
+        }
+        const int32_t c = ci + v.gr_mofs;
         const bool voiced = (b->marks[i] & kKidMarkVoiced) != 0;
         const float rt = voiced ? ratio : 1.f;
         const float spacing = (float)pr / rt;
@@ -10788,7 +10906,7 @@ private:
             a = a > 1.f ? 1.f : a;
             // the same grain one loop back: the loop is cut where the
             // waveform matches, so the two stay in phase
-            const int32_t c2 = c - (int32_t)lrintf(v.sus_le - v.sus_ls - v.sus_step);
+            const int32_t c2 = c - Lr;
             KidVoice::Grain& h = v.gr[v.ngr++];
             h = g;
             h.src = c2 - pl;
@@ -10892,6 +11010,7 @@ private:
             voice.sus_ls += st;
             voice.sus_le += st;
             voice.wrapped = true;
+            voice.gr_jump = true;
         }
         if(voice.oneshot && !voice.held && voice.pos >= end)
         {
@@ -11491,6 +11610,8 @@ private:
         voice.sus_keep = false;
         voice.sus_off = 0.f;
         voice.sus_gain = 1.f;
+        voice.gr_mofs = 0;
+        voice.gr_jump = false;
         SusVary(voice); // controls-77
         // The real-time sine is retired — empty slots now play the
         // pre-rendered default tone (above). A loop slot whose stream
@@ -13865,6 +13986,8 @@ private:
     char      store_final_name_[16] = {0};
     alignas(32) FIL store_file_; // padded: see KidStreamChannel::file
     KID_FIL_PAD(store_file_pad_);
+    uint8_t   store_tries_ = 0;      // controls-110: card tries this save
+    bool      store_was_dark_ = false; // controls-110: the key was empty
     // controls-26: a kept loop also writes its layers (kid_NN.lay) once
     // kid_NN.wav is done. The levels are written straight from the loop's
     // buffers, so the looper is locked (LoopLocked) until the file is done.

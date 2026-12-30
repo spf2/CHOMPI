@@ -7164,6 +7164,99 @@ static void Controls108(){
     for(int i = 0; i < 4000 && !eng->SlotGrains(4); i++) Wait(1);
     Check(eng->SlotGrains(4), "kept on a key: its marks there too"); }
 }
+// controls-110 (Steve Dec 29, on 109: "uke is fine, i still hear the attack
+// with electric guitar"; his take key_11: its level holds for 5 s while it
+// darkens): a held note that keeps its level loops the last part of its
+// tail where its tone has settled, so each pass doesn't jump back to the
+// bright tone by the pick (a steady tone keeps its long loop).
+static float Dark110(uint64_t n){ const float t=(float)n/48000.f; const float t0=.3f; static double ph=0;
+  if(t<t0){ ph=0; return .003f*rnd(); } const float u=t-t0;
+  ph+=2*M_PI*110.0/48000.0; if(ph>2*M_PI) ph-=2*M_PI; const float p=(float)ph;
+  // bright by the pick, its upper harmonics dying away over seconds while
+  // the level holds (an amp's compression), as in his guitar take
+  float x=0.f, e=0.f; for(int h=1;h<=16;h++){ const float a=expf(-u*.1f*(h-1))/h; x+=a*sinf(h*p+.3f*h); e+=a*a; }
+  return .25f*fminf(u/.003f,1.f)*x/sqrtf(e) + .003f*rnd(); }
+static double Bright110(const std::vector<float>& o, size_t a, size_t n){ double e=0,d=0; for(size_t i=a+1;i<a+n && i<o.size();i++){ e+=o[i]*o[i]; const double q=o[i]-o[i-1]; d+=q*q; } return 10*log10(d/(e+1e-20)+1e-20); }
+// controls-110 (Steve Dec 29: "once i save it, it offers another breathing
+// blue key to save it to", and the key had blinked red): a card error is
+// tried again before a save counts as failed; a save that still fails
+// leaves its dark key dark, and CHOMPI offers that same key again.
+static void Controls110Save(){
+  printf("--- controls-110: a card error on a save ---\n");
+  { // No note reading while a save goes to the card (108 read every note take then).
+    PowerOn(false); in_gen=Dark110; in_n=0; Press(CHOMPI); Wait(5500); Release(CHOMPI); in_gen=nullptr; Wait(20);
+    Press(CHOMPI); Wait(40); Release(CHOMPI); Wait(40); const int k=page->PreviewPad();
+    const bool reading = !eng->TempGrains();
+    Press(Key(k)); int steps=0, moved=0;
+    for(int i=0;i<3000;i++){ const bool st=eng->store_active_; const size_t w=eng->tune_w_; const bool mk=eng->tune_mk_on_; const int64_t cur=eng->tune_mk_cur_;
+      Ms(); if(st && eng->store_active_){ steps++; if(eng->tune_w_!=w || eng->tune_mk_on_!=mk || eng->tune_mk_cur_!=cur) moved++; } }
+    Release(Key(k));
+    for(int i=0;i<6000 && !eng->TempGrains();i++) Wait(1);
+    printf("  reading at save %d, %d ms writing, reading moved in %d, done after %d\n",(int)reading,steps,moved,(int)eng->TempGrains());
+    Check(reading && steps > 0 && moved == 0 && eng->SlotHasRecording(k) && eng->TempGrains(), "the note reading waits while a save is written, and carries on after");
+  }
+  for(int pk = 0; pk < 2; pk++){
+    const char* m = pk ? "per-key" : "chromatic";
+    char what[200];
+    // One bad write, then the card recovers: the save lands.
+    PowerOn(pk == 1);
+    Record(1500); Wait(1500); Tap(CHOMPI); Wait(100);
+    int k = page->PreviewPad();
+    g_fail_next_writes = 1; Tap(Key(k)); Wait(3000); g_fail_next_writes = 0;
+    snprintf(what, sizeof(what), "%s: one card error, the save is tried again and lands (key holds it, nothing left unsaved)", m);
+    Check(k >= 0 && eng->SlotHasRecording(k) && eng->GetTempOrigin() == k && !page->TakeUnsaved(), what);
+    // Two bad writes in a row: still lands on the third try.
+    PowerOn(pk == 1);
+    Record(1500); Wait(1500); Tap(CHOMPI); Wait(100);
+    k = page->PreviewPad();
+    g_fail_next_writes = 2; Tap(Key(k)); Wait(3000); g_fail_next_writes = 0;
+    snprintf(what, sizeof(what), "%s: two card errors in a row, the save still lands", m);
+    Check(k >= 0 && eng->SlotHasRecording(k) && eng->GetTempOrigin() == k && !page->TakeUnsaved(), what);
+    // The card keeps failing: the key blinks red, goes dark again, and is
+    // the key CHOMPI offers next, with no other key breathing.
+    PowerOn(pk == 1);
+    Record(1500); Wait(1500); Tap(CHOMPI); Wait(100);
+    k = page->PreviewPad();
+    g_fail_writes = true; Tap(Key(k));
+    const float* f = led_smt[KidPage::led_map[Key(k)]];
+    int red = 0, other = 0;
+    for(int t = 0; t < 1000; t += 20){ Wait(20); if(RedOnly(f)) red++;
+      for(int j = 0; j < 25; j++){ if(j == k) continue; const float* c = led_smt[KidPage::led_map[Key(j)]]; if(c[2] > .3f && c[0] < .2f) other++; } }
+    g_fail_writes = false; Wait(3000);
+    snprintf(what, sizeof(what), "%s: a save the card won't take blinks red on its key, and no other key breathes blue meanwhile", m);
+    Check(red > 5 && other == 0, what);
+    snprintf(what, sizeof(what), "%s: afterwards the key is dark again and the take is still unsaved on CHOMPI", m);
+    Check(!eng->SlotHasRecording(k) && eng->TempWaiting() && eng->GetTempOrigin() < 0 && page->TakeUnsaved(), what);
+    Tap(CHOMPI); Wait(100);
+    snprintf(what, sizeof(what), "%s: CHOMPI offers that same key again", m);
+    Check(page->PreviewPad() == k, what);
+    Tap(Key(k)); Wait(3000);
+    snprintf(what, sizeof(what), "%s: and with the card back, saving there lands", m);
+    Check(eng->SlotHasRecording(k) && eng->GetTempOrigin() == k && !page->TakeUnsaved(), what);
+  }
+}
+
+static void Controls110(){
+  printf("--- controls-110: a steady held note loops its settled tail ---\n");
+  PowerOn(false); RecordWith(Dark110, 5500); Wait(500);
+  for(int i=0;i<6000 && !eng->TempGrains();i++) Wait(1); for(int i=0;i<100;i++) Wait(20);
+  const KidSustain& su=eng->GetSustain(kKidNumSlots);
+  const float L = (su.le - su.ls) / 48000.f;
+  printf("  loop %.2f s from %.2f s into the take, ending %.2f s before its end; slide %.0f\n", L, (su.ls - su.s) / 48000.f, (su.e - su.le) / 48000.f, su.step);
+  Check(eng->TempGrains() && su.ok && su.step == 0.f && L <= 2.5f && L >= 1.0f, "a note that darkens (not a pluck): a short loop at the end");
+  Check(su.ls - su.s > 1.5f * 48000.f, "the loop starts well after the pick, where the tone has settled");
+  for(int tape=0; tape<2; tape++){ if(tape) eng->temp_.marks_ok=0; Wait(50);
+    std::vector<float> o; cap=&o; Press(Key(12)); Wait(5); int vi=-1;
+    for(size_t i=0;i<kKidMaxPoly;i++) if(eng->voices_[i].active && eng->voices_[i].held) vi=(int)i;
+    std::vector<int> wr; double last=-1;
+    for(int ms=0; ms<9000; ms++){ Wait(1); if(vi<0 || !eng->voices_[vi].active) break; const double p=eng->voices_[vi].pos; if(last>=0 && p<last-100) wr.push_back((int)o.size()); last=p; }
+    cap=nullptr; Release(Key(12)); Wait(2500); if(tape) eng->temp_.marks_ok=1;
+    double worst=0; int np=0;
+    for(int w: wr){ if(w < 4800*2 || w + 4800 > (int)o.size()) continue; np++;
+      worst = std::max(worst, Bright110(o, w + 960, 2400) - Bright110(o, w - 4800, 2400)); }
+    printf("  %s: %d passes; tone brighter after a pass by %.1f dB at most\n", tape?"tape":"grains", np, worst);
+    Check(np >= 2 && worst < 3.0, tape ? "tape: no jump back to the bright tone at each pass" : "grains: no jump back to the bright tone at each pass"); }
+}
 // controls-109 (Steve Dec 28, 108 on the device: "i like how the guitar
 // sounds on the low and high keys, but now i hear the attack when i try to
 // sustain"; "Build 109"): a held note played as grains blends into its
@@ -7720,6 +7813,8 @@ int main(){
   if(getenv("ONLY_C100B")){ Controls100Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C101B")){ Controls101Blue(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_SR")){ SustainReal(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C110S")){ Controls110Save(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
+  if(getenv("ONLY_C110")){ Controls110(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C109")){ Controls109(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C108")){ Controls108(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C107")){ Controls107(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7872,7 +7967,7 @@ int main(){
   Controls105();
   Controls107();
   Controls108();
-  Controls109();
+  Controls109(); Controls110(); Controls110Save();
   Controls101Blue();
   Controls83Strum();
   Controls83Fixes();

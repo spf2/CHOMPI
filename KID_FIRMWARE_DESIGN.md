@@ -240,6 +240,17 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-110, held guitar notes loop late, and a save that won't go to the card
+
+Steve, Dec 29, with 109 on the device: "uke is fine, i still hear the attack with electric guitar", with his guitar and uke takes. Then a save that blinked red and offered a second breathing key; he tried earlier builds: "i saved 2 takes and no red blinking on 105", "no red blinking 107", "per key no problems 107". So 108 brought it in. Then "Build 110".
+
+- **Held guitar:** a held note that isn't a pluck now starts its loop later in the tail, in 50 ms steps, until the tone at the loop start is within 2 dB of the tone at its end, and never later than 1.5 s before the end. A distorted guitar stays bright for a while after the pick, so 109's loop still brought that brightness back. Grains also keep their place on the pitch marks after the loop goes round, which takes out a dip in the tone at each pass. The uke (a pluck) is unchanged.
+- **Note reading paused while saving:** 108 started reading a single note's pitch marks in the main loop, on CHOMPI's take too, and that reading kept going while the save wrote the take to the card. It is the only code new in 108 that runs during a save. It now waits until the save is done and then carries on. No cause on the card side was found (same memory layout, stack and card setup as 107), so this is the likely cause, not a proven one.
+- **Retries:** a failed card step (opening the file, each chunk written, the key list) is tried up to three times before the save counts as failed.
+- **A failed save:** the key blinks red as before. A key that was dark before the save is dark again, the take is still unsaved on CHOMPI, and CHOMPI offers that same key next time, so no second key breathes blue.
+- **Log:** each failed step writes a line to kid_log.txt on the card: "key N save: write failed, code X, try Y" (X is the card's error code).
+- **Cost:** about 1 KB of code, 99.98% SRAM_EXEC.
+
 ### controls-109, held grain notes blend at each loop pass
 
 Steve, Dec 28, with 108 on the device: "i like how the guitar sounds on the low and high keys, but now i hear the attack when i try to sustain", then "Build 109".
