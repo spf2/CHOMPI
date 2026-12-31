@@ -2597,6 +2597,7 @@ public:
 
     void StartTempRecord(KidRecordSource source)
     {
+        knobs_loop_ = false; // controls-115: a new sound has the knobs
         if(bake_kind_ == BakeKind::TEMP || lt_mode_ != 0) return; // controls-32: being baked
         if(per_key_mode_) ParkFocus(); // controls-87: the pad in focus keeps its edits
         focus_slot_ = -1;
@@ -4609,15 +4610,16 @@ public:
         aud_st_ = 0;
         aud_commit_ = false;
         pt_w_ = 0;
-        pt_full_ = pt_tap_ = pt_want_ = pt_sched_ = false;
+        pt_full_ = pt_tap_ = pt_want_ = pt_sched_ = pt_ring_ = pt_held_ = false;
         pt_n_ = pt_hits_ = 0;
         pt_close_ = -1;
         pt_P_ = pt_b1_ = 0.f;
         pt_L_ = 0;
         rend_x_ = 0;
-        pat_pos_ = 2;
+        pat_pos_ = 1; // controls-115: tidied
         pat_dens_ = 0;
         pat_L_ = 0;
+        shp_ = 0;
         pat_dirty_ = pat_lvl_want_ = false;
     }
     // Steve Dec 30-31 ("i'd like to be able to play any kind of bar length
@@ -4715,25 +4717,6 @@ public:
         }
         return m;
     }
-    // Beat 1: the first beat at (or a quarter beat before) his first hit,
-    // or the one after it if that wastes less of the bars.
-    KID_SMALL static float PtBeatOne(const float* t, int n, float P, float ph)
-    {
-        const float g = .5f * P;
-        const float first = ph + ceilf((t[0] - ph - .25f * P) / P) * P;
-        float bw = 1e9f, b1 = first;
-        for(int j = 0; j < 2; j++)
-        {
-            const float b = first + (float)j * P;
-            if(j && t[n - 1] <= b + .5f * g) break;
-            const float span = t[n - 1] - b + g;
-            int K = (int)ceilf(span / (4.f * P) - .05f);
-            if(K < 1) K = 1;
-            const float waste = (float)K * 4.f * P - span;
-            if(waste < bw - .9f * P) { bw = waste; b1 = b; }
-        }
-        return b1;
-    }
     // Whole bars of P from b1 holding everything to `last` (s), within the
     // take's room.
     float PtBars(float P, float b1, float last) const
@@ -4748,11 +4731,24 @@ public:
     }
     // The loop if the take ended now, from its first n hits (and a key
     // held to `held`, s).
+    // controls-115 (Steve Dec 31: "i think we're a little off the mark now
+    // with "start at beat 1". how does one even know that."; "Build 115"):
+    // the loop starts at his first hit and keeps every hit. It is whole
+    // bars of his beat holding everything he played, or, when a bar would
+    // leave more air at the end than any gap he played, whole beats (a
+    // little over the last hit, or a held note's end).
     KID_SMALL void PtPlan(int n, float held)
     {
         float* t = pt_t_;
         for(int i = 0; i < n; i++) t[i] = (float)onset_frames_[i] / sr_;
-        float P = 60.f / tempo_bpm_, b1 = t[0], L;
+        float P = 60.f / tempo_bpm_;
+        const float b1 = t[0], last = t[n - 1];
+        // held < 0: the last key was held, and let go at -held (s)
+        const bool rel = held < 0.f;
+        const float end = rel ? fmaxf(-held, last) : (held > last ? held : last);
+        float L;
+        float gmax = 0.f;
+        for(int i = 1; i < n; i++) gmax = fmaxf(gmax, t[i] - t[i - 1]);
         if(n == 2)
         {
             const float d = t[1] - t[0];
@@ -4761,7 +4757,7 @@ public:
             while(P < .25f) P *= 2.f;
             L = 2.f * d;
             if(held > t[1] + d || b1 + L > (float)loop_.capacity_frames / sr_ - .05f)
-                L = PtBars(P, b1, held > t[1] ? held : t[1]);
+                L = PtBars(P, b1, end);
         }
         else
         {
@@ -4769,19 +4765,26 @@ public:
             {
                 float ph = 0.f;
                 PtBeats(t, n, &P, &ph, 1);
-                b1 = PtBeatOne(t, n, P, ph);
             }
-            L = PtBars(P, b1, held > t[n - 1] ? held : t[n - 1]);
+            // (a held note let go near a beat ends there: that beat)
+            L = PtBars(P, b1, rel ? fmaxf(last, end - .5f * P) : end);
+            if(n >= 3 && !pt_ring_ && L - (end - b1) > gmax + .5f * P)
+            {
+                // more air than any gap he played: whole beats
+                float m = ceilf((last - b1) / P + .75f - 1e-4f);
+                const float mh = rel ? floorf((end - b1) / P + .5f) : ceilf((end - b1) / P + .5f - 1e-4f);
+                if(mh > m) m = mh;
+                if(m < 1.f) m = 1.f;
+                if(m * P < L) L = m * P;
+            }
         }
-        float gmax = 0.f;
-        for(int i = 1; i < n; i++) gmax = fmaxf(gmax, t[i] - t[i - 1]);
         pt_P_ = P * sr_;
         pt_b1_ = b1 * sr_;
         pt_L_ = (uint32_t)(L * sr_ + .5f);
         pt_hits_ = n;
         pt_dg_ = (fmaxf(1.f, gmax / P) + kPtWin) * P * sr_;
 #ifndef __arm__
-        if(getenv("PTDBG")) printf("    plan %d: last %.3f P %.3f b1 %.3f L %.3f (t0 %.3f)\n", n, t[n - 1], P, b1, L, t[0]);
+        if(getenv("PTDBG")) printf("    plan %d: last %.3f P %.3f b1 %.3f L %.3f (held %.3f)\n", n, last, P, b1, L, held);
 #endif
     }
     // The loop comes in at take frame E, at its frame p0.
@@ -4821,23 +4824,51 @@ public:
                 PtPlan(j, 0.f);
                 pt_close_ = -1;
             }
-            const float bl = pt_b1_ + (float)pt_L_;
-            const bool again = j >= 3 && pt_hits_ == j && pt_close_ < 0 && fabsf(t - bl) <= W;
-            if(again)
+            // controls-115: his first key again, where the first hit comes
+            // round (whole bars on, everything before inside them): the loop
+            // closes there and comes in a little after it, without that hit
+            // (if it came in just before his hit, it goes out at once).
+            if(j >= 3 && pt_hits_ == j && pt_close_ < 0 && onset_key_[j] == onset_key_[0])
             {
-                // beat 1 played again: the loop comes in a little after it
-                // (if it came in just before his hit, it goes out at once)
-                pt_close_ = j;
-                PtSchedule(t + pt_dg_, t + pt_dg_ - bl);
-                continue;
+                const float B = 4.f * pt_P_;
+                const float K = floorf((t - pt_b1_) / B + .5f);
+                const float bl = pt_b1_ + K * B;
+                if(K >= 1.f && fabsf(t - bl) <= W && (float)onset_frames_[j - 1] + W <= bl
+                   && bl <= (float)loop_.capacity_frames)
+                {
+                    pt_close_ = j;
+                    pt_L_ = (uint32_t)(K * B + .5f);
+                    PtSchedule(t + pt_dg_, t + pt_dg_ - bl);
+                    continue;
+                }
             }
             if(aud_st_ == 2) aud_st_ = 3; // he plays on: the loop out, the take goes on
             pt_close_ = -1;
+            pt_ring_ = pt_held_ = false;
             plan = true;
         }
         // A key held on keeps the take open past the bar line (controls-99).
         const bool held = key_last_ >= len && pt_n_ > 0 && !pt_tap_ && pt_close_ < 0;
-        if(held && aud_st_ != 2 && (float)len + .25f * pt_P_ >= pt_b1_ + (float)pt_L_) plan = true;
+        if(held && aud_st_ != 2 && (float)len + .25f * pt_P_ >= pt_b1_ + (float)pt_L_) { plan = true; pt_held_ = true; }
+        // controls-115: let go: the loop ends on the beat nearest where (if
+        // that has passed, it comes in now, in time)
+        if(!held && !plan && pt_held_ && aud_st_ != 2 && pt_close_ < 0 && !pt_tap_ && pt_n_ > 0)
+        {
+            pt_held_ = false;
+            PtPlan(pt_n_, -(float)key_last_ / sr_);
+            PtSchedule(pt_b1_ + (float)pt_L_, 0.f);
+        }
+        // (controls-115: a held last note past whole beats moves it on too)
+        // controls-115: a tune ending on a long note: when whole beats
+        // would bring the loop in while his last note still sounds near
+        // full, it's whole bars (it rings through the rest, no dead air).
+        if(!plan && !held && !pt_ring_ && pt_n_ >= 3 && pt_close_ < 0 && !pt_tap_ && aud_st_ != 2
+           && (float)len + .25f * pt_P_ >= pt_b1_ + (float)pt_L_ && LastNoteRings(len))
+        {
+            pt_ring_ = true;
+            PtPlan(pt_n_, 0.f);
+            if(pt_ring_ && (float)pt_L_ > (float)len - pt_b1_) PtSchedule(pt_b1_ + (float)pt_L_, 0.f);
+        }
         if(plan && pt_n_ > 0)
         {
             PtPlan(pt_n_, held ? (float)len / sr_ : 0.f);
@@ -4856,6 +4887,21 @@ public:
         if(aud_st_ == 2 && !aud_commit_ && (pt_tap_ || pt_full_ || (float)pt_w_ >= (float)aud_at_ + 4.f * pt_P_))
             aud_commit_ = true;
         if(pt_full_ && !pt_tap_ && aud_st_ != 2) CloseTakeAt(0); // the take is full
+    }
+    // His last hit's sound now (the take's last 10 ms) still within about
+    // 9 dB of how loud it started.
+    KID_SMALL bool LastNoteRings(size_t len) const
+    {
+        const int16_t* m = loop_.mem;
+        const size_t o = onset_frames_[pt_n_ - 1];
+        if(m == nullptr || len < o + 2400) return false;
+        int pk = 0, now = 0;
+        for(size_t f = o; f < o + 4800 && f < len; f += 2) pk = std::max(pk, abs((int)m[f * 2]));
+        for(size_t f = len - 480; f < len; f += 2) now = std::max(now, abs((int)m[f * 2]));
+#ifndef __arm__
+        if(getenv("PTDBG")) printf("    rings? at %.3f: peak %d now %d\n", len / sr_, pk, now);
+#endif
+        return pk > 400 && 3 * now > pk;
     }
     // controls-114: a yellow tap while the first take records ends it
     // there, any number of his beats (`ms_ago` = when it was pressed).
@@ -4901,7 +4947,7 @@ public:
             const uint32_t p = (aud_p0_ + (w - aud_at_)) % aud_L_;
             if(p >= rend_x_) return; // not drawn yet: comes in a moment later, in time
             aud_pos_ = p;
-            aud_g_ = aud_p0_ > 0 ? 0.f : 1.f;
+            aud_g_ = p > 0 ? 0.f : 1.f; // (controls-115: in late, faded in)
             aud_st_ = st = 2;
         }
         float g = aud_g_;
@@ -4943,6 +4989,8 @@ public:
         StopLoopRecord();
         loop_pos_ = (double)aud_pos_;
         beat_orig_ = take; // as played, for knobs 1 to 3 until a layer
+        shp_ = 1;
+        knobs_loop_ = true; // controls-115: the knobs on the loop just made
         aud_st_ = 0;
         pat_L_ = aud_L_;
         pat_lvl_want_ = true;
@@ -4957,17 +5005,24 @@ public:
     // 2 bounce; knob 3 keeps fewer hits by how strong their place in the bar
     // is, or plays the one before again in more. Each hit plays its own
     // piece of the take, to its next hit as played or the next one struck.
-    KID_SMALL void PatStruck(uint32_t L, float b1, float P)
+    KID_SMALL void PatStruck(uint32_t L, float b1, float P, bool lay = false)
     {
         static const uint8_t kPatMetric[16] = {0, 8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15};
-        static const uint8_t kPatBounce[16] = {0, 6, 8, 12, 14, 3, 10, 4, 2, 11, 7, 15, 1, 5, 9, 13};
         int n = 0;
         uint32_t rel[kOnsetMax];
-        for(int i = 0; i < pt_hits_ && n < kOnsetMax; i++)
+        const int nh = lay ? shp_n_ : pt_hits_;
+        for(int i = 0; i < nh && n < kOnsetMax; i++)
         {
+            if(lay)
+            {
+                // controls-115: a layer's hits, where they are in it
+                hon_[n] = shp_on_[i];
+                rel[n++] = shp_on_[i] % L;
+                continue;
+            }
             float r = (float)onset_frames_[i] - b1;
-            if(r > (float)L - .25f * P) continue; // beat 1 again, or past the loop
-            if(r < 0.f) r += (float)L;            // a pickup: the end of the loop
+            if(r > (float)L - .25f * P) continue; // the first key again, or past the loop
+            if(r < 0.f) r += (float)L;
             hon_[n] = (uint32_t)onset_frames_[i];
             rel[n] = r >= (float)L ? L - 1 : (uint32_t)r;
             n++;
@@ -4979,64 +5034,40 @@ public:
         if(S < 2) S = 2;
         if(S > kPatMaxSteps) S = kPatMaxSteps;
         const float g16 = (float)L / (float)S;
+        // Each hit's place: its nearest 8th, or (controls-115: it never
+        // goes before the hit played before it) the next free 16th after
+        // that one's. None left before the end: it stays as played (-1).
         int16_t step[kOnsetMax], base[kPatMaxSteps];
-        uint8_t used[kPatMaxSteps] = {};
+        int prev = -1;
         for(int i = 0; i < n; i++)
         {
-            int s = 2 * (int)((float)rel[i] / (2.f * g16) + .5f);
-            if(s >= S) s -= S;
-            if(used[s])
-            {
-                int f = (int)((float)rel[i] / g16);
-                if(f >= S) f = S - 1;
-                s = !used[f] ? f : (!used[(f + 1) % S] ? (f + 1) % S : -1);
-            }
-            step[i] = (int16_t)s;
-            if(s >= 0) used[s] = 1;
+            int st = 2 * (int)((float)rel[i] / (2.f * g16) + .5f);
+            if(st <= prev) st = prev + 1;
+            if(st >= S) st = -1;
+            else prev = st;
+            step[i] = (int16_t)st;
         }
+        // Knob 2: 0 as played, 1 tidied (his hits on those places), 2 even.
         const int pos = pat_pos_, d = pat_dens_;
-        if(pos < 2 || (pos == 2 && d == 0))
-        {
-            for(int i = 0; i < n; i++)
-            {
-                long t = (long)rel[i];
-                if(pos && step[i] >= 0)
-                {
-                    long dd = (long)((float)step[i] * g16) - t;
-                    if(dd > (long)L / 2) dd -= (long)L;
-                    if(dd < -(long)L / 2) dd += (long)L;
-                    t += pos == 1 ? dd / 2 : dd;
-                    if(t < 0) t += (long)L;
-                    if(t >= (long)L) t -= (long)L;
-                }
-                int k = st_m_++;
-                while(k > 0 && (long)st_at_[k - 1] > t)
-                {
-                    st_at_[k] = st_at_[k - 1];
-                    st_hit_[k] = st_hit_[k - 1];
-                    k--;
-                }
-                st_at_[k] = (uint32_t)t;
-                st_hit_[k] = (uint8_t)i;
-            }
-            return;
-        }
-        for(int s = 0; s < S; s++) base[s] = -1;
+        for(int st = 0; st < S; st++) base[st] = -1;
         for(int i = 0; i < n; i++)
             if(step[i] >= 0) base[step[i]] = (int16_t)i;
-        const uint8_t* tab = pos == 4 ? kPatBounce : kPatMetric;
+        // Knob 3: each bar keeps its hits on the strongest places (fewer),
+        // or the hit before plays again on the next strongest empty ones
+        // (more). As played, a repeat is off its place as that hit is.
         uint8_t keep[kPatMaxSteps] = {};
+        int dlo = 0, dhi = 0;
         for(int s0 = 0; s0 < S; s0 += 16)
         {
             const int sl = S - s0 < 16 ? S - s0 : 16;
             int16_t hits[16];
             int nb = 0;
-            for(int s = s0; s < s0 + sl; s++)
-                if(base[s] >= 0) hits[nb++] = base[s];
+            for(int st = s0; st < s0 + sl; st++)
+                if(base[st] >= 0) hits[nb++] = base[st];
             if(nb == 0) continue;
             uint8_t rank[16];
             int r = 0;
-            if(pos == 2)
+            if(pos < 2)
             {
                 for(int pass = 0; pass < 2; pass++)
                     for(int j = 0; j < 16; j++)
@@ -5045,36 +5076,61 @@ public:
             }
             else
             {
-                // even / bounce: his hits, in order, on the pattern's first places
+                // even: his hits, in order, on the bar's strongest places
                 uint16_t on = 0;
                 for(int j = 0; j < 16; j++)
-                    if(tab[j] < sl)
+                    if(kPatMetric[j] < sl)
                     {
-                        if(r < nb) on |= (uint16_t)(1u << tab[j]);
-                        rank[r++] = tab[j];
+                        if(r < nb) on |= (uint16_t)(1u << kPatMetric[j]);
+                        rank[r++] = kPatMetric[j];
                     }
                 int h = 0;
-                for(int s = 0; s < sl; s++) base[s0 + s] = (on >> s & 1) ? hits[h++] : (int16_t)-1;
+                for(int st = 0; st < sl; st++) base[s0 + st] = (on >> st & 1) ? hits[h++] : (int16_t)-1;
             }
+            if(1 - nb < dlo) dlo = 1 - nb;
+            if(r - nb > dhi) dhi = r - nb;
             int k = nb + d;
             if(k < 1) k = 1;
             if(k > r) k = r;
             for(int j = 0; j < k; j++) keep[s0 + rank[j]] = 1;
         }
+        pat_dlo_ = (int8_t)(dlo < -15 ? -15 : dlo);
+        pat_dhi_ = (int8_t)(dhi > 15 ? 15 : dhi);
         int last = -1;
-        for(int s = S - 1; s >= 0 && last < 0; s--) last = base[s];
-        if(last < 0) last = 0;
-        for(int s = 0; s < S; s++)
+        for(int st = S - 1; st >= 0 && last < 0; st--) last = base[st];
+        for(int i = 0; i < n; i++)
+            if(step[i] < 0) PatPut(rel[i], (uint8_t)i, L); // no place: as played, always
+        if(last < 0) return;
+        for(int st = 0; st < S; st++)
         {
-            if(base[s] >= 0) last = base[s];
-            if(!keep[s]) continue;
-            st_at_[st_m_] = (uint32_t)((float)s * g16);
-            st_hit_[st_m_++] = (uint8_t)last;
+            if(base[st] >= 0) last = base[st];
+            if(!keep[st]) continue;
+            float at = (float)st * g16;
+            if(pos == 0) at += (float)rel[last] - (float)step[last] * g16; // his own place, or the nudge of the hit it repeats
+            long a = (long)at;
+            while(a < 0) a += (long)L;
+            while(a >= (long)L) a -= (long)L;
+            PatPut((uint32_t)a, (uint8_t)last, L);
         }
+    }
+    // One strike into the sorted list.
+    KID_SMALL void PatPut(uint32_t t, uint8_t h, uint32_t L)
+    {
+        if(st_m_ >= kPatMaxSteps + kOnsetMax) return;
+        if(t >= L) t = L - 1;
+        int k = st_m_++;
+        while(k > 0 && st_at_[k - 1] > t)
+        {
+            st_at_[k] = st_at_[k - 1];
+            st_hit_[k] = st_hit_[k - 1];
+            k--;
+        }
+        st_at_[k] = t;
+        st_hit_[k] = h;
     }
     // Writes the loop into dst, from rend_x_ on, as far as the take has
     // reached (avail, take frames) and `budget` frames.
-    KID_SMALL void PatRender(int16_t* dst, const int16_t* src, size_t avail, uint32_t budget, bool live)
+    KID_SMALL void PatRender(int16_t* dst, const int16_t* src, size_t avail, uint32_t budget, bool live, long wrap = 0)
     {
         const long L = (long)pat_L_, R = kPatRamp;
         const int m = st_m_;
@@ -5107,8 +5163,9 @@ public:
                         for(long xx = lo; xx < hi; xx++)
                         {
                             const long u = xx - sh - a;
-                            const long sf = on + u;
-                            if(sf < 0 || sf >= (long)avail) continue;
+                            long sf = on + u;
+                            if(wrap > 0) sf = ((sf % wrap) + wrap) % wrap; // controls-115: a layer, round it
+                            else if(sf < 0 || sf >= (long)avail) continue;
                             long gw = R;
                             if(u < 0) gw = u + R;
                             if(pl - u < gw) gw = pl - u;
@@ -5129,11 +5186,28 @@ public:
     }
     // A kept first loop (no layer yet, its take as played still here): the
     // knobs can still change how it plays.
+    // controls-115 (Steve Dec 31: "the knobs should only about the loop
+    // after recording one right?"; "Build 115"): or the newest layer, its
+    // take as played kept in the free buffer above it (the mixdown's
+    // buffer is the spare to draw into when no other is free). Nine levels
+    // at most, so there always is one.
     KID_SMALL bool PatLive() const
     {
-        return beat_orig_ != nullptr && pat_L_ > 0 && lvl_count_ == 1 && lay_overdub_ == nullptr && !mix_done_
-               && (loop_state_ == KidLoopState::PLAYING || loop_state_ == KidLoopState::PAUSED)
-               && !LoopLocked();
+        if(pat_L_ == 0 || mix_done_ || LoopLocked()) return false;
+        if(loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::PAUSED) return false;
+        if(shp_ == 1) return beat_orig_ != nullptr && lvl_count_ == 1 && lay_overdub_ == nullptr;
+        return shp_ == 2 && shp_orig_ != nullptr && lvl_count_ >= 2 && lvl_count_ < kKidLoopLevels
+               && lvl_mem_[lvl_count_] == shp_orig_;
+    }
+    // The loop or layer just made has knobs 1 to 3 (a CHOMPI tap or a new
+    // recording gives them back to the sound; playing pads doesn't).
+    inline bool KnobsOnLoop() const { return knobs_loop_ && !loop_.Empty(); }
+    inline void KnobsToSound() { knobs_loop_ = false; }
+    inline void KnobsToLoop() { knobs_loop_ = true; }
+    inline int ShapeKind() const { return PatLive() ? shp_ : 0; }
+    inline float GetDensityLevel() const
+    {
+        return pat_dhi_ > pat_dlo_ ? (float)(pat_dens_ - pat_dlo_) / (float)(pat_dhi_ - pat_dlo_) : 0.f;
     }
     inline int GetPattern() const { return pat_pos_; }
     inline int GetDensity() const { return pat_dens_; }
@@ -5143,8 +5217,9 @@ public:
     {
         if(!PatLive()) return false;
         int8_t& v = knob == 2 ? pat_pos_ : pat_dens_;
-        const int lo = knob == 2 ? 0 : -15, hi = knob == 2 ? 4 : 15;
-        if(knob == 3 && pat_pos_ < 2) return false;
+        // controls-115: knob 2 as played, tidied, even; knob 3 at each,
+        // as far as some bar can still lose or gain a hit
+        const int lo = knob == 2 ? 0 : pat_dlo_, hi = knob == 2 ? 2 : pat_dhi_;
         const int w = v + dir;
         if(w < lo || w > hi) return false;
         v = (int8_t)w;
@@ -5162,16 +5237,24 @@ public:
         const int np = n >= 3 ? PtBeats(pt_t_, n, Ps, phs, 4) : 0;
         int m = 0;
         const float cap = (float)loop_.capacity_frames / sr_ - .02f; // past the take: rests
+        const float b1 = pt_t_[0], span = pt_t_[n - 1] - b1;
         for(int i = 0; i < np; i++)
         {
-            const float b1 = PtBeatOne(pt_t_, n, Ps[i], phs[i]);
-            for(int k = 1; k <= 4; k++)
+            // controls-115: from his first hit, whole bars holding it all,
+            // or a whole number of beats a little over his last hit
+            float Ls[6];
+            int nl = 0;
+            for(int k = 1; k <= 4; k++) Ls[nl++] = 4.f * Ps[i] * (float)k;
+            const float m0 = ceilf(span / Ps[i] + .25f);
+            Ls[nl++] = m0 * Ps[i];
+            Ls[nl++] = (m0 + 1.f) * Ps[i];
+            for(int q = 0; q < nl; q++)
             {
-                const float L = 4.f * Ps[i] * (float)k;
-                if(pt_t_[n - 1] + .25f * Ps[i] - b1 > L || b1 + L > cap) continue;
+                const float L = Ls[q];
+                if(span + .25f * Ps[i] > L || b1 + L > cap) continue;
                 bool dup = false;
                 for(int j = 0; j < m; j++) dup |= fabsf(L / cl[j] - 1.f) < .03f;
-                if(dup) continue;
+                if(dup || m >= 16) continue;
                 cl[m] = L; cb[m] = b1; cp[m] = Ps[i];
                 m++;
             }
@@ -5210,14 +5293,14 @@ public:
         loop_changed_ = true;
         return true;
     }
-    inline bool CanStepLoopLength() const { return PatLive() && pt_hits_ >= 3 && pat_L_ > 0; }
+    inline bool CanStepLoopLength() const { return shp_ == 1 && PatLive() && pt_hits_ >= 3 && pat_L_ > 0; }
     inline float GetLoopLengthLevel() const { return pat_len_lvl_; }
     // Main loop: the loop again with the knobs' settings, into a free
     // buffer, swapped in by the ISR at the top of a block (two blocks
     // after the last swap, so the ISR has let go of what it swapped out).
     KID_SMALL void PollPattern()
     {
-        if(pat_lvl_want_ && PatLive())
+        if(pat_lvl_want_ && PatLive() && shp_ == 1)
         {
             pat_lvl_want_ = false;
             float cl[17], cb[17], cp[17];
@@ -5225,33 +5308,66 @@ public:
             PtLengths(cl, cb, cp, &cur);
         }
         if(!pat_dirty_ || pat_apply_ || (int32_t)(isr_blocks_ - pat_block_) < 2) return;
+        if(!PatLive())
+        {
+            if(shp_ == 0 || loop_.Empty()) pat_dirty_ = false; // (else once it's settled)
+            return;
+        }
         pat_dirty_ = false;
-        if(!PatLive()) return;
-        int16_t* cur = lvl_mem_[0];
-        int j = 1;
-        while(j < kKidLoopLevels && (lvl_mem_[j] == beat_orig_ || lvl_mem_[j] == cur)) j++;
-        if(j >= kKidLoopLevels) return;
-        int16_t* dst = lvl_mem_[j];
+        const bool lay = shp_ == 2;
+        const int k = lay ? lvl_count_ - 1 : 0;
+        int16_t* cur = lvl_mem_[k];
+        const int16_t* src = lay ? shp_orig_ : beat_orig_;
+        int j = k + 1;
+        while(j < kKidLoopLevels && (lvl_mem_[j] == src || lvl_mem_[j] == cur)) j++;
+        if(!lay && j >= kKidLoopLevels) return;
+        int16_t* dst = j < kKidLoopLevels ? lvl_mem_[j] : loop_mix_mem_;
+        const size_t o = lay ? loop_start_frame_ * 2 : 0;
         main_busy_ = true;
-        PatStruck(pat_L_, pt_b1_, pt_P_);
+        if(lay) PatStruck(pat_L_, 0.f, shp_P_, true);
+        else PatStruck(pat_L_, pt_b1_, pt_P_);
         rend_x_ = 0;
-        PatRender(dst, beat_orig_, pat_avail_, 0xffffffffu, false);
+        PatRender(dst + o, src + o, pat_avail_, 0xffffffffu, false, lay ? (long)pat_L_ : 0);
         main_busy_ = false;
         const int bd = BufIdx(dst), bc = BufIdx(cur);
         BufVol(dst) = BufVol(cur);
         lfx_[bd] = lfx_[bc];
+        lfilt_[bd] = lfilt_[bc];
         bhead_[bd] = bhead_[bc];
         ttake_[bd] = ttake_[bc];
         tlo_[bd] = tlo_[bc];
         thi_[bd] = thi_[bc];
         brep_[bd] = brep_[bc];
         boff_[bd] = boff_[bc];
+        bend_rate_[bd] = bend_rate_[bc];
+        bend_want_[bd] = bend_want_[bc];
+        bend_off_[bd] = bend_off_[bc];
+        bend_snap_[bd] = bend_snap_[bc];
+        bend_dip_[bd] = bend_dip_[bc];
+        buf_peak_[bd] = buf_peak_[bc];
         {
             const int8_t sh = pwant_[bc];
             ClearBufShift(bd);
             pwant_[bd] = sh;
         }
         fx_gen_++;
+        if(lay)
+        {
+            // a layer: swapped here, the ISR takes it with the next plan
+            blen_[bd] = blen_[bc];
+            bfold_[bd] = 0;
+            bmute_[bd] = 0;
+            bexp_[bd] = bexpl_[bd] = 0;
+            if(j < kKidLoopLevels) lvl_mem_[j] = cur;
+            else loop_mix_mem_ = cur;
+            lvl_mem_[k] = dst;
+            if(lay_overdub_ == cur) lay_overdub_ = dst;
+            mix_done_ = false;
+            PostLayerPlan();
+            loop_peaks_dirty_ = true;
+            pat_block_ = isr_blocks_;
+            return;
+        }
         pat_dst_ = dst;
         std::atomic_signal_fence(std::memory_order_seq_cst);
         pat_apply_ = true;
@@ -5393,7 +5509,7 @@ public:
 #endif
     // ISR: a key went down at frame f of the first take.
     // Returns which press it counts as (the chord's), -1 if none.
-    int LogLoopOnset(size_t f)
+    int LogLoopOnset(size_t f, uint8_t key = 0)
     {
         const int n = onset_count_;
         if(n > 0 && f < onset_frames_[n - 1] + (size_t)(sr_ * .06f))
@@ -5401,6 +5517,7 @@ public:
         if(n >= kOnsetMax) return -1;
         onset_frames_[n] = f;
         onset_pitched_[n] = 0;
+        onset_key_[n] = key; // controls-115: the same key as the first closes it
         std::atomic_signal_fence(std::memory_order_seq_cst);
         onset_count_ = n + 1;
         return n;
@@ -6022,7 +6139,7 @@ public:
     // pushes it out.
     inline bool LoopLayersFull() const
     {
-        return lvl_count_ >= kKidLoopLevels;
+        return lvl_count_ >= kKidLoopLevels - 1; // controls-115: nine
     }
     // controls-99 (Steve Dec 21: "it shoudl stop me from making another
     // layer after maxing out"): ten levels is the most. A full loop takes
@@ -6044,6 +6161,7 @@ public:
         RefitLoopLength(); // controls-53: the oldest may have been the longest
         loop_changed_ = true; // a layer: no longer the loop on its key
         beat_orig_ = nullptr; // controls-40: a layer may need its buffer
+        shp_ = 0; // controls-115: the one below stays as it sounds
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
@@ -6195,6 +6313,7 @@ public:
     // False if the looper is busy (saving, loading, a level still fading).
     bool RemoveNewestLevel(bool fade = true)
     {
+        shp_ = 0; // controls-115: the one below stays as it sounds
         if(loop_.Empty() || lvl_count_ == 0) return false;
         if(fade && LoopLocked()) return false;
         if(lvl_count_ == 1)
@@ -6238,6 +6357,10 @@ public:
     {
         if(i < 0 || i >= lvl_count_ || loop_.Empty() || LoopLocked()) return false;
         if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
+        // controls-115: an older layer going leaves the newest one's knobs
+        // on it (its take as played moves down with it).
+        const int n0 = lvl_count_;
+        const bool keep = shp_ == 2 && i + 1 < n0 && n0 < kKidLoopLevels && lvl_mem_[n0] == shp_orig_;
         if(lvl_count_ > 1)
         {
             int16_t* m = lvl_mem_[i];
@@ -6249,7 +6372,17 @@ public:
             lay_mask_ = (uint16_t)(lo | (hi << i) | (bit << (lvl_count_ - 1)));
             loop_.mem = lvl_mem_[0];
         }
-        return RemoveNewestLevel(true);
+        const uint8_t k = shp_;
+        if(!RemoveNewestLevel(true)) return false;
+        if(keep && lvl_count_ + 1 == n0)
+        {
+            int16_t* t = lvl_mem_[lvl_count_]; // the one fading out
+            lvl_mem_[lvl_count_] = lvl_mem_[n0];
+            lvl_mem_[n0] = t;
+            lay_overdub_ = lvl_mem_[lvl_count_ - 1];
+            shp_ = k;
+        }
+        return true;
     }
     // Main loop: once the dropped level has faded (a few blocks past its
     // 10 ms glide), the ISR lets go of it.
@@ -6826,8 +6959,42 @@ public:
                 s[i] = 0;
         }
         bfold_[b] = 0;
-        if(L > 0 && AlignNewLayer(lay_overdub_ + loop_start_frame_ * 2, L))
-            layer_align_count_++; // controls-59
+        // controls-115 (Steve Dec 31, "Build 115"): it keeps its take as
+        // played in the free buffer above it, for knobs 2 and 3, and plays
+        // tidied (as the first loop does). In place of controls-59's
+        // auto-align.
+        shp_ = 0;
+        const int nl = lay_on_n_ > kOnsetMax ? kOnsetMax : (int)lay_on_n_;
+        if(L > 0 && nl > 0 && lvl_count_ < kKidLoopLevels && lvl_mem_[lvl_count_ - 1] == lay_overdub_)
+        {
+            int16_t* o = lvl_mem_[lvl_count_];
+            memcpy(o + loop_start_frame_ * 2, lay_overdub_ + loop_start_frame_ * 2, L * 4);
+            // its hits, in order round it, a chord (60 ms) once
+            int n = 0;
+            for(int i = 0; i < nl; i++)
+            {
+                const uint32_t v = (uint32_t)(lay_on_[i] % L);
+                int k = n++;
+                while(k > 0 && shp_on_[k - 1] > v) { shp_on_[k] = shp_on_[k - 1]; k--; }
+                shp_on_[k] = v;
+            }
+            const uint32_t ch = (uint32_t)(sr_ * .06f);
+            int m = 0;
+            for(int i = 0; i < n; i++)
+                if(m == 0 || shp_on_[i] >= shp_on_[m - 1] + ch) shp_on_[m++] = shp_on_[i];
+            shp_n_ = m;
+            shp_P_ = (float)(loop_bf_ > 0 ? loop_bf_ : (size_t)(sr_ * .6f));
+            shp_orig_ = o;
+            shp_ = 2;
+            pat_L_ = (uint32_t)L;
+            pat_pos_ = 1;
+            pat_dens_ = 0;
+            PatStruck(pat_L_, 0.f, shp_P_, true); // knob 3's ends
+            pat_dirty_ = true;
+            pat_block_ = isr_blocks_ - 2;
+            layer_align_count_++;
+        }
+        knobs_loop_ = true; // the knobs on the layer just made
         bexp_[b] = bexpl_[b] = 0;
         mix_done_ = false;
         loop_peaks_dirty_ = true;
@@ -9793,6 +9960,8 @@ public:
         reopen_idx_ = 0;
         reopen_frames_ = 0;
         reopen_active_ = true;
+        shp_ = 0;            // controls-115: a loop brought back keeps no take as played,
+        knobs_loop_ = false; // and isn't one just made
     }
     // controls-53: each reopened level's own length (older files: the loop's).
     KID_SMALL void ReopenLayerLengths(const KidLayerFileHeader& h)
@@ -11098,9 +11267,11 @@ public:
         {
             // controls-99: a key still held counts toward the loop's
             // length; a sound only ringing on keeps it open, no longer.
+            // controls-115: a recording tapped rings on through its sustain
+            // (controls-112) with its key up: that is ringing, not held.
             bool held = false;
             for(size_t v = 0; v < kKidMaxPoly && !held; v++)
-                held = voices_[v].active && voices_[v].env_target > 0.f;
+                held = voices_[v].active && (voices_[v].oneshot ? voices_[v].held : voices_[v].env_target > 0.f);
             if(held && !close_pending_) key_last_ = loop_.Length() + size;
             for(size_t i = 0; i < size; i++)
             {
@@ -12221,7 +12392,7 @@ private:
         // (presses within 60 ms) counts once.
         if(loop_state_ == KidLoopState::RECORDING && !close_pending_)
         {
-            LogLoopOnset(loop_.Length());
+            LogLoopOnset(loop_.Length(), (uint8_t)midi_note);
             rec_last_ = loop_.Length(); // controls-98
             key_last_ = loop_.Length(); // controls-99
         }
@@ -14389,6 +14560,7 @@ private:
     }
     KID_SMALL void ResetLoopLevels()
     {
+        shp_ = 0;
         loop_pad_ = -1; // a new loop (or none): on no key yet
         loop_lslot_ = -1; // controls-89: nor in a loop slot
         for(int i = 0; i <= kKidLoopLevels; i++)
@@ -14564,6 +14736,7 @@ private:
     size_t lay_on_[kOnsetMax];               // controls-59: the new layer's presses
     uint8_t lay_pitched_[kOnsetMax];         // controls-60: 1 = its sound has a note
     uint8_t onset_pitched_[kOnsetMax];       // controls-60: the same, first take
+    uint8_t onset_key_[kOnsetMax] = {};      // controls-115: its key
     uint8_t beat_keep_[kOnsetMax];           // controls-60: prepared presses left as played
     volatile int lay_on_n_ = 0;
     int16_t* align_mem_ = nullptr;           // SDRAM scratch for the in-place align
@@ -14581,6 +14754,8 @@ private:
     uint32_t pt_L_ = 0;             // the loop's length (frames)
     int pt_hits_ = 0, pt_n_ = 0, pt_close_ = -1; // hits planned from, seen; beat 1 again (-1 none)
     bool pt_tap_ = false, pt_want_ = false, pt_sched_ = false;
+    bool pt_ring_ = false; // controls-115: his last note still sounds at whole beats
+    bool pt_held_ = false; // controls-115: his last key held the loop back
     volatile bool pt_full_ = false; // ISR: the take is full
     volatile uint32_t pt_w_ = 0;    // ISR: the take's clock (frames)
     volatile uint8_t aud_st_ = 0;   // the loop on trial: 0 off, 1 coming in, 2 in, 3 going out
@@ -14591,10 +14766,19 @@ private:
     volatile uint32_t rend_x_ = 0;  // drawn up to here
     uint32_t hon_[kOnsetMax];  // the hits it plays from (take frames)
     int hon_n_ = 0;
-    uint32_t st_at_[kPatMaxSteps]; // where each plays (loop frames), sorted
-    uint8_t st_hit_[kPatMaxSteps]; // which hit
+    uint32_t st_at_[kPatMaxSteps + kOnsetMax]; // where each plays (loop frames), sorted
+    uint8_t st_hit_[kPatMaxSteps + kOnsetMax]; // which hit
     int st_m_ = 0;
-    int8_t pat_pos_ = 2, pat_dens_ = 0; // knob 2 (0..4), knob 3 (-15..15)
+    int8_t pat_pos_ = 1, pat_dens_ = 0; // knob 2 (0..2), knob 3 (-15..15)
+    int8_t pat_dlo_ = 0, pat_dhi_ = 0;   // knob 3's ends
+    // controls-115: what knobs 2 and 3 shape: 0 nothing, 1 the first loop
+    // (beat_orig_), 2 the newest layer (its take as played, its hits).
+    uint8_t shp_ = 0;
+    int16_t* shp_orig_ = nullptr;
+    uint32_t shp_on_[kOnsetMax];
+    int shp_n_ = 0;
+    float shp_P_ = 0.f;
+    bool knobs_loop_ = false;
     uint32_t pat_L_ = 0, pat_avail_ = 0, pat_block_ = 0;
     float pat_len_lvl_ = 0.f;
     bool pat_dirty_ = false, pat_lvl_want_ = false;

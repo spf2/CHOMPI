@@ -714,14 +714,14 @@ static void Layers(){
   // Ten levels at most (controls-48); controls-99 (Steve Dec 21: "it
   // shoudl stop me from making another layer after maxing out"): an 11th
   // isn't taken, amber.
-  while(eng->GetLoopLayerCount() < 10){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
-  Check(eng->GetLoopLayerCount() == 10, "the first loop + 9 layers (muted ones count)");
+  for(int g = 0; g < 12 && eng->GetLoopLayerCount() < 9; g++){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
+  Check(eng->GetLoopLayerCount() == 9, "the first loop + 8 layers (controls-115: nine; muted ones count)");
   { const int16_t* first = eng->GetLoopLevelMem(0);
     Press(LOOP); Wait(60); Release(LOOP); Wait(20);
     const bool amber = Amber(led_pth[KidPage::kPthLoop]);
     Wait(600);
-    Check(amber && eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == first && eng->GetLoopState() == KidLoopState::PLAYING,
-          "controls-99: an 11th layer isn't taken: amber, the oldest stays"); }
+    Check(amber && eng->GetLoopLayerCount() == 9 && eng->GetLoopLevelMem(0) == first && eng->GetLoopState() == KidLoopState::PLAYING,
+          "controls-99: a 10th level isn't taken: amber, the oldest stays"); }
   // At empty, yellow starts a new loop and the old one is gone.
   MuteAll();
   Check(eng->IsLoopSilent(), "all muted");
@@ -1813,8 +1813,8 @@ static void LoopOrSound(){
   Check(eng->TempWaiting() && page->loop_picked_ && eng->GetLoopLayerCount() == 2, "a layer recorded: the knobs go to the loop; the sound isn't thrown away");
   const float ls0 = eng->GetLoopTrimStartFrac();
   Turn(1,8); Wait(100);
-  Check(page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP && eng->GetLoopTrimStartFrac() == ls0,
-        "knob 2 after a layer: the loop stays its bars; controls-95: it trims CHOMPI's sound");
+  Check(page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE && page->LoopKnobs() && eng->GetLoopTrimStartFrac() == ls0,
+        "knob 2 after a layer: the loop stays its bars; controls-115: it shapes the layer, the last thing made");
   { const float t0 = eng->GetTempTrimStart(); Tap(CHOMPI); Wait(3500);
     Check(!page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP && eng->GetTempTrimStart() == t0,
           "a CHOMPI tap and no key: its sound is back under the knobs");
@@ -2026,38 +2026,37 @@ static void LoopFade(){
     Check(stopped && eng->GetLoopLayerCount() == 5 && pk > 0, "a new layer records one pass, then stops by itself");
     const float* y = led_pth[KidPage::kPthLoop];
     Wait(60); Check(!(y[0] > .5f && y[1] < .1f), "and yellow's red is off"); }
-  // Fill to ten: the oldest is -9 dB.
-  while(eng->GetLoopLayerCount() < 10){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
+  // Fill to nine (controls-115: nine levels at most): the oldest is -8 dB.
+  for(int g_ = 0; g_ < 40 && (eng->GetLoopLayerCount() < 9); g_++){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
   { float g[10]; eng->LayerTargets(g);
-    Check(eng->GetLoopLayerCount() == 10 && fabsf(20.f * log10f(g[0]) + 9.f) < .05f && g[9] == 1.f, "controls-76: ten levels: the oldest -9 dB"); }
+    Check(eng->GetLoopLayerCount() == 9 && fabsf(20.f * log10f(g[0]) + 8.f) < .05f && g[8] == 1.f, "controls-76: nine levels (controls-115): the oldest -8 dB"); }
   // A fading layer brought back: hold blue, tap it, turn black up.
   Press(PLAY); Wait(100); PickKey(2); Turn(5, 200); Wait(50);
   Check(fabsf(eng->GetLoopLayerGain(2) - KidEngine::kLayerMixMax) < 1e-3f && fabsf(eng->GetLayerMix(2) - KidEngine::kLayerMixMax) < 1e-3f,
         "a faded layer, picked under blue, comes back with knob 6, past full to +12 dB (controls-99)");
   Release(PLAY); Wait(100);
   Tap(LOOP); Wait(150);
-  Check(eng->GetLoopLayerCount() == 10 && eng->GetLoopState() == KidLoopState::PLAYING, "controls-99: still ten: yellow takes no 11th");
-  // Kept with ten levels and reopened: the tenth's volume and bend come back.
-  eng->SetLayerVol(9, .4f); eng->SetLayerVol(0, 1.5f);
-  eng->SetLayerBend(9, 2.f); eng->SnapLayerBend(9); Wait(100);
+  Check(eng->GetLoopLayerCount() == 9 && eng->GetLoopState() == KidLoopState::PLAYING, "controls-99: still nine: yellow takes no 10th");
+  // Kept with nine levels and reopened: the ninth's volume and bend come back.
+  eng->SetLayerVol(8, .4f); eng->SetLayerVol(0, 1.5f);
+  eng->SetLayerBend(8, 2.f); eng->SnapLayerBend(8); Wait(100);
   KeepLoopOn(5); Wait(4000);
   Check(LoopOnKey(5) && FileExists("key_4.lay"), "the loop kept on a key");
   ReopenLayers(5);
   { float g[10]; eng->LayerTargets(g);
-    Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 10 && fabsf(eng->GetLayerVol(9) - .4f) < .02f
-          && fabsf(eng->GetLayerVol(0) - 1.5f) < .02f && eng->GetLayerBend(9) == 2.f && fabsf(g[9] - .4f) < .02f,
-          "reopened: ten levels, each with its volume, the tenth with its bend, at its age step"); }
+    Check(!eng->IsLoopReopening() && eng->GetLoopLayerCount() == 9 && fabsf(eng->GetLayerVol(8) - .4f) < .02f
+          && fabsf(eng->GetLayerVol(0) - 1.5f) < .02f && eng->GetLayerBend(8) == 2.f && fabsf(g[8] - .4f) < .02f,
+          "reopened: nine levels, each with its volume, the ninth with its bend, at its age step"); }
   // A layers file from before controls-48 (version 2, nine levels, its
   // own fade): it comes back playing by age, its volumes as they were.
   { static FIL f; UINT n = 0; static KidLayerFileHeader h __attribute__((aligned(32)));
     bool ok = f_open(&f, "key_4.lay", FA_READ) == FR_OK && f_read(&f, &h, sizeof(h), &n) == FR_OK && n == sizeof(h);
     const size_t lb = (size_t)h.length_frames * 4;
     std::vector<uint8_t> lv(lb * 9);
-    ok = ok && f_lseek(&f, sizeof(h) + lb) == FR_OK && f_read(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
+    ok = ok && f_lseek(&f, sizeof(h)) == FR_OK && f_read(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
     f_close(&f);
-    h.version = 2; h.count = 9; h.mask = 0x1ff; h.old_fade = .6f;
-    for(int i = 0; i < 8; i++){ h.layer_vol[i] = h.layer_vol[i + 1]; h.bend[i] = h.bend[i + 1]; }
-    h.layer_vol[3] = 151; h.layer_vol[8] = 0; h.bend[8] = 0;
+    h.version = 2; h.count = 9; h.mask = 0x1ff; h.old_fade = .6f; // (controls-115: the nine levels as they are)
+    h.layer_vol[0] = 101; h.layer_vol[3] = 151; h.layer_vol[8] = 0; h.bend[8] = 0;
     ok = ok && f_open(&f, "key_4.lay", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK
          && f_write(&f, &h, kKidLayerHdrV2, &n) == FR_OK && n == kKidLayerHdrV2
          && f_write(&f, lv.data(), (UINT)lv.size(), &n) == FR_OK && n == lv.size();
@@ -2757,7 +2756,8 @@ static void AutoBeat(){
     const int x = AbOnset(lay, (size_t)(o - 4800), (size_t)(o + 4800), 300);
     printf("  layer hit pressed at %.4f s, heard at %.4f s\n", o / sr, x / sr);
     Check(eng->GetAutoBeatCount() == c0 + 1, "a layer isn't straightened by the first take's auto beat");
-    Check(x >= (int)o && x - (int)o < 600, "80 ms off the beat: its hit stays where it was played");
+    const float g8 = eng->loop_bf_ * .5f; const float near8 = roundf((float)o / g8) * g8;
+    Check(fabsf((float)x - near8) < 600.f, "controls-115: a layer starts tidied: 80 ms late, its hit on the nearest 8th");
     bool same = true; const int16_t* b0 = eng->GetLoopLevelMem(0);
     for(size_t f = 0; f < base_copy.size() && same; f++) same = b0[f] == base_copy[f];
     Check(same, "the first take is untouched"); }
@@ -4130,10 +4130,10 @@ static void Layers53(){
         "it closes a bar after its last key: 2 bars; the loop grows to 2, the 1-bar loop repeats under it");
   { const int16_t* m = eng->GetLoopLevelMem(1); const size_t L = 2 * bar;
     const size_t want = (size_t)fmod(kc, (double)L);
-    int before = 0, after = 0;
-    for(size_t f = want - 2400; f < want; f++) before = std::max(before, abs(m[f * 2]));
-    for(size_t f = want; f < want + 4800; f++) after = std::max(after, abs(m[f * 2]));
-    Check(before < 100 && after > 300, "the note stays where it was played, not moved to the bar line"); }
+    // controls-115: a new layer starts tidied, the note on its nearest 8th
+    const int x = AbOnset(m, want - beat, want + beat, 300);
+    printf("  layer note heard %.1f ms from where it was played\n", (x - (double)want) / 48.);
+    Check(x >= 0 && fabs(x - (double)want) <= beat / 4 + 480, "the note stays where it was played (tidied to its 8th), not moved to the bar line"); }
   Check(LoopHeard(), "(both heard)");
   // controls-54 (Steve Dec 14: "i trid to play a bell at end of loop
   // and it plays each bar"; "Change it"): a layer is never shorter than
@@ -4274,42 +4274,50 @@ static void Align59(){
       }
     }
   };
-  // Near the grid: 40 ms late, 32 ms early; and one 100 ms late.
-  { std::vector<double> p; std::vector<int> mv; const uint32_t c0 = eng->GetLayerAlignCount();
+  // controls-115 (Steve Dec 31: knobs 2 and 3 on the last thing made;
+  // "Build 115"): a new layer starts tidied (knob 2's middle stop), every
+  // press on the nearest 8th; knob 2 left gives it back as played. This
+  // takes the place of controls-59's pull (75%, within 60 ms, swing left).
+  auto Heard = [&](const std::vector<double>& p, std::vector<int>* mv){
+    mv->clear();
+    const int16_t* m = eng->GetLoopLevelMem(eng->GetLoopLayerCount() - 1) + eng->loop_start_frame_ * 2;
+    const size_t L = eng->blen_[eng->BufIdx((int16_t*)m - eng->loop_start_frame_ * 2)];
+    for(double q : p){
+      const size_t o = (size_t)q % L;
+      const int x = AbOnset(m, o > 9000 ? o - 9000 : 0, o + 9000, 300);
+      mv->push_back(x < 0 ? 99999 : x - (int)o);
+    }
+  };
+  auto Off8 = [&](double q){ double r = fmod(q, g); return r > g / 2 ? r - g : r; };
+  { std::vector<double> p; std::vector<int> mv, raw; const uint32_t c0 = eng->GetLayerAlignCount();
     Layer({340, 868, 1300}, &p, &mv); // .3 s +40, .9 s -32, 1.2 s +100
-    printf("  pressed %.1f / %.1f / %.1f ms off the half beat; heard %.1f / %.1f / %.1f ms later\n",
-           (fmod(p[0], g) > g/2 ? fmod(p[0], g) - g : fmod(p[0], g)) / 48, (fmod(p[1], g) > g/2 ? fmod(p[1], g) - g : fmod(p[1], g)) / 48,
-           (fmod(p[2], g) > g/2 ? fmod(p[2], g) - g : fmod(p[2], g)) / 48, mv[0] / 48., mv[1] / 48., mv[2] / 48.);
-    Check(eng->GetLayerAlignCount() == c0 + 1, "a layer played near the beat is lined up when it closes");
-    // (a note is heard a few ms after its press: the unmoved one says how many)
-    const int d = mv[2];
-    Check(d >= 0 && d < 12 * 48, "100 ms off: left where it was played");
-    Check(mv[0] - d < -28 * 48 && mv[0] - d > -32 * 48, "40 ms late: pulled 30 ms toward the beat (75%)");
-    Check(mv[1] - d > 22 * 48 && mv[1] - d < 26 * 48, "32 ms early: pulled 24 ms toward the beat");
+    Check(eng->GetLayerAlignCount() == c0 + 1 && eng->ShapeKind() == 2 && eng->GetPattern() == 1 && page->LoopKnobs(),
+          "a new layer: the knobs are on it (green), at tidied");
+    Turn(1, -1); Wait(300); Heard(p, &raw);
+    Check(eng->GetPattern() == 0, "knob 2 left: as played");
+    printf("  pressed %.1f / %.1f / %.1f ms off the 8th; tidied moved them %.1f / %.1f / %.1f ms\n",
+           Off8(p[0]) / 48, Off8(p[1]) / 48, Off8(p[2]) / 48, (mv[0] - raw[0]) / 48., (mv[1] - raw[1]) / 48., (mv[2] - raw[2]) / 48.);
+    bool on = true; for(int i = 0; i < 3; i++) on = on && fabs((mv[i] - raw[i]) + Off8(p[i])) < 3 * 48;
+    Check(on, "tidied: each press moved onto its nearest 8th (100 ms off too)");
+    Check(raw[0] >= 0 && raw[0] < 12 * 48 && raw[2] >= 0 && raw[2] < 12 * 48, "as played: where they were pressed");
+    Turn(1, 1); Wait(300); Heard(p, &raw);
+    Check(eng->GetPattern() == 1 && raw[0] == mv[0] && raw[2] == mv[2], "knob 2 back to tidied: the same as when it closed");
   }
-  // Swing-like: most presses 100 ms off the half beat: the layer is left alone.
-  { std::vector<double> p; std::vector<int> mv; const uint32_t c0 = eng->GetLayerAlignCount();
-    Layer({200, 805, 1400}, &p, &mv); // 100 ms off, 5 ms late, 100 ms off
-    printf("  swing: heard %.1f / %.1f / %.1f ms after\n", mv[0] / 48., mv[1] / 48., mv[2] / 48.);
-    Check(eng->GetLayerAlignCount() == c0, "a layer mostly off the grid (swing, triplets) is left as played");
-    Check(mv[0] >= 0 && mv[0] < 12 * 48 && mv[2] >= 0 && mv[2] < 12 * 48, "(its notes where they were played)");
+  // Swing-like: tidied too (straight 8ths); as played is a knob 2 click left.
+  { std::vector<double> p; std::vector<int> mv, raw;
+    Layer({200, 805, 1400}, &p, &mv);
+    Turn(1, -1); Wait(300); Heard(p, &raw);
+    printf("  swing: tidied moved %.1f / %.1f / %.1f ms\n", (mv[0] - raw[0]) / 48., (mv[1] - raw[1]) / 48., (mv[2] - raw[2]) / 48.);
+    Check(fabs((mv[0] - raw[0]) + Off8(p[0])) < 3 * 48 && raw[0] >= 0 && raw[0] < 12 * 48, "a swung layer: tidied onto 8ths, as played one click left");
   }
-  // Strength 0 (hold yellow + knob 1 all the way down): left as played.
-  { std::vector<double> p; std::vector<int> mv; const float s0 = eng->GetBeatStrength();
-    eng->SetBeatStrength(0.f); Wait(20);
-    const uint32_t c0 = eng->GetLayerAlignCount();
+  // Up to the ninth level (nine at most): still on it.
+  for(int g_ = 0; g_ < 40 && (eng->GetLoopLayerCount() < 8); g_++) Layer({620}, nullptr, nullptr);
+  { std::vector<double> p; std::vector<int> mv, raw; const uint32_t c0 = eng->GetLayerAlignCount();
     Layer({340}, &p, &mv);
-    printf("  strength 0: heard %.1f ms after\n", mv[0] / 48.);
-    Check(eng->GetLayerAlignCount() == c0 && mv[0] >= 0 && mv[0] < 12 * 48, "auto beat off: a layer stays as played");
-    eng->SetBeatStrength(s0); Wait(20);
-  }
-  // Up to the 10th layer and past it (the oldest drops): still lined up.
-  while(eng->GetLoopLayerCount() < 9) Layer({620}, nullptr, nullptr);
-  { std::vector<double> p; std::vector<int> mv; const uint32_t c0 = eng->GetLayerAlignCount();
-    Layer({340}, &p, &mv);
-    printf("  10th layer: %d layers, moved %.1f ms\n", eng->GetLoopLayerCount(), mv[0] / 48.);
-    Check(eng->GetLoopLayerCount() == 10 && eng->GetLayerAlignCount() == c0 + 1 && mv[0] < -15 * 48, "the 10th layer is lined up too");
-    // controls-99: no 11th (ten at most; yellow blinks amber)
+    Turn(1, -1); Wait(300); Heard(p, &raw);
+    printf("  9th level: %d levels, tidied moved %.1f ms\n", eng->GetLoopLayerCount(), (mv[0] - raw[0]) / 48.);
+    Check(eng->GetLoopLayerCount() == 9 && eng->GetLayerAlignCount() == c0 + 1 && fabs((mv[0] - raw[0]) + Off8(p[0])) < 3 * 48,
+          "the ninth level is tidied too, and knob 2 still works on it");
   }
   { LoopHeard(); // short blips, quiet: just that it plays
     Check(eng->IsLoopPlaying() && out_peak > .002f, "(the loop plays on)"); }
@@ -5065,7 +5073,7 @@ static void Controls81Dark(){
 // On a loop, knobs 2 and 3 do nothing and stay dark (playing, paused, blue
 // held or not); on CHOMPI's own sound they still trim, blue.
 static void Controls82NoTrim(){
-  printf("--- controls-82: knobs 2/3 dead and dark on a loop ---\n");
+  printf("--- controls-82/115: knobs 2/3 on a loop they can't shape: dark, amber on a turn ---\n");
   PowerOn(false);
   Turn(2, -100);
   eng->SetLoopBars(2);
@@ -5073,19 +5081,28 @@ static void Controls82NoTrim(){
   Check(eng->IsLoopPlaying() && !eng->TempWaiting(), "(a 2-bar loop playing, nothing on CHOMPI)");
   auto dark = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[1] == 0.f && c[2] == 0.f; };
   auto same = [&](){ return eng->GetLayerStartBeat(0) == 0 && eng->GetLayerStartBar(0) == 0 && eng->GetLayerRepBeats(0) == 0 && eng->GetLayerLenBars(0) == 2; };
-  Check(dark(2) && dark(3), "knobs 2 and 3 dark on the playing loop");
-  Turn(1, 2); Turn(2, 3); Wait(30);
-  Check(same() && dark(2) && dark(3), "turning them: the layer stays, no blink, still dark");
+  // controls-115: a loop the knobs can't shape (here a fixed-bar take,
+  // host only; on the device a loop brought back or what's left after
+  // the newest layer went): dark, and a turn blinks amber.
+  auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } return a; };
+  Check(dark(2) && dark(3), "knobs 2 and 3 dark on a loop they can't shape");
+  Turn(1, 2);
+  Check(amberBlink(2) && same(), "turning knob 2: amber, the loop stays");
+  Wait(400); Turn(2, 3);
+  Check(amberBlink(3) && same(), "turning knob 3: amber");
+  Wait(400);
+  Check(dark(2) && dark(3), "(then dark again)");
   Tap(KNOB2_SW); Tap(KNOB3_SW); Wait(400);
   Check(same() && dark(2) && dark(3), "tapping them: nothing");
-  Press(PLAY); Wait(100); Turn(1, 2); Turn(2, 3); Wait(30);
-  Check(same() && dark(2) && dark(3), "blue held: still nothing, still dark");
-  Release(PLAY); Wait(200);
-  Check(eng->IsLoopPlaying(), "letting go of blue after the dead turns: the loop keeps playing");
+  Press(PLAY); Wait(100); Turn(1, 2);
+  Check(amberBlink(2) && same(), "blue held: amber too (nothing it can shape)");
+  Release(PLAY); Wait(400);
+  Check(eng->IsLoopPlaying(), "letting go of blue: the loop keeps playing");
   Wait(450); Tap(PLAY); Wait(1500);
   Check(eng->IsLoopPaused() && dark(2) && dark(3), "paused: dark");
-  Turn(1, 2); Wait(30);
-  Check(same() && dark(2), "and a turn does nothing");
+  Turn(1, 2);
+  Check(amberBlink(2) && same(), "and a turn blinks amber");
+  Wait(400);
   Record(600);
   Check(eng->TempWaiting(), "(a take on CHOMPI)");
   auto bluish = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[2] > 0.f && c[2] > 2.f * c[1]; };
@@ -6810,25 +6827,25 @@ static size_t Take98(const int* at_ms, int n, int hold_ms, uint32_t* closed_ms =
 // maxing out"): ten levels is the most; a yellow tap then blinks amber and
 // records nothing. Deleting a layer frees its place.
 static void LayerLimit(){
-  printf("--- controls-99: at ten levels yellow blinks amber; a deleted layer frees a place ---\n");
+  printf("--- controls-99: at nine levels (controls-115) yellow blinks amber; a deleted layer frees a place ---\n");
   PowerOn(false);
   Turn(2, -100);
   Tap(LOOP); Press(Key(7)); Wait(300); Release(Key(7)); Wait(800); Tap(LOOP); Wait(800);
   WaitTakeClose(); Wait(300);
   Check(eng->IsLoopPlaying(), "(a loop)");
-  for(int g = 0; g < 40 && eng->GetLoopLayerCount() < 10; g++){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
-  Check(eng->GetLoopLayerCount() == 10, "(ten levels)");
+  for(int g = 0; g < 40 && eng->GetLoopLayerCount() < 9; g++){ Tap(LOOP); Press(Key(10)); Wait(100); Release(Key(10)); Wait(400); Tap(LOOP); Wait(450); }
+  Check(eng->GetLoopLayerCount() == 9, "(nine levels)");
   { const int16_t* first = eng->GetLoopLevelMem(0);
     Press(LOOP); Wait(60); Release(LOOP);
     bool amber = false; for(int i = 0; i < 300 && !amber; i++){ Wait(1); amber = Amber(led_pth[KidPage::kPthLoop]); }
     Press(Key(10)); Wait(100); Release(Key(10)); Wait(1500);
     printf("  full: amber %d, levels %d, state %d\n", (int)amber, eng->GetLoopLayerCount(), (int)eng->GetLoopState());
-    Check(amber && eng->GetLoopLayerCount() == 10 && eng->GetLoopLevelMem(0) == first && eng->GetLoopState() == KidLoopState::PLAYING,
-          "ten levels: a yellow tap blinks amber; no layer records, the oldest stays"); }
+    Check(amber && eng->GetLoopLayerCount() == 9 && eng->GetLoopLevelMem(0) == first && eng->GetLoopState() == KidLoopState::PLAYING,
+          "nine levels: a yellow tap blinks amber; no layer records, the oldest stays"); }
   Wait(600);
   Press(PLAY); Wait(100); Tap(LayerKey(3)); Wait(100); Tap(LayerKey(3)); Wait(600);
   Tap(LayerKey(5)); Wait(100); Tap(LayerKey(5)); Wait(600); Release(PLAY); Wait(600);
-  Check(eng->GetLoopLayerCount() == 8, "two layers deleted under blue: eight left");
+  Check(eng->GetLoopLayerCount() == 7, "two layers deleted under blue: seven left");
   for(int round = 0; round < 2; round++){
     const int n = eng->GetLoopLayerCount();
     Tap(LOOP); Wait(50);
@@ -6842,7 +6859,7 @@ static void LayerLimit(){
     Check(!amber && eng->GetLoopLayerCount() == n + 1 && pk > 0, round ? "and the second freed place takes one more" : "a freed place: a new layer records"); }
   Press(LOOP); Wait(60); Release(LOOP);
   { bool amber = false; for(int i = 0; i < 300 && !amber; i++){ Wait(1); amber = Amber(led_pth[KidPage::kPthLoop]); }
-    Check(amber && eng->GetLoopLayerCount() == 10, "full again: amber again"); }
+    Check(amber && eng->GetLoopLayerCount() == 9, "full again: amber again"); }
 }
 // controls-99 (Steve Dec 21: "i wanted the new loop to be loud against the
 // quieter older layers"; "yes that works" to a picked layer going past
@@ -7599,10 +7616,12 @@ static std::vector<int> Hits(std::initializer_list<int> g){ std::vector<int> v{0
 // the take goes on, and a bar with no hit keeps it. Playing on within that
 // bar takes it out and the take goes on. A yellow tap ends it at once.
 struct LiveRes { size_t L = 0; int in_ms = -1, last_in = -1, drops = 0, kept_ms = -1, hits = 0, big = 0, big_ms = 0, sm = 0, sm_max = 0; float beat = 0.f, b1 = 0.f; };
-static LiveRes LiveRun(const std::vector<int>& at, int hold = 40, int tap_ms = -1, int hold_last = 0, float bpm = 100.f){
+static LiveRes LiveRun(const std::vector<int>& at, int hold = 40, int tap_ms = -1, int hold_last = 0, float bpm = 100.f,
+                       const std::vector<int>* keys = nullptr, bool ring = false){
   PowerOn(false);
   eng->SetLoopBarsAuto(); eng->SetTempoBpm(bpm);
-  Turn(2, -100); // the synth short
+  if(ring){ Record(2500); Wait(500); } // a held tone on CHOMPI: each note rings about 2 s
+  else Turn(2, -100); // the synth short
   Tap(LOOP); Wait(200);
   LiveRes r;
   size_t i = 0; int down = -1, key = 7; uint8_t st = 0;
@@ -7611,7 +7630,7 @@ static LiveRes LiveRun(const std::vector<int>& at, int hold = 40, int tap_ms = -
     if(i < at.size() && t == at[i]){
       if(i > 0 && !FirstTake()) break;
       if(down >= 0) Release(Key(key));
-      key = 7 + (int)(i % 3); Press(Key(key));
+      key = keys ? (*keys)[i] : 7 + (int)(i % 3); Press(Key(key));
       down = t + (i + 1 == at.size() && hold_last > 0 ? hold_last : hold); i++;
     }
     if(down >= 0 && t == down){ Release(Key(key)); down = -1; }
@@ -7644,10 +7663,11 @@ static void LiveFile(const char* path){
   while(fgets(line, sizeof line, f)){
     char* p = line; char id[64]; int nn = 0;
     if(sscanf(p, "%63s%n", id, &nn) != 1) continue; p += nn;
-    std::vector<int> at; int v;
-    while(sscanf(p, "%d%n", &v, &nn) == 1){ at.push_back(v); p += nn; }
+    std::vector<int> at, ks; int v, k;
+    while(sscanf(p, "%d%n", &v, &nn) == 1){ at.push_back(v); p += nn;
+      if(*p == '/' && sscanf(p + 1, "%d%n", &k, &nn) == 1){ ks.push_back(k); p += 1 + nn; } }
     if(at.empty()) continue;
-    LiveRes r = LiveRun(at);
+    LiveRes r = LiveRun(at, 40, -1, 0, 100.f, ks.size() == at.size() ? &ks : nullptr);
     printf("R %s %.4f %.4f %.4f %d %.4f %.4f %d %.4f %d %.4f %d %d\n", id, r.L / 48000.f, r.in_ms / 1000.f, r.last_in / 1000.f, r.drops, r.kept_ms / 1000.f, r.beat, r.hits, r.b1, r.big, r.big_ms / 1000.f, r.sm, r.sm_max);
     if(eng->CanStepLoopLength()){ // knob 1's lengths, shortest first
       float cl[17], cb[17], cp[17]; int cur = 0; const int m = eng->PtLengths(cl, cb, cp, &cur);
@@ -7667,20 +7687,30 @@ static void LiveTake114(){
     Check(y[0] == 0.f && y[1] > 0.f, "kept: yellow green"); }
   { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500}); PrintLive("eight steady hits", r);
     Check(Near(r.L / 48.0, 4000, 30) && Near(r.in_ms, 4000, 40) && r.drops == 0, "eight steady hits: two bars"); }
-  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000}); PrintLive("beat 1 played again", r);
-    Check(Near(r.L / 48.0, 2000, 20) && Near(r.in_ms, 2000 + 625, 40) && r.drops == 0, "beat 1 played again: one bar, in a beat and a bit after it, in time");
-    Check(r.hits == 4, "the hit on beat 1 again isn't in the loop (the loop's own beat 1 plays)"); }
+  { const std::vector<int> k{7, 8, 9, 8, 7};
+    LiveRes r = LiveRun({0, 500, 1000, 1500, 2000}, 40, -1, 0, 100.f, &k); PrintLive("his first key again, a bar on", r);
+    Check(Near(r.L / 48.0, 2000, 20) && Near(r.in_ms, 2000 + 625, 40) && r.drops == 0, "controls-115: his first key again where it comes round: one bar, in a beat and a bit after it, in time");
+    Check(r.hits == 4, "the hit on his first key again isn't in the loop (the loop's own first hit plays)"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000}); PrintLive("another key on beat 1 again", r);
+    Check(Near(r.L / 48.0, 2500, 20) && r.hits == 5 && r.drops == 0, "another key there: just a hit, kept (five beats)"); }
+  { const std::vector<int> k{7, 7, 7, 7, 7, 7, 7, 7};
+    LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500}, 40, -1, 0, 100.f, &k); PrintLive("one pad, eight hits", r);
+    Check(r.L > 0 && r.hits <= 8, "one pad all the way: a loop (it may close at the bar)"); }
   { LiveRes r = LiveRun({0, 600, 1200}); PrintLive("three hits", r);
-    Check(Near(r.beat, .6, .01) && Near(r.L / 48.0, 2400, 30) && r.drops == 0, "three steady hits: a bar of their beat, a rest at the end"); }
+    Check(Near(r.beat, .6, .01) && Near(r.L / 48.0, 1800, 30) && r.drops == 0, "controls-115: three steady hits: three beats, no rest at the end"); }
   { LiveRes r = LiveRun({0, 700}); PrintLive("two hits", r);
     Check(Near(r.L / 48.0, 1400, 20) && Near(r.in_ms, 1400, 30), "two hits: they repeat as played"); }
   { LiveRes r = LiveRun({0}); PrintLive("one hit", r);
     Check(Near(r.L / 48.0, 2400, 20) && Near(r.in_ms, 2400, 30), "one hit: a bar of the purple knob's beat"); }
   { LiveRes r = LiveRun({0, 250, 750, 1250, 1750}); PrintLive("a pickup", r);
-    Check(Near(r.L / 48.0, 2000, 30) && Near(r.last_in, 2250, 40) && r.drops <= 1, "a pickup before beat 1: one bar from beat 1, the pickup at its end");
+    Check(Near(r.L / 48.0, 2000, 30) && Near(r.last_in, 2000, 40) && r.drops <= 1 && r.hits == 5, "controls-115: a pickup: one bar from his first hit, every hit in it");
     Check(r.drops == 1 && Near(r.in_ms, 500, 30), "(after the first two hits it comes in once, as two hits do, and goes at the third: as in the plan)"); }
   { LiveRes r = LiveRun({0, 500, 1000, 1500}, 40, -1, 1500); PrintLive("last key held 1.5 s", r);
-    Check(Near(r.L / 48.0, 4000, 30) && r.in_ms >= 3900 && r.drops == 0, "a last key held over the bar line: it waits, two bars"); }
+    Check(Near(r.L / 48.0, 3000, 30) && r.in_ms >= 2950 && r.drops == 0, "a last key held over the bar line: it waits, and ends on the beat he let go (six)"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000}, 40, -1, 960); PrintLive("a long last note held to the bar line", r);
+    Check(Near(r.L / 48.0, 4000, 30) && r.drops == 0 && r.hits == 7, "controls-115: a tune's long last note held to the bar line: two bars, not a beat over"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000}, 40, -1, 1060); PrintLive("let go just after the bar line", r);
+    Check(Near(r.L / 48.0, 4000, 30) && r.drops == 0, "let go just after it: still two bars (in a moment late, in time)"); }
   { LiveRes r = LiveRun({0, 500, 1000}, 40, 1500); PrintLive("yellow on the fourth beat", r);
     Check(Near(r.L / 48.0, 1500, 20) && r.kept_ms >= 1500 && r.kept_ms <= 1650 && r.drops == 0, "a yellow tap: the loop ends there, three beats, and is kept at once");
     Check(eng->GetAutoCloseCount() >= 1, "(counted)"); }
@@ -7723,34 +7753,171 @@ static void LiveTake114(){
     Check(eng->PatLive() && page->LoopKnobs(), "a first loop just made: the knobs are its");
     Check(led_pth[2][1] > 0.f && led_pth[2][0] == 0.f && led_pth[3][1] > 0.f && led_pth[1][1] > 0.f && led_pth[1][0] == 0.f, "knobs 1 to 3 green");
     const float g2 = led_pth[2][1];
+    Check(eng->GetPattern() == 1, "controls-115: knob 2 starts at tidied (the middle of three)");
     Turn(1, 1); Wait(200);
-    Check(eng->GetPattern() == 3 && eng->loop_.Length() == L0 && led_pth[2][1] > g2, "knob 2 right: even, the same length, brighter");
-    Turn(1, 1); Wait(200); Turn(1, 1); Wait(200);
-    Check(eng->GetPattern() == 4, "knob 2 stops at bounce (amber past it)");
-    Turn(1, -4); Wait(200);
-    Check(eng->GetPattern() == 0 && led_pth[3][1] == 0.f, "knob 2 left to as played; knob 3 dark there");
-    Turn(1, 2); Wait(200);
+    Check(eng->GetPattern() == 2 && eng->loop_.Length() == L0 && led_pth[2][1] > g2, "knob 2 right: even, the same length, brighter");
+    Turn(1, 1); Wait(30);
+    { bool amber = false; for(int i = 0; i < 300 && !amber; i++){ Wait(1); amber = Amber(led_pth[2]); }
+      Check(eng->GetPattern() == 2 && amber, "knob 2 stops at even (amber past it)"); }
+    Wait(300);
+    Turn(1, -3); Wait(200);
+    Check(eng->GetPattern() == 0 && led_pth[3][1] > 0.f, "knob 2 left to as played; knob 3 still lit there (controls-115)");
     Turn(2, 3); Wait(200);
-    Check(eng->GetDensity() == 3 && eng->loop_.Length() == L0, "knob 3 right: more hits");
+    Check(eng->GetDensity() == 3 && eng->loop_.Length() == L0, "knob 3 right at as played: more hits");
     bool diff = false; for(size_t j = 0; j < played.size() && !diff; j++) diff = eng->loop_.mem[j] != played[j];
     Check(diff, "and the loop plays them");
-    Turn(2, -3); Wait(200);
+    Turn(2, -4); Wait(200);
+    Check(eng->GetDensity() == -1, "knob 3 left at as played: fewer hits");
+    Turn(2, 1); Wait(200); Turn(1, 1); Wait(200);
+    Check(eng->GetPattern() == 1 && eng->GetDensity() == 0, "(back to tidied, his own hits)");
     Turn(0, 1); Wait(200);
     printf("  knob 1 right: loop %.3f s\n", eng->loop_.Length() / 48000.f);
     Check(eng->loop_.Length() > L0 && eng->IsLoopPlaying(), "knob 1 right: a longer loop");
     Turn(0, -1); Wait(200);
     Check(eng->loop_.Length() == L0, "knob 1 left: back");
-    // a layer ends it: the knobs are the layer's (dark, as in 113)
+    // a layer: the knobs are the layer's now (controls-115)
     Tap(LOOP); Wait(100); Press(Key(12)); Wait(300); Release(Key(12));
     for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
     Wait(300);
-    Check(eng->GetLoopLayerCount() == 2 && !eng->PatLive() && eng->IsLoopPlaying(), "a layer on it plays, and the knobs leave the first loop as it is");
+    Check(eng->GetLoopLayerCount() == 2 && eng->PatLive() && eng->ShapeKind() == 2 && page->LoopKnobs() && eng->IsLoopPlaying(),
+          "a layer on it plays, and the knobs move on to the layer (green)");
     Check(eng->loop_.Length() == L0, "(the loop keeps its length)");
     // a sound saved to a key, with the loop there
     Tap(PLAY); Wait(1500); // paused: a CHOMPI hold records (over a playing loop, amber)
     Record(1300); KeepOn(3); Wait(2500);
     Check(eng->SlotHasRecording(3) && eng->IsLoopPaused() && eng->GetLoopLayerCount() == 2, "saving a sound still works, the loop kept");
   }
+}
+
+// controls-115 (Steve Dec 31, "Build 115"): knobs 1 to 3 on the last thing
+// made, the newest layer shaped too, and the two fixes.
+static void Controls115(){
+  printf("--- controls-115: notes never swap; a long last note keeps the bar ---\n");
+  { LiveRes r = LiveRun({0, 500, 1000, 1300, 1360}); PrintLive("two hits in one 8th", r);
+    // the plan's strikes, in loop order: his hits in the order he played them
+    int prev = -1; bool order = true; int seen = 0;
+    for(int k = 0; k < eng->st_m_; k++){ const int h = eng->st_hit_[k]; if(h != prev && h < prev) order = false; if(h != prev) seen++; prev = h; }
+    printf("  tidied: %d strikes, in order %d\n", eng->st_m_, (int)order);
+    Check(r.hits == 5 && order && seen == 5, "tidied: two hits in one 8th keep their order (the later one a 16th after)"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000}, 40, -1, 0, 100.f, nullptr, true); PrintLive("a tune, the last note ringing", r);
+    Check(Near(r.L / 48.0, 4000, 30) && r.hits == 7 && r.drops == 0, "a tune whose last note still sounds: two bars, not seven beats"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000}); PrintLive("the same, short hits", r);
+    Check(Near(r.L / 48.0, 3500, 30) && r.hits == 7, "the same as short hits (a drum): seven beats, no dead air"); }
+
+  printf("--- controls-115: knobs 1 to 3 on the last thing made ---\n");
+  auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } Wait(400); return a; };
+  auto green = [&](int i){ const float* c = led_pth[i]; return c[1] > 0.f && c[0] == 0.f; };
+  auto dark = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[1] == 0.f && c[2] == 0.f; };
+  auto snap = [&](int lvl){ const int16_t* m = eng->GetLoopLevelMem(lvl); return std::vector<int16_t>(m, m + eng->loop_.Length() * 2); };
+  auto same = [&](int lvl, const std::vector<int16_t>& v){ const int16_t* m = eng->GetLoopLevelMem(lvl); for(size_t j = 0; j < v.size(); j++) if(m[j] != v[j]) return false; return true; };
+  auto layer = [&](int key, std::initializer_list<int> at){
+    Wait(450); Tap(LOOP); Wait(100);
+    int t0 = 0; for(int t : at){ Wait(t - t0); t0 = t; Press(Key(key)); Wait(40); Release(Key(key)); t0 += 40; }
+    for(int i = 0; i < 15000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+    Wait(400); };
+  LiveRun({0, 500, 1000, 1500}); Wait(300);
+  Check(eng->ShapeKind() == 1 && page->LoopKnobs() && green(1) && green(2) && green(3), "a first loop: knobs 1 to 3 green, on it");
+  // a second level
+  const std::vector<int16_t> first = snap(0);
+  layer(12, {130, 700, 1250});
+  Check(eng->GetLoopLayerCount() == 2 && eng->ShapeKind() == 2 && page->LoopKnobs() && green(2) && green(3), "a layer: knobs 2 and 3 green, on the layer");
+  Check(eng->GetPattern() == 1 && eng->GetDensity() == 0, "(at tidied, his own hits)");
+  { const std::vector<int16_t> lay = snap(1);
+    Turn(1, 1); Wait(300);
+    Check(eng->GetPattern() == 2 && !same(1, lay) && same(0, first), "knob 2 right on the layer: even; the first loop untouched");
+    Turn(2, 2); Wait(300);
+    Check(eng->GetDensity() == 2 && same(0, first), "knob 3 right on the layer: more hits");
+    Turn(2, -2); Wait(200); Turn(1, -2); Wait(300);
+    Check(eng->GetPattern() == 0, "knob 2 left: the layer as played");
+    Turn(2, -1); Wait(300);
+    Check(eng->GetDensity() == -1, "knob 3 left at as played: fewer");
+    Turn(2, 1); Wait(200); Turn(1, 1); Wait(300); }
+  { const size_t L0 = eng->loop_.Length(); Turn(0, 1);
+    Check(amberBlink(1) && eng->loop_.Length() == L0, "knob 1 on a layer: amber (its length is the first loop's, knob 1 only there)"); }
+  // pads played over it don't take the knobs
+  Press(Key(5)); Wait(200); Release(Key(5)); Wait(300);
+  Check(page->LoopKnobs() && green(2), "a key played over the loop: the knobs stay on the layer");
+  // CHOMPI tap: back to the sound (nothing there: a turn blinks amber)
+  Tap(CHOMPI); Wait(3500);
+  Check(!page->LoopKnobs(), "a CHOMPI tap: the knobs leave the loop");
+  { const std::vector<int16_t> lay = snap(1); Turn(1, 1);
+    Check(amberBlink(2) && same(1, lay), "nothing on CHOMPI: a turn blinks amber, the layer stays"); }
+  // hold blue and turn: the newest layer again, nothing picked
+  Press(PLAY); Wait(100);
+  Check(green(2) && green(3), "blue held: knobs 2 and 3 green on the newest layer");
+  { const std::vector<int16_t> lay = snap(1); Turn(1, 1); Wait(300);
+    Check(eng->GetPattern() == 2 && !same(1, lay), "blue held, knob 2: the newest layer, nothing picked"); }
+  Release(PLAY); Wait(400);
+  Check(page->LoopKnobs() && eng->IsLoopPlaying(), "let go of blue: the knobs stay on the layer");
+  Turn(1, -1); Wait(300);
+  // a third level; the second picked under blue is older: amber
+  layer(10, {300, 900});
+  Check(eng->GetLoopLayerCount() == 3 && eng->ShapeKind() == 2, "(a third level, the knobs on it)");
+  Press(PLAY); Wait(100); PickKey(1);
+  { const std::vector<int16_t> l1 = snap(1), l2 = snap(2); Turn(1, 1);
+    Check(amberBlink(2) && same(1, l1) && same(2, l2) && dark(2), "blue held, an older layer picked: amber, dark, nothing changes"); }
+  PickKey(2);
+  { const std::vector<int16_t> l2 = snap(2); Turn(1, 1); Wait(300);
+    Check(!same(2, l2) && eng->GetPattern() == 2, "the newest one picked: knob 2 shapes it"); }
+  Turn(1, -1); Wait(200);
+  // an older layer deleted (double tap under blue): the newest keeps its knobs
+  Tap(LayerKey(1)); Wait(100); Tap(LayerKey(1)); Wait(800);
+  Release(PLAY); Wait(600);
+  Check(eng->GetLoopLayerCount() == 2 && eng->ShapeKind() == 2 && page->LoopKnobs(), "an older layer deleted: the newest keeps its knobs");
+  { const std::vector<int16_t> l1 = snap(1); Turn(1, 1); Wait(300);
+    Check(eng->GetPattern() == 2 && !same(1, l1), "(and knob 2 still shapes it)");
+    Turn(1, -1); Wait(300); }
+  // up to nine levels; the ninth shaped
+  for(int g_ = 0; g_ < 40 && (eng->GetLoopLayerCount() < 9); g_++) layer(10 + eng->GetLoopLayerCount() % 3, {200, 800});
+  Check(eng->GetLoopLayerCount() == 9 && eng->ShapeKind() == 2 && green(2), "the ninth level: knobs on it");
+  { const std::vector<int16_t> l8 = snap(8), l7 = snap(7); Turn(1, 1); Wait(300);
+    Check(!same(8, l8) && same(7, l7), "knob 2 shapes the ninth, the eighth untouched"); }
+  { Tap(LOOP); Wait(30);
+    Check(amberBlink(KidPage::kPthLoop) && eng->GetLoopLayerCount() == 9, "a tenth: yellow blinks amber (nine at most)"); }
+  // the newest deleted (yellow twice): the one below can't be shaped
+  Wait(450); Tap(LOOP); Wait(60); Tap(LOOP); Wait(800);
+  printf("  after yellow twice: %d levels, kind %d\n", eng->GetLoopLayerCount(), eng->ShapeKind());
+  if(eng->GetLoopLayerCount() == 9){ // (a full loop: yellow can't start one, so delete under blue)
+    Press(PLAY); Wait(100); Tap(LayerKey(8)); Wait(100); Tap(LayerKey(8)); Wait(800); Release(PLAY); Wait(600); }
+  Check(eng->GetLoopLayerCount() == 8 && eng->ShapeKind() == 0 && dark(2) && dark(3), "the newest deleted: the one below can't be shaped (dark)");
+  { const std::vector<int16_t> l7 = snap(7); Turn(1, 1);
+    Check(amberBlink(2) && same(7, l7), "a turn: amber"); }
+  // a new sound: the knobs on it; a CHOMPI tap and a key: on that sound
+  Wait(450); Tap(PLAY); Wait(1500);
+  Record(900);
+  Check(eng->TempWaiting() && !page->LoopKnobs() && TrimYellow(led_pth[2]), "a new recording: the knobs on the sound");
+  { const float s0 = page->enc_values_[1]; Turn(1, 4); Wait(100);
+    Check(page->enc_values_[1] > s0, "knob 2 trims it"); }
+  KeepOn(3); Wait(2500);
+  Check(eng->SlotHasRecording(3) && !page->LoopKnobs(), "saved to a key: still on the sound");
+  Tap(PLAY); Wait(300);
+  layer(11, {200, 900});
+  Check(page->LoopKnobs() && eng->ShapeKind() == 2, "a layer: on the loop again");
+  Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(3500);
+  Check(!page->LoopKnobs() && TrimYellow(led_pth[2]), "CHOMPI then a key: on that sound");
+  Press(PLAY); Wait(100); Turn(1, 1); Wait(300); Release(PLAY); Wait(400);
+  Check(page->LoopKnobs() && eng->GetPattern() == 2, "hold blue and turn: back on the layer");
+}
+// controls-115: a loop brought back (parked loop saving) can't be shaped:
+// amber, or a sound on CHOMPI gets the trims.
+static void Controls115Restore(){
+  printf("--- controls-115: a loop brought back ---\n");
+  LoopSaveParked parked;
+  LiveRun({0, 500, 1000, 1500}); Wait(300);
+  Tap(LOOP); Wait(100); Press(Key(12)); Wait(300); Release(Key(12));
+  for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+  Wait(400);
+  KeepLoopOn(5); Wait(3000);
+  Check(LoopOnKey(5), "(the loop kept on a key)");
+  ReopenKept(5); Wait(500);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 2 && eng->ShapeKind() == 0, "brought back: playing, nothing it can shape");
+  auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } Wait(400); return a; };
+  Turn(1, 1);
+  Check(amberBlink(2), "nothing on CHOMPI: a knob 2 turn blinks amber");
+  Wait(450); Tap(PLAY); Wait(1500);
+  Record(900);
+  { const float s0 = page->enc_values_[1]; Turn(1, 4); Wait(100);
+    Check(eng->TempWaiting() && page->enc_values_[1] > s0 && TrimYellow(led_pth[2]), "a sound on CHOMPI: knob 2 trims it"); }
 }
 // controls-113: how uneven can four hits be? Hits with a random spread,
 // as a kid or an adult taps.
@@ -8074,6 +8241,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY115")){ Controls115(); Controls115Restore(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("P112B")){ Probe112B(); return 0; }
   if(getenv("P112A")){ Probe112A(); return 0; }
   if(getenv("ONLY_C112")){ Controls112(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -8216,7 +8384,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114();
+  LiveTake114(); Controls115(); Controls115Restore();
   TapSave();
   Knob1Steps();
   LayerLimit();
