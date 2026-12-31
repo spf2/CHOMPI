@@ -5021,11 +5021,12 @@ public:
         if(S < 2) S = 2;
         if(S > kPatMaxSteps) S = kPatMaxSteps;
         const float g = (float)L / (float)S;
-        const float sw = PatSwing(L, g);
-        PatSync(g, sw);
+        PatSync(g);    // controls-117 (Steve Dec 31: "syncopatd should come first? seems les noticeable")
+        PatSwing(L, g); // then the swing, on top: it swings the early notes too
     }
-    // controls-116 (Steve Dec 31, "oh swing is good"): knob 2 on past
-    // even swings first. A note between the beats (an off 8th) comes in
+    // controls-116 (Steve Dec 31, "oh swing is good"): knob 2 past even
+    // swings. controls-117: after the syncopation, so a beat 3 brought in
+    // early to the and of 2 swings with the rest. A note between the beats (an off 8th) comes in
     // later, up to a triplet's (2/3 of the beat), a little more each
     // click. Knob 3's added notes swing too. A note only moves if the
     // next one is later still, so his order holds. Counts the notes it
@@ -5049,18 +5050,20 @@ public:
         return d;
     }
     // controls-116 (Steve Dec 31, "Only syncopation", then swing too):
-    // past the swing, beat 3 of a bar comes in early, on the and of 2
-    // (swung, if it swings; a 16th early when the beat is slower than
-    // 700 ms, so a slow tune doesn't stumble), the last bar first, as the
+    // controls-117 (Steve: "syncopatd should come first? seems les
+    // noticeable"): first past even, beat 3 of a bar comes in early, on
+    // the and of 2 (the swing that comes after swings it there too; a
+    // 16th early when the beat is slower than 700 ms, so a slow tune
+    // doesn't stumble), the last bar first, as the
     // end of a phrase is where it's felt most. Each glides in turn as
     // the knob goes, so the knob never jumps. Downbeats stay (the loop
     // keeps its one), and a note only moves into a free place after the
     // one before it, so his order holds. Counts the notes it could move
     // (none: knob 2 skips the syncopation stretch).
-    KID_SMALL void PatSync(float g, float sw)
+    KID_SMALL void PatSync(float g)
     {
         const bool e8 = 2.f * g <= .35f * 48000.f;
-        const float sh = e8 ? 2.f * g - sw : g;
+        const float sh = e8 ? 2.f * g : g;
         int c[kPatMaxSteps / 16 + 1];
         int K = 0;
         for(int k = st_m_ - 1; k >= 1 && K < kPatMaxSteps / 16 + 1; k--)
@@ -5359,8 +5362,8 @@ public:
     }
     inline float GetHelp() const { return pat_help_; } // knob 2: 0 as played .. 1 even
     inline float GetKnob2() const { return pat_k2_; }  // knob 2: -1 as played, 0 tidied (the middle), 1 even
-    inline float GetSwing() const { return pat_swing_; } // knob 2 past even: 0 straight .. 1 triplet swing
-    inline float GetSync() const { return pat_sync_; } // knob 2 past the swing: 0 none .. 1 every beat 3 early
+    inline float GetSwing() const { return pat_swing_; } // knob 2 past the syncopation: 0 straight .. 1 triplet swing
+    inline float GetSync() const { return pat_sync_; } // knob 2 past even: 0 none .. 1 every beat 3 early
     inline bool HelpAtStart() const { return pat_at_start_; }
     inline int GetDensity() const { return pat_dens_; }
     // Knob 2 (by amt, of the whole sweep) / knob 3 (a click, dir).
@@ -5371,8 +5374,8 @@ public:
         if(!PatLive()) return false;
         if(knob == 2)
         {
-            // One sweep: as played, tidied in the middle, even, then swing,
-            // then syncopated on top of the swing (each stretch skipped
+            // One sweep: as played, tidied in the middle, even, then
+            // syncopated, then swing on top (controls-117; each stretch skipped
             // when it has no note to move). Left takes them off in the
             // same order backwards; below even there's no feel. A turn
             // that reaches the middle or even stops there, so a click
@@ -5384,14 +5387,15 @@ public:
             {
                 if(k < 0.f) { k = Wl > 0.f ? fminf(0.f, k + a / Wl) : 0.f; a = 0.f; }
                 else if(k < 1.f && Wr > 0.f) { k = fminf(1.f, k + a / Wr); a = 0.f; } // (tidied is even: the middle is even)
-                if(Ws > 0.f && a > 0.f) { const float t = fminf(a, (1.f - w) * Ws); w += t / Ws; a -= t; }
-                if(Wy > 0.f && a > 0.f) { const float t = fminf(a, (1.f - y) * Wy); y += t / Wy; }
+                if(Wy > 0.f && a > 0.f) { const float t = fminf(a, (1.f - y) * Wy); y += t / Wy; a -= t; }
+                if(Ws > 0.f && a > 0.f && (y >= 1.f || Wy == 0.f)) { const float t = fminf(a, (1.f - w) * Ws); w += t / Ws; }
             }
             else
             {
                 a = -a;
-                if(Wy > 0.f) { const float t = fminf(a, y * Wy); y -= t / Wy; a -= t; }
-                if(Ws > 0.f && a > 0.f) { const float t = fminf(a, w * Ws); w -= t / Ws; a -= t; }
+                if(Ws == 0.f) w = 0.f; // (knob 3 took away the notes it swung)
+                if(Ws > 0.f) { const float t = fminf(a, w * Ws); w -= t / Ws; a -= t; }
+                if(Wy > 0.f && a > 0.f) { const float t = fminf(a, y * Wy); y -= t / Wy; a -= t; }
                 if(a > 0.f)
                 {
                     if(k > 0.f) k = Wr > 0.f ? fmaxf(0.f, k - a / Wr) : 0.f;

@@ -998,6 +998,9 @@ namespace chompi
                             engine_->KnobsToLoop();
                             reset_flash_until_[k] = now + kTapFlashMs;
                             reset_flash_len_[k] = kTapFlashMs;
+                            // controls-117: near white (syncopated) a white
+                            // blink wouldn't show, so it starts dark
+                            reset_dark_first_[k] = k == 1 && knob2_whitish_;
                         }
                     }
                     else if(ktap && TrimOnLoop())
@@ -5469,15 +5472,30 @@ namespace chompi
                 // controls-116: knob 2 the same at its middle (tidied) on every take
                 const float g2 = on ? kRingFloor + (1.f - kRingFloor) * .5f * (engine_->GetKnob2() + 1.f) : 0.f;
                 const float g3 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetDensityLevel() : 0.f;
-                // controls-116 (Steve Dec 31, "colors should change too"):
-                // past even the red comes up under the full green: half
-                // way (lime) with all the swing, full yellow with all the
-                // syncopation too. Green never goes: it's still the loop.
-                // (Where tidied is already even, the middle is even: the green
-                // comes up with the yellow, so the far right looks the same.)
-                const float y2 = on ? .5f * (engine_->GetSwing() + engine_->GetSync()) : 0.f;
-                const float gg = g2 + (1.f - g2) * y2;
-                SetPthLedFloat(2, kLoopR * gg + y2, kLoopG * gg, kLoopB * gg);
+                // controls-116 (Steve Dec 31, "colors should change too"),
+                // controls-117 (Steve: "so now whitefor syncopated"): past
+                // even the green turns white as the syncopation comes in,
+                // then purple as the swing goes on top ("purple for swing";
+                // the white to purple fade keeps full blue, so it never
+                // passes orange or red). Brightness still says how far:
+                // full from even on. (Where tidied is already even, the
+                // middle is even: it comes up to full with the feel, so the
+                // far right looks the same.)
+                const float sy = on ? engine_->GetSync() : 0.f, sg = on ? engine_->GetSwing() : 0.f;
+                const float gg = g2 + (1.f - g2) * .5f * (sy + sg);
+                float c2[3];
+                for(int i = 0; i < 3; i++)
+                {
+                    const float lo = i == 0 ? kLoopR : (i == 1 ? kLoopG : kLoopB);
+                    const float sync_c = i == 0 ? kSyncR : (i == 1 ? kSyncG : kSyncB);
+                    const float swing_c = i == 0 ? kSwingR : (i == 1 ? kSwingG : kSwingB);
+                    const float base = lo + (sync_c - lo) * sy;
+                    c2[i] = (base + (swing_c - base) * sg) * gg;
+                }
+                // (a tap's white blink starts dark when the light is near white)
+                const float mx = fmaxf(c2[0], fmaxf(c2[1], c2[2]));
+                knob2_whitish_ = mx > 0.f && fminf(c2[0], fminf(c2[1], c2[2])) > .5f * mx;
+                SetPthLedFloat(2, c2[0], c2[1], c2[2]);
                 SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
             }
             else if(TrimOnLoop())
@@ -5751,7 +5769,7 @@ namespace chompi
                 const uint32_t el = left >= reset_flash_len_[k] ? 0u : reset_flash_len_[k] - left;
                 // Steve Dec 18 ("fix knob reset flash"): bright first, then
                 // dark, by turns (no dark dip to start).
-                float w = (el / kResetBlinkMs) % 2 == 0 ? 1.f : 0.f;
+                float w = (el / kResetBlinkMs + (reset_dark_first_[k] ? 1u : 0u)) % 2 == 0 ? 1.f : 0.f;
                 if(k == 4)
                 {
                     SetPthLedFloat(5, w, w, w);
@@ -5819,6 +5837,8 @@ namespace chompi
         // Dec 4, Steve: "we should use green for loops and blue for samples
         // consistently").
         static constexpr float kLoopR = 0.f, kLoopG = 1.f, kLoopB = 0.f;       // pure green (controls-51: no blue mixed in)
+        static constexpr float kSyncR = 1.f, kSyncG = 1.f, kSyncB = 1.f;       // controls-117: knob 2 syncopated, white (Steve)
+        static constexpr float kSwingR = .7f, kSwingG = 0.f, kSwingB = 1.f;    // controls-117: knob 2 swing on top, purple (Steve: "purple for swing")
         static constexpr float kSampleR = 0.f, kSampleG = .1f, kSampleB = 1.f; // blue (controls-21: was .4 green, read teal on the device)
         // ---- Brightness levels: every dim or partial light, in one place
         // (controls-41, Dec 7, Steve: "Yes, tidy it"), to tune on the
@@ -5883,6 +5903,8 @@ namespace chompi
         static const uint32_t kStepFlashMs = 80;      // controls-81: a step's white blink
         static const uint32_t kTapFlashMs = 300;      // controls-51: a tap reset's flash
         uint32_t reset_flash_until_[6] = {0, 0, 0, 0, 0, 0};
+        bool reset_dark_first_[6] = {};  // controls-117: the blink starts dark (knob 2 near white)
+        bool knob2_whitish_ = false;      // controls-117: knob 2's light is near white now
         uint32_t reset_flash_len_[6] = {1000, 1000, 1000, 1000, 1000, 1000};
         uint32_t beat_show_until_ = 0; // controls-40: knob 1 shows the beat strength
         uint32_t rest_pulse_until_ = 0; // controls-40: a resting knob was turned
