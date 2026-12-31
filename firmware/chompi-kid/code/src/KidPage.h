@@ -5466,14 +5466,18 @@ namespace chompi
                 // when they can't shape it (a loop brought back, a layer
                 // gone, an older layer picked).
                 const bool on = loop_held_ ? BlueShapes() : engine_->ShapeKind() != 0;
-                const float g2 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetHelp() : 0.f;
+                // controls-116: knob 2 the same at its middle (tidied) on every take
+                const float g2 = on ? kRingFloor + (1.f - kRingFloor) * .5f * (engine_->GetKnob2() + 1.f) : 0.f;
                 const float g3 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetDensityLevel() : 0.f;
                 // controls-116 (Steve Dec 31, "colors should change too"):
                 // past even the red comes up under the full green: half
                 // way (lime) with all the swing, full yellow with all the
                 // syncopation too. Green never goes: it's still the loop.
+                // (Where tidied is already even, the middle is even: the green
+                // comes up with the yellow, so the far right looks the same.)
                 const float y2 = on ? .5f * (engine_->GetSwing() + engine_->GetSync()) : 0.f;
-                SetPthLedFloat(2, kLoopR * g2 + y2, kLoopG * g2, kLoopB * g2);
+                const float gg = g2 + (1.f - g2) * y2;
+                SetPthLedFloat(2, kLoopR * gg + y2, kLoopG * gg, kLoopB * gg);
                 SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
             }
             else if(TrimOnLoop())

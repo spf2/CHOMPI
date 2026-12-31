@@ -7675,8 +7675,8 @@ static void LiveFile(const char* path){
       printf("K %s %d", id, cur); for(int q = 0; q < m; q++) printf(" %.4f,%.4f", cl[q], cb[q] - o); printf("\n");
     }
     if(getenv("SYNC") && eng->PatLive() && eng->ShapeKind() == 1){ // knob 2 past even: what each click of swing and syncopation does
-      const float h0s = eng->pat_help_, w0s = eng->pat_swing_, y0s = eng->pat_sync_; const bool a0s = eng->pat_at_start_; const int8_t d0 = eng->pat_dens_;
-      auto st = [&](float w, float y, int d){ eng->pat_at_start_ = false; eng->pat_help_ = 1.f; eng->pat_swing_ = w; eng->pat_sync_ = y; eng->pat_dens_ = (int8_t)d;
+      const float h0s = eng->pat_help_, k0s = eng->pat_k2_, w0s = eng->pat_swing_, y0s = eng->pat_sync_; const bool a0s = eng->pat_at_start_; const int8_t d0 = eng->pat_dens_;
+      auto st = [&](float w, float y, int d){ eng->pat_at_start_ = false; eng->pat_help_ = 1.f; eng->pat_k2_ = 1.f; eng->pat_swing_ = w; eng->pat_sync_ = y; eng->pat_dens_ = (int8_t)d;
         eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_); };
       auto list = [&](std::vector<uint32_t>* v, std::vector<int>* hv){ v->assign(eng->st_at_, eng->st_at_ + eng->st_m_); if(hv) hv->assign(eng->st_hit_, eng->st_hit_ + eng->st_m_); };
       std::vector<uint32_t> v0, v, pv, w; std::vector<int> h0, h;
@@ -7697,15 +7697,16 @@ static void LiveFile(const char* path){
       int k3 = 0, k3sw = 0; { std::vector<uint32_t> a1, a2; st(fw, fy, eng->pat_dlo_); list(&a1, nullptr); st(fw, fy, eng->pat_dhi_); list(&a2, nullptr); k3sw = eng->pat_swingable_;
         if(eng->pat_dhi_ > eng->pat_dlo_ && a1 == a2) k3 = 1;
         for(auto* q : {&a1, &a2}) { if(q->empty() || (*q)[0] != v0[0]) bad++; for(size_t k = 1; k < q->size(); k++) if((*q)[k] <= (*q)[k - 1]) bad++; } }
-      printf("Y %s %.0f %zu %d %d %d %d %d %.1f %d %d %d %d\n", id, eng->pt_P_ / 48.f, v0.size(), nsw, nsy, clicks, any, big, mxc, K, bad, k3, k3sw);
+      eng->pat_at_start_ = true; eng->pat_dens_ = 0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+      printf("Y %s %.0f %zu %d %d %d %d %d %.1f %d %d %d %d %d %d\n", id, eng->pt_P_ / 48.f, v0.size(), nsw, nsy, clicks, any, big, mxc, K, bad, k3, k3sw, (int)eng->pat_wl_, (int)eng->pat_wr_);
       if(getenv("STRIKES")){ printf("T %s %u %.2f %.2f %d", id, eng->pat_L_, eng->pt_P_, eng->pt_b1_, eng->hon_n_);
         for(int k2 = 0; k2 < eng->hon_n_; k2++) printf(" %u", eng->hon_[k2]);
         const float W[5][2] = {{0,0},{0,0},{0,0},{1,0},{1,1}};
-        for(int q = 0; q < 5; q++){ if(q < 2){ eng->pat_at_start_ = q == 1; eng->pat_help_ = 0.f; eng->pat_swing_ = 0.f; eng->pat_sync_ = 0.f; eng->pat_dens_ = 0;
+        for(int q = 0; q < 5; q++){ if(q < 2){ eng->pat_at_start_ = q == 1; eng->pat_help_ = 0.f; eng->pat_k2_ = -1.f; eng->pat_swing_ = 0.f; eng->pat_sync_ = 0.f; eng->pat_dens_ = 0;
             eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_); } else st(W[q][0], W[q][1], 0);
           printf(" | %d", eng->st_m_); for(int k2 = 0; k2 < eng->st_m_; k2++) printf(" %u,%d", eng->st_at_[k2], eng->st_hit_[k2]); }
         printf("\n"); }
-      eng->pat_help_ = h0s; eng->pat_swing_ = w0s; eng->pat_sync_ = y0s; eng->pat_at_start_ = a0s; eng->pat_dens_ = d0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+      eng->pat_help_ = h0s; eng->pat_k2_ = k0s; eng->pat_swing_ = w0s; eng->pat_sync_ = y0s; eng->pat_at_start_ = a0s; eng->pat_dens_ = d0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
     }
     if(getenv("SWEEP") && eng->PatLive() && eng->ShapeKind() == 1){ // knob 2's sweep: where each strike lands
       const float h0s = eng->pat_help_; const bool a0s = eng->pat_at_start_; const int8_t d0 = eng->pat_dens_;
@@ -7805,23 +7806,25 @@ static void LiveTake114(){
     Check(led_pth[2][1] > 0.f && led_pth[2][0] == 0.f && led_pth[3][1] > 0.f && led_pth[1][1] > 0.f && led_pth[1][0] == 0.f, "knobs 1 to 3 green");
     const float g2 = led_pth[2][1];
     printf("  knob 2 starts at %.3f of its sweep\n", eng->GetHelp());
-    Check(eng->HelpAtStart() && eng->GetHelp() > 0.f && eng->GetHelp() < 1.f, "controls-115: knob 2 starts at tidied, partway along its sweep");
+    Check(eng->HelpAtStart() && Near(g2, .575, .01), "controls-116: knob 2 starts in its middle (tidied), half-bright green, the same on every take");
     Turn(1, 130); Wait(200);
-    Check(eng->GetHelp() == 1.f && eng->loop_.Length() == L0 && led_pth[2][1] > g2 && led_pth[2][1] > .99f, "knob 2 right: even, the same length, full bright green");
+    printf("  tidied %s even here; left of the middle %s\n", eng->pat_wr_ ? "isn't" : "is already", eng->pat_wl_ ? "moves notes" : "moves none");
+    Check(eng->GetHelp() == 1.f && eng->loop_.Length() == L0 && (led_pth[2][1] > .99f || (!eng->pat_wr_ && led_pth[2][0] > 0.f)), "knob 2 right: even, the same length, brighter green (or on into the feel, where tidied was even)");
     printf("  at even: %d notes can swing, %d can come in early\n", eng->pat_swingable_, eng->pat_syncable_);
     Check(eng->pat_syncable_ > 0, "(at even, beat 3 can come in early)");
     Turn(1, 3); Wait(200);
-    Check(eng->GetHelp() == 1.f && eng->GetSync() > 0.f && eng->loop_.Length() == L0 && led_pth[2][1] > .99f && led_pth[2][0] > 0.f,
+    Check(eng->GetHelp() == 1.f && eng->GetSync() > 0.f && eng->loop_.Length() == L0 && led_pth[2][1] > g2 && led_pth[2][0] > 0.f,
           eng->pat_swingable_ ? "knob 2 on past even: swing, green turning yellow" : "knob 2 on past even: nothing to swing, so syncopated at once, green turning yellow (controls-116)");
     Turn(1, 300); Wait(200);
     const float r2 = led_pth[2][0];
-    Check(eng->GetSync() == 1.f && Near(r2, .5f * (eng->GetSwing() + 1.f), .01) && led_pth[2][1] > .99f, "far right: all the syncopation, yellow over full green");
+    Check(eng->GetSync() == 1.f && Near(r2, .5f * (eng->GetSwing() + 1.f), .01) && led_pth[2][1] > .75f, "far right: all the syncopation, green turned yellow");
     { const float y = eng->GetSync(); Turn(1, 3); Wait(30);
       bool amber = false; for(int i = 0; i < 300 && !amber; i++){ Wait(1); amber = Amber(led_pth[2]) || led_pth[2][1] == 0.f || led_pth[2][0] != r2; }
       Check(eng->GetSync() == y && !amber, "knob 2 stops at the far right, no amber (controls-115: \"just turning it into its rail\")"); }
     Wait(300);
     Turn(1, -400); Wait(200);
-    Check(eng->GetHelp() == 0.f && led_pth[3][1] > 0.f && Near(led_pth[2][1], .15, .01), "knob 2 left to as played, dim green; knob 3 still lit there (controls-115)");
+    Check((eng->pat_wl_ ? eng->GetKnob2() == -1.f && eng->GetHelp() == 0.f && Near(led_pth[2][1], .15, .01) : eng->GetKnob2() == 0.f) && eng->GetSwing() == 0.f && eng->GetSync() == 0.f && led_pth[3][1] > 0.f,
+          "knob 2 left to as played, dim green (or stays at the middle where he played it exactly); knob 3 still lit there (controls-115)");
     Turn(2, 3); Wait(200);
     Check(eng->GetDensity() == 3 && eng->loop_.Length() == L0, "knob 3 right at as played: more hits");
     bool diff = false; for(size_t j = 0; j < played.size() && !diff; j++) diff = eng->loop_.mem[j] != played[j];
@@ -7997,6 +8000,14 @@ static void Controls115Sweep(){
   run(true, &b0, &t0, &c0, &f0);
   printf("  %d clicks of feel past even (swing and syncopation, 20 each where it has notes to move)\n", f0);
   Check(f0 >= 20 && eng->GetHelp() == 0.f && c0 == 40 + f0, "from the far right, every click left (3 a click, as a knob turns) changes the loop, to as played: no dead clicks (controls-116: the feel, then 40 of help)");
+  { Tap(KNOB2_SW); Wait(300);
+    Check(eng->HelpAtStart() && eng->GetKnob2() == 0.f && Near(led_pth[2][1], .575, .01) && led_pth[2][0] == 0.f, "a tap: back to the middle, tidied, half-bright green (controls-116: the same middle on every take)");
+    int l = 0, r = 0; for(int c = 0; c < 30; c++){ const float k = eng->GetKnob2(); page->OnEncoderTurned(1, -3, 0); Wait(40); if(eng->GetKnob2() != k) l++; }
+    Tap(KNOB2_SW); Wait(300);
+    for(int c = 0; c < 30; c++){ const float k = eng->GetKnob2(); page->OnEncoderTurned(1, 3, 0); Wait(40); if(eng->GetKnob2() != k) r++; }
+    printf("  from the middle: %d clicks left to as played, %d right to even\n", l, r);
+    Check(l == 20 && r == 20 && eng->GetHelp() == 1.f, "20 clicks each side of the middle");
+    Tap(KNOB2_SW); Wait(300); }
   run(false, &b1, &t1, &c1, &f1);
   printf("  biggest step, sample to sample: playing %.4f, turning with the crossfade %.4f, without %.4f\n", b0, t0, t1);
   Check(t0 < b0 * 1.5f + .002f, "turning knob 2 through its sweep, swing and syncopation too: no click (each change crossfades)");

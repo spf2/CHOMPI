@@ -4616,7 +4616,7 @@ public:
         pt_P_ = pt_b1_ = 0.f;
         pt_L_ = 0;
         rend_x_ = 0;
-        pat_at_start_ = true; pat_help_ = .5f; pat_swing_ = 0.f; pat_sync_ = 0.f; // controls-115: tidied
+        pat_at_start_ = true; pat_help_ = .5f; pat_k2_ = 0.f; pat_swing_ = 0.f; pat_sync_ = 0.f; // controls-115: tidied
         pat_dens_ = 0;
         pat_L_ = 0;
         shp_ = 0;
@@ -5113,7 +5113,14 @@ public:
         const float d1 = dist[0] < 0.f ? 0.f : dist[0], d2 = dist[1] < 0.f ? 0.f : dist[1];
         const float D = d1 + d2;
         const float h0 = D > 0.f ? d1 / D : .5f;
-        if(pat_at_start_) pat_help_ = h0;
+        // controls-116 (Steve Dec 31, "better"): knob 2 has a fixed middle,
+        // like knob 4's dry spot: tidied, on every take. Left of it back to
+        // as played, right of it on to even, 20 clicks each; a side that
+        // moves nothing (under 1 ms in all) is skipped.
+        if(pat_at_start_) pat_k2_ = 0.f;
+        pat_wl_ = d1 > 48.f;
+        pat_wr_ = d2 > 48.f;
+        pat_help_ = pat_k2_ < 0.f ? h0 * (1.f + pat_k2_) : (pat_wr_ ? h0 + (1.f - h0) * pat_k2_ : 1.f);
         const float x = pat_help_ * D;
         int q = 0;
         float t = 0.f;
@@ -5351,6 +5358,7 @@ public:
         return pat_dhi_ > pat_dlo_ ? (float)(pat_dens_ - pat_dlo_) / (float)(pat_dhi_ - pat_dlo_) : 0.f;
     }
     inline float GetHelp() const { return pat_help_; } // knob 2: 0 as played .. 1 even
+    inline float GetKnob2() const { return pat_k2_; }  // knob 2: -1 as played, 0 tidied (the middle), 1 even
     inline float GetSwing() const { return pat_swing_; } // knob 2 past even: 0 straight .. 1 triplet swing
     inline float GetSync() const { return pat_sync_; } // knob 2 past the swing: 0 none .. 1 every beat 3 early
     inline bool HelpAtStart() const { return pat_at_start_; }
@@ -5363,16 +5371,19 @@ public:
         if(!PatLive()) return false;
         if(knob == 2)
         {
-            // one sweep: as played .. even, then swing, then syncopated
-            // on top of the swing (each skipped when it has no note to
-            // move). Left takes them off in the same order backwards;
-            // below even there's no feel. A turn that reaches even stops there, so a
-            // click never runs on past it into a stretch not worked out.
-            float a = amt, h = pat_help_, w = pat_swing_, y = pat_sync_;
+            // One sweep: as played, tidied in the middle, even, then swing,
+            // then syncopated on top of the swing (each stretch skipped
+            // when it has no note to move). Left takes them off in the
+            // same order backwards; below even there's no feel. A turn
+            // that reaches the middle or even stops there, so a click
+            // never runs on into a stretch not yet worked out.
+            float a = amt, k = pat_k2_, w = pat_swing_, y = pat_sync_;
+            const float Wl = pat_wl_ ? kSideSpan : 0.f, Wr = pat_wr_ ? kSideSpan : 0.f;
             const float Ws = pat_swingable_ > 0 ? kSwingSpan : 0.f, Wy = pat_syncable_ > 0 ? kSyncSpan : 0.f;
             if(a > 0.f)
             {
-                if(h < 1.f) { h = fminf(1.f, h + a); a = 0.f; }
+                if(k < 0.f) { k = Wl > 0.f ? fminf(0.f, k + a / Wl) : 0.f; a = 0.f; }
+                else if(k < 1.f && Wr > 0.f) { k = fminf(1.f, k + a / Wr); a = 0.f; } // (tidied is even: the middle is even)
                 if(Ws > 0.f && a > 0.f) { const float t = fminf(a, (1.f - w) * Ws); w += t / Ws; a -= t; }
                 if(Wy > 0.f && a > 0.f) { const float t = fminf(a, (1.f - y) * Wy); y += t / Wy; }
             }
@@ -5381,17 +5392,23 @@ public:
                 a = -a;
                 if(Wy > 0.f) { const float t = fminf(a, y * Wy); y -= t / Wy; a -= t; }
                 if(Ws > 0.f && a > 0.f) { const float t = fminf(a, w * Ws); w -= t / Ws; a -= t; }
-                if(a > 0.f && h > 0.f) { h = fmaxf(0.f, h - a); w = 0.f; y = 0.f; }
+                if(a > 0.f)
+                {
+                    if(k > 0.f) k = Wr > 0.f ? fmaxf(0.f, k - a / Wr) : 0.f;
+                    else if(Wl > 0.f) k = fmaxf(-1.f, k - a / Wl);
+                    if(k < (Wr > 0.f ? 1.f : 0.f)) { w = 0.f; y = 0.f; }
+                }
             }
             // (a float's crumbs: the ends are the ends)
-            if(h < 1e-4f) h = 0.f;
-            if(h > 1.f - 1e-4f) h = 1.f;
+            if(fabsf(k) < 1e-4f) k = 0.f;
+            if(k > 1.f - 1e-4f) k = 1.f;
+            if(k < -1.f + 1e-4f) k = -1.f;
             if(w < 1e-4f) w = 0.f;
             if(w > 1.f - 1e-4f) w = 1.f;
             if(y < 1e-4f) y = 0.f;
             if(y > 1.f - 1e-4f) y = 1.f;
-            if(h == pat_help_ && w == pat_swing_ && y == pat_sync_) return true;
-            pat_help_ = h;
+            if(k == pat_k2_ && w == pat_swing_ && y == pat_sync_) return true;
+            pat_k2_ = k;
             pat_swing_ = w;
             pat_sync_ = y;
             pat_at_start_ = false;
@@ -5415,6 +5432,7 @@ public:
         {
             if(pat_at_start_) return false;
             pat_at_start_ = true;
+            pat_k2_ = 0.f;
             pat_swing_ = 0.f;
             pat_sync_ = 0.f;
         }
@@ -7222,7 +7240,7 @@ public:
             shp_orig_ = o;
             shp_ = 2;
             pat_L_ = (uint32_t)L;
-            pat_at_start_ = true; pat_help_ = .5f; pat_swing_ = 0.f; pat_sync_ = 0.f;
+            pat_at_start_ = true; pat_help_ = .5f; pat_k2_ = 0.f; pat_swing_ = 0.f; pat_sync_ = 0.f;
             pat_dens_ = 0;
             PatStruck(pat_L_, 0.f, shp_P_, true); // knob 3's ends
             pat_dirty_ = true;
@@ -15011,7 +15029,9 @@ private:
     uint32_t st_at_[kPatMaxSteps + kOnsetMax]; // where each plays (loop frames), sorted
     uint8_t st_hit_[kPatMaxSteps + kOnsetMax]; // which hit
     int st_m_ = 0;
-    static constexpr float kSwingSpan = .5f, kSyncSpan = .5f; // knob 2's swing, syncopation: 20 clicks each (as played .. even is 40)
+    static constexpr float kSideSpan = .5f, kSwingSpan = .5f, kSyncSpan = .5f; // knob 2: each side of the middle, the swing, the syncopation: 20 clicks each
+    float pat_k2_ = 0.f;         // knob 2's place: -1 as played, 0 tidied (the middle), 1 even (controls-116)
+    bool pat_wl_ = true, pat_wr_ = true; // knob 2's left / right of the middle move something
     float pat_swing_ = 0.f;      // knob 2 past even: how much swing (controls-116)
     int16_t pat_swingable_ = 0;  // notes the swing can move, at even (0: knob 2 skips it)
     int16_t pat_syncable_ = 0;   // beat 3s that can come in early (0: knob 2 skips it)
