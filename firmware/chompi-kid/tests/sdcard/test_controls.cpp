@@ -7649,6 +7649,11 @@ static void LiveFile(const char* path){
     if(at.empty()) continue;
     LiveRes r = LiveRun(at);
     printf("R %s %.4f %.4f %.4f %d %.4f %.4f %d %.4f %d %.4f %d %d\n", id, r.L / 48000.f, r.in_ms / 1000.f, r.last_in / 1000.f, r.drops, r.kept_ms / 1000.f, r.beat, r.hits, r.b1, r.big, r.big_ms / 1000.f, r.sm, r.sm_max);
+    if(eng->CanStepLoopLength()){ // knob 1's lengths, shortest first
+      float cl[17], cb[17], cp[17]; int cur = 0; const int m = eng->PtLengths(cl, cb, cp, &cur);
+      const float o = eng->onset_frames_[0] / 48000.f;
+      printf("K %s %d", id, cur); for(int q = 0; q < m; q++) printf(" %.4f,%.4f", cl[q], cb[q] - o); printf("\n");
+    }
     fflush(stdout);
   }
   fclose(f);
