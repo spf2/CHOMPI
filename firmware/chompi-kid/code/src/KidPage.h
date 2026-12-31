@@ -5468,7 +5468,12 @@ namespace chompi
                 const bool on = loop_held_ ? BlueShapes() : engine_->ShapeKind() != 0;
                 const float g2 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetHelp() : 0.f;
                 const float g3 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetDensityLevel() : 0.f;
-                SetPthLedFloat(2, kLoopR * g2, kLoopG * g2, kLoopB * g2);
+                // controls-116 (Steve Dec 31, "colors should change too"):
+                // past even the red comes up under the full green: half
+                // way (lime) with all the swing, full yellow with all the
+                // syncopation too. Green never goes: it's still the loop.
+                const float y2 = on ? .5f * (engine_->GetSwing() + engine_->GetSync()) : 0.f;
+                SetPthLedFloat(2, kLoopR * g2 + y2, kLoopG * g2, kLoopB * g2);
                 SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
             }
             else if(TrimOnLoop())
