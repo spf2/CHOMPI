@@ -2597,7 +2597,6 @@ public:
 
     void StartTempRecord(KidRecordSource source)
     {
-        knobs_loop_ = false; // controls-115: a new sound has the knobs
         if(bake_kind_ == BakeKind::TEMP || lt_mode_ != 0) return; // controls-32: being baked
         if(per_key_mode_) ParkFocus(); // controls-87: the pad in focus keeps its edits
         focus_slot_ = -1;
@@ -4991,7 +4990,6 @@ public:
         loop_pos_ = (double)aud_pos_;
         beat_orig_ = take; // as played, for knobs 1 to 3 until a layer
         shp_ = 1;
-        knobs_loop_ = true; // controls-115: the knobs on the loop just made
         aud_st_ = 0;
         pat_L_ = aud_L_;
         pat_lvl_want_ = true;
@@ -5463,11 +5461,6 @@ public:
         return shp_ == 2 && shp_orig_ != nullptr && lvl_count_ >= 2 && lvl_count_ < kKidLoopLevels
                && lvl_mem_[lvl_count_] == shp_orig_;
     }
-    // The loop or layer just made has knobs 1 to 3 (a CHOMPI tap or a new
-    // recording gives them back to the sound; playing pads doesn't).
-    inline bool KnobsOnLoop() const { return knobs_loop_ && !loop_.Empty(); }
-    inline void KnobsToSound() { knobs_loop_ = false; }
-    inline void KnobsToLoop() { knobs_loop_ = true; }
     inline int ShapeKind() const { return PatLive() ? shp_ : 0; }
     inline float GetDensityLevel() const
     {
@@ -7366,7 +7359,6 @@ public:
             pat_block_ = isr_blocks_ - 2;
             layer_align_count_++;
         }
-        knobs_loop_ = true; // the knobs on the layer just made
         bexp_[b] = bexpl_[b] = 0;
         mix_done_ = false;
         loop_peaks_dirty_ = true;
@@ -10333,7 +10325,6 @@ public:
         reopen_frames_ = 0;
         reopen_active_ = true;
         shp_ = 0;            // controls-115: a loop brought back keeps no take as played,
-        knobs_loop_ = false; // and isn't one just made
     }
     // controls-53: each reopened level's own length (older files: the loop's).
     KID_SMALL void ReopenLayerLengths(const KidLayerFileHeader& h)
@@ -15170,7 +15161,6 @@ private:
     uint32_t shp_on_[kOnsetMax];
     int shp_n_ = 0;
     float shp_P_ = 0.f;
-    bool knobs_loop_ = false;
     uint32_t pat_L_ = 0, pat_avail_ = 0, pat_block_ = 0;
     float pat_len_lvl_ = 0.f;
     bool pat_dirty_ = false, pat_lvl_want_ = false;

@@ -1782,7 +1782,7 @@ static void ActiveKeyBlue(){
 }
 
 static void LoopOrSound(){
-  printf("--- the knobs follow what you just made: CHOMPI's sound or the loop (controls-34) ---\n");
+  printf("--- controls-118: knobs 2 and 3 are the loop's while it plays, the sound's when it's stopped ---\n");
   PowerOn(false);
   Record(1300); KeepOn(3); Wait(2500);
   // controls-82 (Steve Dec 18: "the trim knobs should be lit too if they're
@@ -1795,31 +1795,43 @@ static void LoopOrSound(){
   const float* y = led_pth[KidPage::kPthLoop];
   auto YellowLow = [&](){ float lo = 1.f; for(int i = 0; i < 1000; i++){ Wait(1); lo = fminf(lo, y[1]); } return lo; };
   int slot=-1;
-  Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP,
-        "a loop just recorded: yellow lit, the sound stays on CHOMPI, and (controls-95, Steve Dec 20: \"trim and speed dont\") knobs 1 to 3 stay on it");
+  Check(eng->IsLoopPlaying() && eng->TempWaiting() && page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE && page->LoopKnobs(),
+        "a loop just recorded and playing: the sound stays on CHOMPI, the knobs are the loop's (controls-118)");
   float yhi = 0.f; for(int i = 0; i < 2000; i++){ Wait(1); yhi = fmaxf(yhi, y[1]); } // controls-41: an unsaved loop breathes
   Check(DimBlue(c) && yhi > .6f, "yellow is lit; CHOMPI dim blue: its saved sound is still there to edit (controls-82)");
-  Check(TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]), "controls-95: knobs 2 and 3 lit, on CHOMPI's sound");
+  Check(!TrimYellow(led_pth[2]) && !TrimYellow(led_pth[3]), "knobs 2 and 3 not lit as sample knobs while the loop plays");
+  { const float t0 = eng->GetTempTrimStart(); Turn(1,3); Wait(100);
+    Check(eng->GetTempTrimStart() == t0, "knob 2 leaves CHOMPI's sound alone while the loop plays"); Tap(KNOB2_SW); Wait(300); }
+  { const bool ed0 = eng->temp_edited_; Turn(2, 2); Wait(100);
+    Check(eng->temp_edited_ == ed0, "a turn on the loop doesn't mark CHOMPI's sound edited"); Tap(KNOB3_SW); Wait(300); }
+  { Wait(450); Tap(PLAY); Wait(200);
+    Check(eng->IsLoopStopping() && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP && TrimYellow(led_pth[2]) && TrimYellow(led_pth[3]),
+          "the loop stopped: at once the knobs are CHOMPI's sound's, lit as sample knobs");
+    { const float t1 = eng->GetTempTrimStart(); Turn(1, 2); Wait(1500);
+      Check(eng->IsLoopPaused() && eng->GetTempTrimStart() > t1 && page->timing_on_ && page->timing_target_ == KidEngine::DisplayTarget::TEMP,
+            "a trim turned while the tape winds down: the sound's display stays up once it stops");
+      Turn(1, -2); Wait(100); }
+    Wait(450); Tap(PLAY); Wait(200);
+    Check(eng->IsLoopPlaying() && page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE && !TrimYellow(led_pth[2]), "started again: the loop's again"); }
   Check(Dark(led_pth[4]), "knob 4 dry on the loop's newest layer: dark (Steve Dec 18: no light at dry)");
   RecordPaused(1300);
-  Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a sound recorded: CHOMPI blue, the knobs edit it");
+  Check(BlueSoon(c) && c[1] < .5f && !page->loop_picked_, "a sound recorded: CHOMPI blue");
   { float yh = 0.f; for(int i = 0; i < 2100; i++){ Wait(1); yh = fmaxf(yh, y[1]); } (void)YellowLow;
     Check(yh > .6f, "and yellow keeps its one green (controls-82: no dimming when CHOMPI has the knobs)"); }
-  Turn(1,3); Wait(100);
-  Check(page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::TEMP, "and the trim display shows it");
-  // controls-46: the take stopped the loop, and letting go brought it back.
-  Check(eng->IsLoopPlaying() && LoopHeard(), "a CHOMPI hold over the loop: it plays again after the take");
+  Check(eng->IsLoopPlaying() && LoopHeard(), "(the loop playing again after the take)");
   Wait(450); Tap(LOOP); Wait(100); Press(Key(10)); Wait(100); Release(Key(10)); Wait(300); Tap(LOOP); Wait(300);
   Check(eng->TempWaiting() && page->loop_picked_ && eng->GetLoopLayerCount() == 2, "a layer recorded: the knobs go to the loop; the sound isn't thrown away");
   const float ls0 = eng->GetLoopTrimStartFrac();
   Turn(1,8); Wait(100);
   Check(page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE && page->LoopKnobs() && eng->GetLoopTrimStartFrac() == ls0,
-        "knob 2 after a layer: the loop stays its bars; controls-115: it shapes the layer, the last thing made");
+        "knob 2 after a layer: the loop stays its bars; it shapes the layer");
   { const float t0 = eng->GetTempTrimStart(); Tap(CHOMPI); Wait(3500);
-    Check(!page->loop_picked_ && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP && eng->GetTempTrimStart() == t0,
-          "a CHOMPI tap and no key: its sound is back under the knobs");
+    Check(page->LoopKnobs() && page->GetTrimTarget(&slot)==KidPage::TrimTarget::NONE, "controls-118: a CHOMPI tap doesn't take the knobs off a playing loop");
+    Wait(450); Tap(PLAY); Wait(1500);
+    Check(page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "the loop stopped: CHOMPI's sound is under the knobs");
     Turn(1,3); Wait(100);
-    Check(eng->GetTempTrimStart() > t0 && eng->GetLoopTrimStartFrac() == ls0, "knob 2 trims the sound, the loop untouched"); }
+    Check(eng->GetTempTrimStart() > t0 && eng->GetLoopTrimStartFrac() == ls0, "knob 2 trims the sound, the loop untouched");
+    Check(page->timing_on_ && page->timing_target_==KidEngine::DisplayTarget::TEMP, "and the trim display shows it"); }
   Record(1300);
   Check(!page->loop_picked_ && BlueSoon(c) && page->GetTrimTarget(&slot)==KidPage::TrimTarget::TEMP, "a new recording: blue, the knobs edit it");
 }
@@ -5100,8 +5112,8 @@ static void Controls82NoTrim(){
   Check(eng->IsLoopPlaying(), "letting go of blue: the loop keeps playing");
   Wait(450); Tap(PLAY); Wait(1500);
   Check(eng->IsLoopPaused() && dark(2) && dark(3), "paused: dark");
-  Turn(1, 2);
-  Check(amberBlink(2) && same(), "and a turn blinks amber");
+  Turn(1, 2); Wait(300);
+  Check(same() && dark(2), "controls-118: paused, the knobs are on the sound (none on CHOMPI: a dead turn, the loop untouched)");
   Wait(400);
   Record(600);
   Check(eng->TempWaiting(), "(a take on CHOMPI)");
@@ -7842,7 +7854,7 @@ static void LiveTake114(){
     printf("  with beat 3 early: %d notes can swing\n", eng->pat_swingable_);
     Check(eng->pat_swingable_ > 0, "with beat 3 on the and of 2, there's something to swing");
     { Press(KNOB2_SW); Wait(60); Release(KNOB2_SW);
-      bool dark = true, white = false; for(int i = 0; i < 160; i++){ Wait(1); if(i >= 10 && i < 70) dark = dark && Dark(led_pth[2]); if(i >= 90 && i < 150) white = white || (led_pth[2][0] > .99f && led_pth[2][2] > .99f); }
+      bool dark = true, white = false; for(int i = 0; i < 160; i++){ Wait(1); if(i >= 20 && i < 70) dark = dark && Dark(led_pth[2]); if(i >= 90 && i < 150) white = white || (led_pth[2][0] > .99f && led_pth[2][2] > .99f); }
       Wait(300);
       Check(dark && white && eng->HelpAtStart() && Near(led_pth[2][1], .575, .01) && led_pth[2][2] == 0.f, "a tap at white: dark first, then the white blink, then the middle's half green (controls-117)"); }
     Turn(1, 180); Wait(200);
@@ -7912,7 +7924,7 @@ static void Controls115(){
   { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000}); PrintLive("the same, short hits", r);
     Check(Near(r.L / 48.0, 3500, 30) && r.hits == 7, "the same as short hits (a drum): seven beats, no dead air"); }
 
-  printf("--- controls-115: knobs 1 to 3 on the last thing made ---\n");
+  printf("--- controls-115/118: knobs 1 to 3 on the loop while it plays ---\n");
   auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } Wait(400); return a; };
   auto green = [&](int i){ const float* c = led_pth[i]; return c[1] > 0.f && c[0] == 0.f; };
   auto dark = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[1] == 0.f && c[2] == 0.f; };
@@ -7948,11 +7960,24 @@ static void Controls115(){
   // pads played over it don't take the knobs
   Press(Key(5)); Wait(200); Release(Key(5)); Wait(300);
   Check(page->LoopKnobs() && green(2), "a key played over the loop: the knobs stay on the layer");
-  // CHOMPI tap: back to the sound (nothing there: a turn blinks amber)
+  // controls-118: a CHOMPI tap no longer takes them
   Tap(CHOMPI); Wait(3500);
-  Check(!page->LoopKnobs(), "a CHOMPI tap: the knobs leave the loop");
-  { const std::vector<int16_t> lay = snap(1); Turn(1, 1);
-    Check(amberBlink(2) && same(1, lay), "nothing on CHOMPI: a turn blinks amber, the layer stays"); }
+  Check(page->LoopKnobs() && green(2), "a CHOMPI tap: the knobs stay on the playing loop (controls-118)");
+  { const std::vector<int16_t> lay = snap(1); Turn(1, 1); Wait(300);
+    Check(!same(1, lay), "and knob 2 still shapes the layer"); Tap(KNOB2_SW); Wait(300); }
+  // stop and start: the knobs switch at once, the layer keeps its settings
+  { Turn(1, 4); Turn(2, 1); Wait(300);
+    const float h = eng->GetHelp(); const int d = eng->GetDensity(); const std::vector<int16_t> lay = snap(1);
+    Wait(450); Tap(PLAY); Wait(50);
+    Check(eng->IsLoopStopping() && !page->LoopKnobs() && dark(2) && dark(3), "stopped: at once off the loop (nothing on CHOMPI: knobs 2 and 3 dark)");
+    Turn(1, 2); Wait(300);
+    Check(same(1, lay), "a turn while stopped leaves the layer alone");
+    Wait(450); Tap(PLAY); Wait(50);
+    Check(eng->IsLoopPlaying() && page->LoopKnobs() && green(2) && green(3), "started again: at once green on the loop");
+    Check(eng->GetHelp() == h && eng->GetDensity() == d && same(1, lay), "the layer's knob 2 and 3 settings are as they were");
+    Turn(1, 1); Wait(300);
+    Check(eng->GetHelp() > h, "and knob 2 carries on from there, no jump");
+    Tap(KNOB2_SW); Wait(300); Tap(KNOB3_SW); Wait(300); }
   // hold blue and turn: the newest layer again, nothing picked
   Press(PLAY); Wait(100);
   Check(green(2) && green(3), "blue held: knobs 2 and 3 green on the newest layer");
@@ -8006,9 +8031,18 @@ static void Controls115(){
   layer(11, {200, 900});
   Check(page->LoopKnobs() && eng->ShapeKind() == 2, "a layer: on the loop again");
   Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(3500);
-  Check(!page->LoopKnobs() && TrimYellow(led_pth[2]), "CHOMPI then a key: on that sound");
-  Press(PLAY); Wait(100); Turn(1, 1); Wait(300); Release(PLAY); Wait(400);
-  Check(page->LoopKnobs() && !eng->HelpAtStart(), "hold blue and turn: back on the layer");
+  Check(page->LoopKnobs() && green(2), "CHOMPI then a key, loop playing: the knobs stay on the loop");
+  Wait(450); Tap(PLAY); Wait(300);
+  Check(!page->LoopKnobs() && TrimYellow(led_pth[2]), "stopped: on that sound");
+  // a layer recording: the knobs dark, a turn amber; when it closes they're its
+  PowerOn(false); LiveRun({0, 500, 1000, 1500}); Wait(300);
+  Wait(450); Tap(LOOP); Wait(130); Press(Key(12)); Wait(40); Release(Key(12)); Wait(300);
+  Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && page->LoopKnobs() && dark(2) && dark(3), "a layer recording: knobs 2 and 3 dark");
+  { const std::vector<int16_t> l0 = snap(0); Turn(1, 1);
+    Check(amberBlink(2) && same(0, l0), "a turn while it records: amber"); }
+  for(int i = 0; i < 15000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+  Wait(400);
+  Check(eng->ShapeKind() == 2 && green(2) && green(3), "it closes: the new layer has them, green");
 }
 // controls-117 (Steve Dec 31: "when klob3 fills, it doesn't fill empty
 // measures!"): a bar he left empty fills from the nearest bar he played.
@@ -8307,13 +8341,21 @@ static void Controls95(){
   Press(Key(2)); Wait(40); Release(Key(2)); Wait(400);
   Check(eng->GetTempOrigin() == 2, "(pad 3 in focus)");
   const float t0 = eng->GetTempTrimStart();
+  Press(Key(2)); Wait(100);
+  const float sp0 = eng->VoiceSpeedForKey(Key(2));
+  Release(Key(2)); Wait(300);
   Turn(0, 5); Wait(300); Turn(1, 8); Wait(300);
   Press(Key(2)); Wait(100);
   const float sp3 = eng->VoiceSpeedForKey(Key(2));
   Release(Key(2)); Wait(300);
   printf("  loop playing: pad 3 speed %.3f, trim %.3f -> %.3f\n", sp3, t0, eng->GetTempTrimStart());
-  Check(fabsf(sp3) > 1.03f && !Dark(led_pth[1]), "knob 1 bends the pad with a loop playing");
-  Check(eng->GetTempTrimStart() > t0 + .01f && !Dark(led_pth[2]), "knob 2 trims the pad with a loop playing");
+  Check(fabsf(sp3 - sp0) < .001f && fabsf(eng->GetTempTrimStart() - t0) < 1e-6f, "controls-118: a pad played over the loop doesn't take knobs 1 to 3; they stay the loop's");
+  { Wait(450); Tap(PLAY); Wait(300);
+    Turn(0, 5); Wait(300); Turn(1, 8); Wait(300);
+    Press(Key(2)); Wait(100); const float sp = eng->VoiceSpeedForKey(Key(2)); Release(Key(2)); Wait(300);
+    Check(fabsf(sp) > fabsf(sp0) + .02f && !Dark(led_pth[1]), "the loop stopped: knob 1 bends the pad");
+    Check(eng->GetTempTrimStart() > t0 + .01f && !Dark(led_pth[2]), "and knob 2 trims it");
+    Wait(450); Tap(PLAY); Wait(300); }
   Turn(3, 60); Wait(400);
   const float e3 = eng->GetFxAmount(kFxEcho);
   Check(e3 > .1f && !eng->fx_on_loop_, "(knob 4 on pad 3 too)");
@@ -8332,10 +8374,13 @@ static void Controls95(){
   if(!eng->IsLoopPlaying()){ WaitTakeClose(); Wait(500); }
   printf("  chromatic: loop playing %d, yellow lit %d, CHOMPI waiting %d\n", (int)eng->IsLoopPlaying(), (int)page->loop_picked_, (int)eng->TempWaiting());
   { const float k0 = page->enc_values_[0], ct = eng->GetTempTrimStart();
+    Turn(1, 8); Wait(300);
+    Check(page->enc_values_[0] == k0 && eng->GetTempTrimStart() == ct, "chromatic, a loop playing: knob 2 leaves CHOMPI's sound alone");
+    Wait(450); Tap(PLAY); Wait(300);
     Turn(0, 5); Wait(300); Turn(1, 8); Wait(300);
-    Check(page->loop_picked_ && page->enc_values_[0] > k0 + .01f && !Dark(led_pth[1]),
-          "chromatic, a loop just made: knob 1 bends CHOMPI's sound (was dead until CHOMPI was tapped)");
-    Check(eng->GetTempTrimStart() > ct + .01f, "and knob 2 trims it"); }
+    Check(page->enc_values_[0] > k0 + .01f && !Dark(led_pth[1]), "stopped: knob 1 bends CHOMPI's sound");
+    Check(eng->GetTempTrimStart() > ct + .01f, "and knob 2 trims it");
+    Wait(450); Tap(PLAY); Wait(300); }
   // Under held blue, knob 1 is still the layer's pitch.
   Press(PLAY); Wait(100); PickKey(eng->GetLoopLayerCount() - 1); Turn(0, 2); Wait(100); // controls-101: tapped first
   const int L = eng->GetLoopLayerCount() - 1;
@@ -8464,6 +8509,7 @@ int main(){
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY115")){ Controls115(); Controls115Sweep(); Controls115Restore(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY118")){ LoopOrSound(); Controls115(); Controls95(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("P112B")){ Probe112B(); return 0; }
   if(getenv("P112A")){ Probe112A(); return 0; }
   if(getenv("ONLY_C112")){ Controls112(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }

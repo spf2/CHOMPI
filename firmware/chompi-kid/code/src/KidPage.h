@@ -109,12 +109,6 @@
 #include "hardware.h"
 #include "temp_led_stuff.h"
 
-// controls-82 (Steve Dec 18: "Drop it for now"): knobs 2 and 3 on a loop
-// layer (start beat, repeat rate) are parked for a later level. 1 brings
-// them back.
-#ifndef KID_LAYER_TRIM
-#define KID_LAYER_TRIM 0
-#endif
 // controls-88 (Steve Dec 18: "Drop loop saving"): a loop can't go to a key.
 // Save and restore are for samples only; the loop save code (the loop as
 // a sound on its key, its dry layers beside it) is parked for a later
@@ -438,7 +432,6 @@ namespace chompi
                         else
                             chompi_taps_ = 1;
                         last_chompi_tap_time_ = now;
-                        engine_->KnobsToSound(); // controls-115: the knobs back to the sound
                         // controls-41 (Dec 7, Steve: "yes", to: one tap,
                         // then a dark key saves, a lit key brings, a 2 s
                         // hold over a lit key writes over it; two taps
@@ -990,37 +983,17 @@ namespace chompi
                     // blink if its reseting"): on the loop or layer they
                     // shape, a tap puts that knob back (2 tidied, 3 his
                     // hits), with the tap's flash; already there, nothing.
-                    if(ktap && (LoopKnobs() || (loop_held_ && BlueShapes())))
+                    if(ktap && LoopKnobs())
                     {
                         if(loop_held_) loop_peeled_ = true;
-                        if(engine_->ResetPattern(k + 1))
+                        if(LoopShapes() && engine_->ResetPattern(k + 1))
                         {
-                            engine_->KnobsToLoop();
                             reset_flash_until_[k] = now + kTapFlashMs;
                             reset_flash_len_[k] = kTapFlashMs;
                             // controls-117: near white (syncopated) a white
                             // blink wouldn't show, so it starts dark
                             reset_dark_first_[k] = k == 1 && knob2_whitish_;
                         }
-                    }
-                    else if(ktap && TrimOnLoop())
-                    {
-                        if(loop_held_) loop_peeled_ = true; // controls-82: still a gesture under blue
-#if KID_LAYER_TRIM
-                        // controls-79: a tap under blue puts the layer's
-                        // start (knob 2) or length (knob 3) back as played.
-                        const int L = TrimLayer();
-                        if(L >= 0 && engine_->GetLayerStartBar(L) >= 0)
-                        {
-                            loop_peeled_ = true;
-                            const bool ok = k == 1 ? engine_->ResetLayerStart(L) : engine_->ResetLayerRepeat(L);
-                            if(ok)
-                            {
-                                reset_flash_until_[k] = now + kTapFlashMs;
-                                reset_flash_len_[k] = kTapFlashMs;
-                            }
-                        }
-#endif
                     }
                     else if(ktap)
                     {
@@ -1074,7 +1047,7 @@ namespace chompi
                             reset_flash_len_[0] = kTapFlashMs;
                         }
                     }
-                    if(tap && k == 0 && !loop_held_ && !KnobOneIsTempo()
+                    if(tap && k == 0 && !loop_held_ && !KnobOneIsTempo() && !LoopKnobs()
                        && (engine_->TempWaiting() || SynthPicked())) // controls-95
                         TapReset(0, now);
                     if(tap && k == 4 && PurpleIsTempo())
@@ -1158,7 +1131,8 @@ namespace chompi
             // loop or layer was made (knob 4's rule since controls-94).
             if(!loop_held_ && !yellow_holding_ && !yellow_knob_
                && encoderID <= 3
-               && !(encoderID == 0 && KnobOneIsTempo()))
+               && !(encoderID == 0 && KnobOneIsTempo())
+               && !(encoderID <= 2 && LoopKnobs())) // controls-118: not a turn on the loop
                 engine_->MarkTempEdited();
             if(encoderID == 0 && loop_held_)
             {
@@ -1181,8 +1155,21 @@ namespace chompi
                     Nope(1, true); // an octave each way
                 return true;
             }
+            if(loop_held_ && (encoderID == 1 || encoderID == 2)) loop_peeled_ = true; // a turn under blue is a gesture
             if(encoderID <= 2 && LoopKnobs())
             {
+                // controls-118 (Steve Dec 31: "back to the modality of knob2
+                // and 3. it's very silly how it works now", "yeah duh" to:
+                // loop playing = the loop, stopped = the sample): while a
+                // loop plays, knobs 1 to 3 shape it (its newest layer, or the
+                // first loop); nothing else switches them. Blue held with an
+                // older layer picked, or a loop that can't be shaped: amber.
+                if(loop_held_) loop_peeled_ = true;
+                if(encoderID > 0 && !LoopShapes())
+                {
+                    Nope(encoderID + 1, true);
+                    return true;
+                }
                 // controls-114 (Steve Dec 30: "maybe the left trim knob
                 // cycles though some patterns, and the right changes the
                 // density"; "mostly if i make a mistake i want to fix it
@@ -1240,90 +1227,6 @@ namespace chompi
                     BendSpeedTurn(turns);
                     pitch_guide_until_ = daisy::System::GetNow() + kPitchGuideHoldMs;
                 }
-                return true;
-            }
-            if((encoderID == 1 || encoderID == 2) && loop_held_ && !engine_->IsLoopEmpty())
-            {
-                // controls-115 (Steve Dec 31, "Build 115"): under held blue,
-                // knobs 2 and 3 shape the newest layer, nothing picked or it
-                // picked, and the knobs stay on it; an older layer (its take
-                // as played is gone) blinks amber.
-                loop_peeled_ = true;
-                const int dir = turns > 0 ? 1 : -1;
-                if(BlueShapes() && engine_->StepPattern(encoderID + 1, dir, (float)turns * kHelpPerTurn))
-                    engine_->KnobsToLoop();
-                else
-                    Nope(encoderID + 1, true);
-                return true;
-            }
-            if((encoderID == 1 || encoderID == 2) && TrimOnLoop())
-            {
-                // controls-115: a loop brought back, or what's left after
-                // the newest layer went, can't be shaped: amber.
-                Nope(encoderID + 1, true);
-                // controls-82 (Steve Dec 18: "Drop it for now"): layer trim
-                // is parked. On a loop, knobs 2 and 3 do nothing and stay
-                // dark; layers keep the auto beat from when they were played.
-                // Under held blue the turn is still a gesture, so letting go
-                // of blue doesn't pause the loop.
-                if(loop_held_) loop_peeled_ = true;
-#if KID_LAYER_TRIM
-                // controls-79 (Steve Dec 16: "i think we mostly just want to
-                // change what bar it starts on?", "knob3 could be length",
-                // "Queue it for 79"): under held blue, knob 2 moves where the
-                // newest (or picked) layer starts, a bar a step, round its
-                // take; knob 3 its length, 1, 2 or 4 bars. The keys keep
-                // showing the layers (controls-78's beat view is gone).
-                // controls-81 (Steve Dec 17: "knob3 should how it repeats"):
-                // knob 3 now steps how often the layer repeats, from dry
-                // (right = more often: bars, half bar, beat).
-                const int L = TrimLayer();
-                // controls-81 (Steve Dec 17: "if not active, they should be
-                // dark"): a knob that can't move this layer does nothing
-                // (and its light is dark).
-                if(L < 0 || !(encoderID == 1 ? engine_->CanMoveLayerStart(L) : engine_->CanStepLayerRepeat(L)))
-                    return true;
-                loop_peeled_ = true; // the turn was the gesture: no tap
-                int& acc = trim_acc_[encoderID - 1];
-                acc += turns;
-                // controls-80: knob 2 a beat every 2 clicks, knob 3 a
-                // length every 3.
-                const int need = encoderID == 1 ? kBeatClicks : kBarsClicks;
-                if(acc < need && acc > -need)
-                    return true;
-                const int step = acc > 0 ? 1 : -1;
-                acc = 0;
-                float share = 1.f;
-                // controls-80 (Steve Dec 17: "turning knob 2 to the right
-                // slides the hit to the left ... pls fix"): right moves the
-                // layer's sound later (its start in the take earlier), as if
-                // dragging the hit along the loop.
-                const bool ok = encoderID == 1 ? engine_->MoveLayerStart(L, -step, &share)
-                                               : engine_->StepLayerRepeat(L, step);
-                // controls-80 (Steve Dec 17: "at least flash amber if
-                // sample has moved off the loop"): the move left most of
-                // the layer's sound outside what plays (a drum hit cut
-                // out), so the same amber as a knob end: gone too far.
-                if(!ok || share < kDropShare)
-                    Nope(encoderID == 1 ? 2 : 3, true);
-                else
-                {
-                    // controls-81 (Steve Dec 17: "if active, then turning
-                    // knob should give some visual feedback"): each step a
-                    // quick white blink, heard or not (a paused loop).
-                    reset_flash_until_[encoderID] = daisy::System::GetNow() + kStepFlashMs;
-                    reset_flash_len_[encoderID] = kStepFlashMs;
-                    // controls-81 (Steve Dec 17: "i can't hear anything
-                    // moving around"; "Add the jump to 81"): a quarter
-                    // second after the last knob 2 step, the loop jumps to a
-                    // beat before the hit, so it is heard landing at once.
-                    if(encoderID == 1)
-                    {
-                        hit_jump_at_ = daisy::System::GetNow() + kHitJumpMs;
-                        hit_jump_layer_ = L;
-                    }
-                }
-#endif
                 return true;
             }
             if(encoderID == 1 || encoderID == 2)
@@ -3357,7 +3260,7 @@ namespace chompi
             // trim knobs are dead.
             // controls-95: a loop just made no longer takes them off the
             // sound (only held blue does), as knob 4 since controls-94.
-            if(loop_held_ || LoopKnobs()) // controls-115: or the loop has them
+            if(LoopKnobs()) // controls-118: a loop playing has them
                 return TrimTarget::NONE;
             // The waiting temp recording (BOTH modes).
             if(engine_->TempWaiting())
@@ -3731,8 +3634,8 @@ namespace chompi
         void RecallTimingDisplay()
         {
             const KidLoopState ls = engine_->GetLoopState();
-            if(ls == KidLoopState::PAUSED)
-                ShowTimingDisplay(true); // persistent while paused
+            if(ls == KidLoopState::PAUSED || engine_->IsLoopStopping())
+                ShowTimingDisplay(true); // persistent while paused (or winding down: controls-118, the sound's)
             else if(ls == KidLoopState::PLAYING || ls == KidLoopState::OVERDUBBING)
                 ShowTimingDisplay(false); // one cycle, then fade
             else
@@ -3804,7 +3707,9 @@ namespace chompi
                     ResetForNewLoop(); // a new loop starts from a clean state
                 else if(prev_loop_state_ == KidLoopState::PLAYING && ls == KidLoopState::PAUSED)
                 {
-                    HideTimingDisplay();
+                    // controls-118: a trim turned after the blue tap stays up
+                    if(!(timing_on_ && timing_persistent_ && timing_target_ != KidEngine::DisplayTarget::LOOP))
+                        HideTimingDisplay();
                     pad_paused_ = false;
                 }
                 else if(prev_loop_state_ == KidLoopState::PAUSED && ls == KidLoopState::PLAYING)
@@ -4262,23 +4167,20 @@ namespace chompi
         // after recording one right?"; "Build 115"): knobs 1 to 3 are on the
         // last thing made. A loop or layer just made has them (green) until
         // a CHOMPI tap or a new recording; playing pads doesn't take them.
+        // controls-118 (Steve Dec 31: "it's very silly how it works now",
+        // "yeah duh" to: loop playing = the loop, stopped = the sample):
+        // knobs 1 to 3 are on the loop while it plays (and isn't all
+        // muted), else on the sound. Nothing else switches them.
         bool LoopKnobs() const
         {
-            return !loop_held_ && engine_->KnobsOnLoop() && TrimOnLoop();
+            return engine_->IsLoopPlaying() && !engine_->IsLoopStopping() && !engine_->IsLoopSilent(); // a blue tap: off it at once
         }
-        bool TrimOnLoop() const
+        // ...and they can shape it: the newest layer (or the first loop),
+        // not an older layer picked under held blue.
+        bool LoopShapes() const
         {
-            if(loop_held_) return true;
-            if(engine_->IsLoopEmpty() || engine_->IsLoopSilent()) return false;
-            if(engine_->IsRecording() || engine_->GetEditSlot() >= 0) return false;
-            return engine_->KnobsOnLoop() || !engine_->TempWaiting();
-        }
-        // Under held blue: knobs 2 and 3 shape the newest layer (or the
-        // first loop), picked or with nothing picked; an older one can't be.
-        bool BlueShapes() const
-        {
-            if(!loop_held_ || engine_->IsLoopEmpty() || engine_->ShapeKind() == 0) return false;
-            return !LayerPicked() || sel_layer_ == engine_->GetLoopLayerCount() - 1;
+            if(engine_->ShapeKind() == 0) return false;
+            return !loop_held_ || !LayerPicked() || sel_layer_ == engine_->GetLoopLayerCount() - 1;
         }
         int TrimLayer() const
         {
@@ -5417,18 +5319,18 @@ namespace chompi
             {
                 float semis = 0.f;
                 bool lit = true, layer = false, rev = false;
-                if(LoopKnobs())
-                {
-                    layer = true; // controls-114: the loop's length, green
-                    lit = engine_->CanStepLoopLength();
-                    semis = -1.f;
-                }
-                else if(loop_held_)
+                if(loop_held_)
                 {
                     const int L = TrimLayer();
                     layer = true;
                     if(L < 0) lit = false;
                     else semis = fabsf((float)engine_->GetLayerShift(L));
+                }
+                else if(LoopKnobs())
+                {
+                    layer = true; // controls-114: the loop's length, green
+                    lit = engine_->CanStepLoopLength();
+                    semis = -1.f;
                 }
                 else if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
                     semis = 0.f; // CHOMPI recording: at rest
@@ -5462,13 +5364,13 @@ namespace chompi
             // Knobs 2/3: blue on CHOMPI's sound (amber past the detected
             // sound boundary), brightness = how much is trimmed; pressed,
             // blue with brightness = attack/decay; green on a layer.
-            if(LoopKnobs() || loop_held_)
+            if(LoopKnobs())
             {
                 // controls-115: green, as bright as how far right: knob 2
                 // as played, tidied, even; knob 3 fewer to more hits. Dark
                 // when they can't shape it (a loop brought back, a layer
                 // gone, an older layer picked).
-                const bool on = loop_held_ ? BlueShapes() : engine_->ShapeKind() != 0;
+                const bool on = LoopShapes(); // controls-118: dark when it can't be shaped
                 // controls-116: knob 2 the same at its middle (tidied) on every take
                 const float g2 = on ? kRingFloor + (1.f - kRingFloor) * .5f * (engine_->GetKnob2() + 1.f) : 0.f;
                 const float g3 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetDensityLevel() : 0.f;
@@ -5496,23 +5398,6 @@ namespace chompi
                 const float mx = fmaxf(c2[0], fmaxf(c2[1], c2[2]));
                 knob2_whitish_ = mx > 0.f && fminf(c2[0], fminf(c2[1], c2[2])) > .5f * mx;
                 SetPthLedFloat(2, c2[0], c2[1], c2[2]);
-                SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
-            }
-            else if(TrimOnLoop())
-            {
-                // controls-78 (Steve Dec 16: "the lights over them should be
-                // blue when editing a sample and green when editing a
-                // loop"): under blue they trim a layer, so green.
-                // controls-81 (Steve Dec 17: "if not active, they should be
-                // dark"): each lit only when it can move the layer.
-#if KID_LAYER_TRIM
-                const int L = TrimLayer();
-                const float g2 = L >= 0 && engine_->CanMoveLayerStart(L) ? 1.f : 0.f;
-                const float g3 = L >= 0 && engine_->CanStepLayerRepeat(L) ? 1.f : 0.f;
-#else
-                const float g2 = 0.f, g3 = 0.f; // controls-82: layer trim parked
-#endif
-                SetPthLedFloat(2, kLoopR * g2, kLoopG * g2, kLoopB * g2);
                 SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
             }
             else if(SynthPicked())
