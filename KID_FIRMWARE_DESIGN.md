@@ -244,6 +244,18 @@ Everything below is the record of how the firmware got here, newest first, kept 
 
 Steve Dec 31: "i think we're a little off the mark now with "start at beat 1". how does one even know that."; "i don't like that the knobs would still be dead when building a loop"; "Build 115". The loop starts at his first hit and keeps every hit; his first key again a bar or more on closes it. Knob 2 is three stops (as played, tidied, even; halfway and bounce gone, they couldn't be told apart in blind pairs), knob 3 works at every stop, and both follow the last thing made, layers included (nine levels). Fixes: tidying never swaps two hits; a tune ending on a long ringing note keeps whole bars; a tapped recording ringing through its sustain no longer counts as a held key (since controls-99 it kept the take open as long as it rang). On the 780 generated takes through the firmware, what he'd hear is right for 90% of adult takes and 68% of kid takes (114: 61% and 39%), 90% and 84% after one knob 1 click; the loop sounds more than 0.25 s before he plays on in 54% (adult) and 59% (kid).
 
+### controls-119: knob 3, a steady beat before the fills
+
+Steve Dec 31: "knob3 should first try to fill measure with steady beat, then add fill beats". Knob 3 right on a loop now has three stages: the missing bars (as in 117), then a steady beat, then the fills.
+
+- **Steady beat.** Each click puts a hit on the next empty quarter-note beat, in every bar at once, beat 1 first, then 3, then 2 and 4 (the same strongest-first order). A bar with all its beats played gets nothing in this stage. Only then do the clicks add notes between the beats.
+- **His loop's own beat.** The beat places are the loop's own 16th grid, so as played an added hit is nudged like the hit it repeats, and knob 2 to swing or syncopation moves it as it moves his.
+- **No doubles.** A beat with one of his hits within 1.25 16ths of it (one just early or late) counts as played.
+- **Tunes.** A beat under a note still ringing (at least -14 dB, the 117 rule) is left alone, so on a ringing tune this stage often adds nothing and knob 3 goes straight to the fills.
+- **Knob 2 still slides.** As played, tidied and even add the same number of notes at every click (even takes its beat count from tidied).
+
+On 260 of the generated takes, the first click's added notes land on a beat 48% of the time (42% before), notes added next to one of his within 1.25 16ths fall from 30 to 15 on the first click and from 502 to 339 after four, no click is dead and none of his hits goes.
+
 ### controls-119: knob 2 twice as quick, knob 3 half as quick (on a loop)
 
 Steve Dec 31: "knob 3 is too sensitive, and knob2 isn't sensitive enough". On a loop, knob 2's stretches (as played, even, syncopated, swing) are 10 slow clicks each, not 20: 10 from the middle to as played, up to 30 to the far right (kSideSpan, kSyncSpan, kSwingSpan). Knob 3 takes two clicks a note (kDensClicks), missing bars included; its light moves on each click. The cause was the steps themselves, not the knob speed-up: knob 3 ignores the speed-up, a click put a note in every bar (6 clicks added about 18 notes to a 10-note loop), and knob 2's per-click moves were too small to hear on many adult takes. Sample trim is unchanged.

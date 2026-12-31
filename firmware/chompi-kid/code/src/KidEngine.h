@@ -5210,9 +5210,23 @@ public:
         // before on a tie): its rhythm and its notes first, strongest
         // places first, then the rest. A bar under a note still ringing
         // isn't empty (his note still a fifth as loud halfway in): it stays his held note.
+        // controls-119 (Steve Dec 31: "knob3 should first try to fill
+        // measure with steady beat, then add fill beats"): past the
+        // missing bars, each bar's empty beats come next, then the places
+        // between them. A beat he played a little early or late (within a
+        // 16th and a quarter) is already there; one under a note still
+        // ringing waits for the fills, so a held note isn't chopped.
+        bool qok[kPatMaxSteps / 4];
+        for(int qi = 0; qi < (S + 3) / 4; qi++)
+        {
+            const float x = (float)(qi * 4) * g16;
+            bool cov = false;
+            for(int i = 0; i < n && !cov; i++) cov = fabsf(PatCirc((float)rel[i] - x, L)) <= 1.25f * g16;
+            qok[qi] = !cov && (pos >= 2 || !PatRinging(n, rel, x, g16, L));
+        }
         constexpr int NB = kPatMaxSteps / 16 + 1;
         uint8_t keep[kPatMaxSteps] = {}, rank[kPatMaxSteps];
-        uint8_t nbb[NB], rb[NB], ncp[NB];
+        uint8_t nbb[NB], rb[NB], ncp[NB], nq[NB];
         int8_t from[NB];
         const int nbars = (S + 15) / 16;
         int empty = 0, ring = 0;
@@ -5226,16 +5240,25 @@ public:
             nbb[bi] = (uint8_t)nb;
             rb[bi] = 0;
             ncp[bi] = 0;
+            nq[bi] = 0;
             from[bi] = -1;
             if(nb == 0) continue;
             uint8_t* rk = rank + s0;
             int r = 0;
             if(pos < 2)
             {
-                for(int pass = 0; pass < 2; pass++)
+                // his hits, then the empty beats (controls-119), then the rest
+                for(int pass = 0; pass < 3; pass++)
+                {
                     for(int j = 0; j < 16; j++)
-                        if(kPatMetric[j] < sl && (base[s0 + kPatMetric[j]] >= 0) == (pass == 0))
-                            rk[r++] = kPatMetric[j];
+                    {
+                        const int pl = kPatMetric[j];
+                        if(pl >= sl) continue;
+                        const bool hit = base[s0 + pl] >= 0, beat = !hit && pl % 4 == 0 && qok[(s0 + pl) / 4];
+                        if(pass == 0 ? hit : pass == 1 ? beat : !hit && !beat) rk[r++] = (uint8_t)pl;
+                    }
+                    if(pass == 1) nq[bi] = (uint8_t)(r - nb);
+                }
             }
             else
             {
@@ -5270,19 +5293,31 @@ public:
             const int ss = src * 16, ssl = S - ss < 16 ? S - ss : 16;
             uint8_t* rk = rank + s0;
             int r = 0;
-            for(int pass = 0; pass < 2; pass++)
+            for(int pass = 0; pass < 3; pass++)
             {
                 for(int j = 0; j < 16; j++)
                 {
                     const int pl = kPatMetric[j];
-                    if(pl < sl && (pl < ssl && base[ss + pl] >= 0) == (pass == 0)) rk[r++] = (uint8_t)pl;
+                    if(pl >= sl) continue;
+                    const bool hit = pl < ssl && base[ss + pl] >= 0;
+                    const bool beat = !hit && pl % 4 == 0 && (pl < ssl ? qok[(ss + pl) / 4] : true); // as the bar it copies
+                    if(pass == 0 ? hit : pass == 1 ? beat : !hit && !beat) rk[r++] = (uint8_t)pl;
                 }
                 if(pass == 0) ncp[bi] = (uint8_t)r; // his notes it copies
+                if(pass == 1) nq[bi] = (uint8_t)(r - ncp[bi]);
             }
             rb[bi] = (uint8_t)r;
         }
         pat_empty_ = (int8_t)empty;
         pat_ring_ = (int8_t)ring;
+        // controls-119: even takes the empty beats' count from tidied (its
+        // hits sit on the strongest places, the beats first), so all three
+        // lists add the same notes a click and knob 2 still slides
+        for(int bi = 0; bi < nbars; bi++)
+        {
+            if(pos < 2) pat_nq_[bi] = nq[bi];
+            else nq[bi] = pat_nq_[bi];
+        }
         // controls-117 (Steve Dec 31: "knob3 should be about filling in
         // missing measures first, then adding beats to populated measures
         // next"): past the middle, first the missing bars, all together,
@@ -5290,13 +5325,16 @@ public:
         // first, until each is a full copy (s1 clicks); then each click one
         // more note in every bar, copies too, on its next strongest place,
         // so a copy gets the same extras as its bar. Left: fewer, as before.
-        int dlo = 0, s1 = 0, s2 = 0;
+        // controls-119: then the empty beats (sq clicks, every bar
+        // together, one a click), then the rest.
+        int dlo = 0, s1 = 0, sq = 0, s2 = 0;
         for(int bi = 0; bi < nbars; bi++)
         {
             if(nbb[bi] > 0 && 1 - nbb[bi] < dlo) dlo = 1 - nbb[bi];
             if(ncp[bi] > s1) s1 = ncp[bi];
+            if(rb[bi] > 0 && nq[bi] > sq) sq = nq[bi];
             const int b0 = nbb[bi] > 0 ? nbb[bi] : ncp[bi];
-            if(rb[bi] > 0 && rb[bi] - b0 > s2) s2 = rb[bi] - b0;
+            if(rb[bi] > 0 && rb[bi] - b0 - nq[bi] > s2) s2 = rb[bi] - b0 - nq[bi];
         }
         const int d = pat_dens_;
         for(int bi = 0; bi < nbars; bi++)
@@ -5305,13 +5343,18 @@ public:
             if(r == 0) continue;
             int k;
             if(d <= 0) k = nb == 0 ? 0 : (nb + d < 1 ? 1 : nb + d);
-            else if(nb == 0) k = d < ncp[bi] ? d : ncp[bi] + (d > s1 ? d - s1 : 0);
-            else k = nb + (d > s1 ? d - s1 : 0);
+            else
+            {
+                const int b0 = nb > 0 ? nb : ncp[bi], e = d - s1;
+                if(nb == 0 && d < ncp[bi]) k = d;
+                else if(e <= 0) k = b0;
+                else k = b0 + (e <= sq ? (e < nq[bi] ? e : nq[bi]) : nq[bi] + e - sq);
+            }
             if(k > r) k = r;
             for(int j = 0; j < k; j++) keep[bi * 16 + rank[bi * 16 + j]] = 1;
         }
         pat_dlo_ = (int8_t)(dlo < -15 ? -15 : dlo);
-        pat_dhi_ = (int8_t)(s1 + s2);
+        pat_dhi_ = (int8_t)(s1 + sq + s2);
         pat_s1_ = (int8_t)s1;
         int last = -1;
         for(int st = S - 1; st >= 0 && last < 0; st--) last = base[st];
@@ -15143,6 +15186,7 @@ private:
     bool pat_at_start_ = true;   // knob 2 untouched: at tidied, wherever that falls
     int8_t pat_dens_ = 0;        // knob 3 (-15..15)
     int8_t pat_d3_sub_ = 0;      // knob 3: clicks toward its next note (controls-119)
+    uint8_t pat_nq_[kPatMaxSteps / 16 + 1] = {}; // knob 3: each bar's empty beats (controls-119)
     int8_t pat_dlo_ = 0, pat_dhi_ = 0;   // knob 3's ends
     int8_t pat_empty_ = 0, pat_ring_ = 0, pat_s1_ = 0; // controls-117: bars with no hit, of them under a ringing note
     const int16_t* pat_rsrc_ = nullptr;   // controls-117: the take as played, to hear a note still ringing

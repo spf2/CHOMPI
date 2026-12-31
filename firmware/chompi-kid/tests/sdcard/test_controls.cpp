@@ -7686,6 +7686,33 @@ static void LiveFile(const char* path){
       const float o = eng->onset_frames_[0] / 48000.f;
       printf("K %s %d", id, cur); for(int q = 0; q < m; q++) printf(" %.4f,%.4f", cl[q], cb[q] - o); printf("\n");
     }
+    if(getenv("DBL") && eng->PatLive() && eng->ShapeKind() == 1){ // controls-119: knob 3's first clicks, as played: notes added close to one he played (a double)
+      const float g16 = (float)eng->pat_L_ / (float)(int)((float)eng->pat_L_ * 4.f / eng->pt_P_ + .5f);
+      auto lst = [&](int d){ eng->pat_dens_ = (int8_t)d; eng->PatStruck1(eng->pat_L_, eng->pt_b1_, eng->pt_P_, false, 0); return std::vector<uint32_t>(eng->st_at_, eng->st_at_ + eng->st_m_); };
+      const std::vector<uint32_t> v0 = lst(0); printf("D %s %zu", id, v0.size());
+      for(int d = 1; d <= 4; d++){ const std::vector<uint32_t> v = lst(d); int dbl = 0, onbeat = 0, add = 0;
+        for(uint32_t t : v){ if(std::find(v0.begin(), v0.end(), t) != v0.end()) continue; add++;
+          float near = 1e9f; for(uint32_t o : v0) near = fminf(near, fabsf(eng->PatCirc((float)t - (float)o, eng->pat_L_)));
+          if(near < 1.3f * g16) dbl++;
+          const float st = (float)t / g16; if(fabsf(st - 4.f * roundf(st / 4.f)) < .5f) onbeat++; }
+        printf(" %d,%d,%d", add, onbeat, dbl); }
+      printf("\n"); eng->pat_dens_ = 0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_); }
+    if(getenv("SZQ") && eng->PatLive() && eng->ShapeKind() == 1){ // controls-119: the three lists knob 2 slides between hold as many notes at every knob 3 click
+      int bad = 0, beats = 0; for(int d = eng->pat_dlo_; d <= eng->pat_dhi_; d++){ eng->pat_dens_ = (int8_t)d; int m[3];
+        for(int q = 0; q < 3; q++){ eng->PatStruck1(eng->pat_L_, eng->pt_b1_, eng->pt_P_, false, q); m[q] = eng->st_m_; }
+        if(m[0] != m[1] || m[1] != m[2]) bad++; }
+      for(int b = 0; b < (int)sizeof(eng->pat_nq_); b++) beats += eng->pat_nq_[b];
+      eng->pat_dens_ = 0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+      printf("Z %s %d %d\n", id, bad, beats); }
+    if(getenv("K3P") && eng->PatLive() && eng->ShapeKind() == 1){ // controls-119: what knob 3 adds, click by click (16ths of each bar)
+      const float g16 = (float)eng->pat_L_ / (float)(int)((float)eng->pat_L_ * 4.f / eng->pt_P_ + .5f);
+      auto show = [&](const char* t){ printf("%s:", t); int bar = -1; for(int k = 0; k < eng->st_m_; k++){ const float x = (float)eng->st_at_[k] / g16; const int b = (int)(x / 16.f);
+          if(b != bar){ printf(" |"); bar = b; } printf(" %.1f/%d", x - 16.f * b, eng->st_hit_[k]); } printf("\n"); };
+      printf("P %s beat %.0f ms, L %.0f ms, %d hits, dhi %d s1 %d\n", id, eng->pt_P_ / 48.f, eng->pat_L_ / 48.f, eng->hon_n_, eng->pat_dhi_, eng->pat_s1_);
+      eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_); show("  mid");
+      for(int d = 1; d <= eng->pat_dhi_; d++){ eng->pat_dens_ = (int8_t)d; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_); char b[24]; snprintf(b, 24, "  +%d (%d notes)", d, eng->st_m_); show(b); }
+      eng->pat_dens_ = 0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+    }
     if(getenv("CLK") && eng->PatLive() && eng->ShapeKind() == 1){ // controls-119: knobs 2 and 3 on a loop, clicks end to end as the hardware sends them
       auto notes = [&]{ eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_); return std::vector<uint32_t>(eng->st_at_, eng->st_at_ + eng->st_m_); };
       auto moved = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b){ if(a.size() != b.size()) return abs((int)a.size() - (int)b.size());
@@ -8143,6 +8170,50 @@ static void Controls117EmptyBar(){
   }
 }
 
+// controls-119 (Steve Dec 31: "knob3 should first try to fill measure with
+// steady beat, then add fill beats"): after the missing bars, knob 3 puts a
+// hit on each empty beat, evenly over the bars, before any note between
+// the beats; a hit he played just early or late of a beat isn't doubled.
+static void Controls119Beat(){
+  printf("--- controls-119: knob 3, a steady beat before the fills ---\n");
+  auto check = [](const char* what, bool tune){
+    if(!eng->PatLive() || eng->ShapeKind() != 1){ Check(false, "(a first loop, the knobs on it)"); return; }
+    const float g16 = (float)eng->pat_L_ / (float)(int)((float)eng->pat_L_ * 4.f / eng->pt_P_ + .5f);
+    auto lst = [&](int d, int q){ eng->pat_dens_ = (int8_t)d; eng->PatStruck1(eng->pat_L_, eng->pt_b1_, eng->pt_P_, false, q); return std::vector<uint32_t>(eng->st_at_, eng->st_at_ + eng->st_m_); };
+    int beats = 0; for(int b = 0; b < (int)sizeof(eng->pat_nq_); b++) beats += eng->pat_nq_[b];
+    const int s1 = eng->pat_s1_, hi = eng->pat_dhi_;
+    int sq = 0; for(int b = 0; b < (int)sizeof(eng->pat_nq_); b++) sq = std::max(sq, (int)eng->pat_nq_[b]);
+    bool same = true, dead = false, onbeat = true, dbl = false, after = true;
+    std::vector<uint32_t> his = lst(0, 0), prev = lst(s1, 1);
+    int steady = 0, fills_on = 0, fills = 0;
+    for(int d = eng->pat_dlo_; d <= hi; d++){ const int m0 = (int)lst(d, 0).size(), m1 = (int)lst(d, 1).size(), m2 = (int)lst(d, 2).size(); if(m0 != m1 || m1 != m2) same = false; }
+    for(int d = s1 + 1; d <= hi; d++){
+      const std::vector<uint32_t> v = lst(d, 1), a = lst(d, 0);
+      if(v.size() <= prev.size()) dead = true;
+      for(uint32_t t : v){ if(std::find(prev.begin(), prev.end(), t) != prev.end()) continue;
+        const float st = (float)t / g16; const bool q = fabsf(st - 4.f * roundf(st / 4.f)) < .5f;
+        if(d <= s1 + sq){ steady++; if(!q) onbeat = false; } else { fills++; if(q) fills_on++; } }
+      if(d <= s1 + sq) for(uint32_t t : a){ if(std::find(his.begin(), his.end(), t) != his.end()) continue;
+        for(uint32_t o : his) if(fabsf(eng->PatCirc((float)t - (float)o, eng->pat_L_)) < 1.25f * g16) dbl = true; }
+      prev = v; }
+    if(fills_on > 0 && sq > 0) after = false;
+    printf("  %s: %d empty beats (at most %d a bar), %d steady notes then %d fills (%d of them on a beat); knob 3 to %d\n", what, beats, sq, steady, fills, fills_on, hi);
+    Check(same && !dead, "every knob 3 click adds a note, and as played, tidied and even add the same count (so knob 2 still slides)");
+    if(!tune){
+      Check(sq > 0 && onbeat && !dbl, "knob 3 right: the first notes after the missing bars go on the empty beats, none next to a hit he played just early or late");
+      Check(after, "then the notes between the beats, once every beat has a hit");
+    }
+    eng->pat_dens_ = 0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+  };
+  // a beat on 1 and 3, an "and", and a beat 4 he hit 30 ms late in bars 2 and 4
+  LiveRun({0, 1000, 1250, 2000, 3000, 3250, 3530, 4000, 5000, 5250, 6000, 7000, 7250, 7530}, 40, 8000, 0, 120.f);
+  check("a beat on 1 and 3, beat 4 late in two bars", false);
+  // a tune that rings: the steady stage leaves a held note alone
+  { std::vector<int> ks = {7, 9, 11, 12, 11, 9, 7, 4};
+    LiveRun({0, 600, 1200, 1800, 2400, 3000, 3600, 4800}, 300, 6400, 0, 100.f, &ks, true);
+    check("a ringing tune of 8 notes", true); }
+}
+
 // controls-115 (Steve Dec 31: "really that seems like it shoudl be
 // continuuos", "we should use more of the range of 2"): knob 2 one sweep
 // over 40 clicks; turning it never clicks (each change crossfades).
@@ -8544,6 +8615,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY119")){ Controls119Beat(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY115")){ Controls115(); Controls115Sweep(); Controls115Restore(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY118")){ LoopOrSound(); Controls115(); Controls95(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -8689,7 +8761,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat();
   TapSave();
   Knob1Steps();
   LayerLimit();
