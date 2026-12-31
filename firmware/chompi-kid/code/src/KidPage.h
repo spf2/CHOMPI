@@ -986,7 +986,21 @@ namespace chompi
                     // flash"): a tap resets the knob, a short flash. Dead
                     // while blue is held, like the turn.
                     const bool ktap = KnobRelease(k, now);
-                    if(ktap && TrimOnLoop())
+                    // controls-115 (Steve Dec 31: "pressing them should
+                    // blink if its reseting"): on the loop or layer they
+                    // shape, a tap puts that knob back (2 tidied, 3 his
+                    // hits), with the tap's flash; already there, nothing.
+                    if(ktap && (LoopKnobs() || (loop_held_ && BlueShapes())))
+                    {
+                        if(loop_held_) loop_peeled_ = true;
+                        if(engine_->ResetPattern(k + 1))
+                        {
+                            engine_->KnobsToLoop();
+                            reset_flash_until_[k] = now + kTapFlashMs;
+                            reset_flash_len_[k] = kTapFlashMs;
+                        }
+                    }
+                    else if(ktap && TrimOnLoop())
                     {
                         if(loop_held_) loop_peeled_ = true; // controls-82: still a gesture under blue
 #if KID_LAYER_TRIM
@@ -1174,9 +1188,13 @@ namespace chompi
                 // its patterns (as played to the left, his beat in the
                 // middle, even and bounce to the right) and knob 3 how
                 // many hits a bar. A click a step; amber at the ends.
+                // controls-115 (Steve Dec 31): knob 2 one sweep, as the
+                // trim knobs turn on a sound; knobs 2 and 3 stop at their
+                // ends without amber ("we may be overdoing it with amber on
+                // knobs").
                 const int dir = turns > 0 ? 1 : -1;
                 const bool ok = encoderID == 0 ? engine_->StepLoopLength(dir)
-                                               : engine_->StepPattern(encoderID + 1, dir);
+                                               : engine_->StepPattern(encoderID + 1, dir, (float)turns * kHelpPerTurn);
                 if(!ok) Nope(encoderID + 1, true);
                 return true;
             }
@@ -1229,7 +1247,7 @@ namespace chompi
                 // as played is gone) blinks amber.
                 loop_peeled_ = true;
                 const int dir = turns > 0 ? 1 : -1;
-                if(BlueShapes() && engine_->StepPattern(encoderID + 1, dir))
+                if(BlueShapes() && engine_->StepPattern(encoderID + 1, dir, (float)turns * kHelpPerTurn))
                     engine_->KnobsToLoop();
                 else
                     Nope(encoderID + 1, true);
@@ -5448,7 +5466,7 @@ namespace chompi
                 // when they can't shape it (a loop brought back, a layer
                 // gone, an older layer picked).
                 const bool on = loop_held_ ? BlueShapes() : engine_->ShapeKind() != 0;
-                const float g2 = on ? kRingFloor + (1.f - kRingFloor) * (float)engine_->GetPattern() * .5f : 0.f;
+                const float g2 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetHelp() : 0.f;
                 const float g3 = on ? kRingFloor + (1.f - kRingFloor) * engine_->GetDensityLevel() : 0.f;
                 SetPthLedFloat(2, kLoopR * g2, kLoopG * g2, kLoopB * g2);
                 SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
@@ -5822,6 +5840,10 @@ namespace chompi
         static constexpr float kPlayDim = .2f;       // blue: a loop is there but stopped (green, this dim)
         static constexpr float kLoopVolMin = .05f;   // blue while setting loop volume (hold blue + knob 6): green at volume 0
         // Knob rings
+        // controls-115 (Steve Dec 31: "we should use more of the range of
+        // 2"): knob 2's sweep on a loop takes the volume knob's travel,
+        // 40 clicks slow (ui.h's 3 a click), about 10 spun fast.
+        static constexpr float kHelpPerTurn = 1.f / 120.f;
         static constexpr float kRingFloor = .15f;    // a knob ring with nothing to show, or at the bottom of its range (trim, synth, decay, effect amount, volume, beat off)
         static constexpr float kBeatRingMin = .05f;  // knob 1 showing auto beat strength: green at 1%
         // Boot

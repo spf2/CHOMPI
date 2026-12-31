@@ -4616,7 +4616,7 @@ public:
         pt_P_ = pt_b1_ = 0.f;
         pt_L_ = 0;
         rend_x_ = 0;
-        pat_pos_ = 1; // controls-115: tidied
+        pat_at_start_ = true; pat_help_ = .5f; // controls-115: tidied
         pat_dens_ = 0;
         pat_L_ = 0;
         shp_ = 0;
@@ -5005,7 +5005,79 @@ public:
     // 2 bounce; knob 3 keeps fewer hits by how strong their place in the bar
     // is, or plays the one before again in more. Each hit plays its own
     // piece of the take, to its next hit as played or the next one struck.
+    // controls-115 (Steve Dec 31: "really that seems like it shoudl be
+    // continuuos. left is no help, right is a lot of help"): knob 2 is one
+    // sweep. Its three places (as played, tidied, even) are worked out,
+    // and the strikes slide from one to the next, each click the same
+    // share of how far they all move in all, so tidied sits where the
+    // tidying ends. Strikes stay in his order.
     KID_SMALL void PatStruck(uint32_t L, float b1, float P, bool lay = false)
+    {
+        constexpr int N = kPatMaxSteps + kOnsetMax;
+        uint32_t at[3][N];
+        uint8_t hh[3][N];
+        int m[3];
+        for(int q = 0; q < 3; q++)
+        {
+            PatStruck1(L, b1, P, lay, q);
+            m[q] = st_m_;
+            for(int k = 0; k < st_m_; k++){ at[q][k] = st_at_[k]; hh[q][k] = st_hit_[k]; }
+        }
+        // how far one list is from the next, round the loop (the best of
+        // three turns, so a hit just before the loop's start pairs with it)
+        int rot[2] = {0, 0};
+        float dist[2] = {0.f, 0.f};
+        for(int q = 0; q < 2; q++)
+        {
+            const int n = m[q];
+            if(n != m[q + 1] || n == 0) { dist[q] = n == m[q + 1] ? 0.f : -1.f; continue; }
+            float best = -1.f;
+            for(int r = -1; r <= 1; r++)
+            {
+                float sum = 0.f;
+                for(int k = 0; k < n; k++)
+                    sum += fabsf(PatCirc((float)at[q + 1][k] - (float)at[q][(k + r + n) % n], L));
+                if(best < 0.f || sum < best) { best = sum; rot[q] = r; }
+            }
+            dist[q] = best;
+        }
+        const float d1 = dist[0] < 0.f ? 0.f : dist[0], d2 = dist[1] < 0.f ? 0.f : dist[1];
+        const float D = d1 + d2;
+        const float h0 = D > 0.f ? d1 / D : .5f;
+        if(pat_at_start_) pat_help_ = h0;
+        const float x = pat_help_ * D;
+        int q = 0;
+        float t = 0.f;
+        if(D <= 0.f) { q = 0; t = 1.f; } // nothing moves: as played is tidied
+        else if(x <= d1) { q = 0; t = d1 > 0.f ? x / d1 : 1.f; }
+        else { q = 1; t = d2 > 0.f ? (x - d1) / d2 : 1.f; }
+        st_m_ = 0;
+        const int n = m[q];
+        if(dist[q] < 0.f || n == 0)
+        {
+            // (the two lists differ in size: no slide, the nearer one)
+            const int w = t < .5f ? q : q + 1;
+            for(int k = 0; k < m[w]; k++) PatPut(at[w][k], hh[w][k], L);
+            return;
+        }
+        for(int k = 0; k < n; k++)
+        {
+            const int ka = (k + rot[q] + n) % n;
+            const float a = (float)at[q][ka];
+            float v = a + t * PatCirc((float)at[q + 1][k] - a, L);
+            while(v < 0.f) v += (float)L;
+            while(v >= (float)L) v -= (float)L;
+            PatPut((uint32_t)v, t < .5f ? hh[q][ka] : hh[q + 1][k], L);
+        }
+    }
+    static float PatCirc(float d, uint32_t L)
+    {
+        const float h = .5f * (float)L;
+        while(d > h) d -= (float)L;
+        while(d < -h) d += (float)L;
+        return d;
+    }
+    KID_SMALL void PatStruck1(uint32_t L, float b1, float P, bool lay, int pos)
     {
         static const uint8_t kPatMetric[16] = {0, 8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15};
         int n = 0;
@@ -5048,7 +5120,7 @@ public:
             step[i] = (int16_t)st;
         }
         // Knob 2: 0 as played, 1 tidied (his hits on those places), 2 even.
-        const int pos = pat_pos_, d = pat_dens_;
+        const int d = pat_dens_;
         for(int st = 0; st < S; st++) base[st] = -1;
         for(int i = 0; i < n; i++)
             if(step[i] >= 0) base[step[i]] = (int16_t)i;
@@ -5209,20 +5281,49 @@ public:
     {
         return pat_dhi_ > pat_dlo_ ? (float)(pat_dens_ - pat_dlo_) / (float)(pat_dhi_ - pat_dlo_) : 0.f;
     }
-    inline int GetPattern() const { return pat_pos_; }
+    inline float GetHelp() const { return pat_help_; } // knob 2: 0 as played .. 1 even
+    inline bool HelpAtStart() const { return pat_at_start_; }
     inline int GetDensity() const { return pat_dens_; }
-    // Knob 2 / 3 a click (dir). False if it can't move (the ends;
-    // density on the two left patterns).
-    KID_SMALL bool StepPattern(int knob, int dir)
+    // Knob 2 (by amt, of the whole sweep) / knob 3 (a click, dir).
+    // False only if the loop can't be shaped; at the ends they stop
+    // (controls-115, Steve Dec 31: "you're just turning it into its rail").
+    KID_SMALL bool StepPattern(int knob, int dir, float amt = 0.f)
     {
         if(!PatLive()) return false;
-        int8_t& v = knob == 2 ? pat_pos_ : pat_dens_;
-        // controls-115: knob 2 as played, tidied, even; knob 3 at each,
-        // as far as some bar can still lose or gain a hit
-        const int lo = knob == 2 ? 0 : pat_dlo_, hi = knob == 2 ? 2 : pat_dhi_;
-        const int w = v + dir;
-        if(w < lo || w > hi) return false;
-        v = (int8_t)w;
+        if(knob == 2)
+        {
+            float h = fminf(1.f, fmaxf(0.f, pat_help_ + amt));
+            if(h < 1e-4f) h = 0.f; // (a float's crumbs: the ends are the ends)
+            if(h > 1.f - 1e-4f) h = 1.f;
+            if(h == pat_help_) return true;
+            pat_help_ = h;
+            pat_at_start_ = false;
+        }
+        else
+        {
+            const int w = pat_dens_ + dir;
+            if(w < pat_dlo_ || w > pat_dhi_) return true;
+            pat_dens_ = (int8_t)w;
+        }
+        pat_dirty_ = true;
+        loop_changed_ = true;
+        return true;
+    }
+    // A tap: knob 2 back to tidied, knob 3 to his hits. False if it was
+    // there already (nothing to reset).
+    KID_SMALL bool ResetPattern(int knob)
+    {
+        if(!PatLive()) return false;
+        if(knob == 2)
+        {
+            if(pat_at_start_) return false;
+            pat_at_start_ = true;
+        }
+        else
+        {
+            if(pat_dens_ == 0) return false;
+            pat_dens_ = 0;
+        }
         pat_dirty_ = true;
         loop_changed_ = true;
         return true;
@@ -5308,6 +5409,7 @@ public:
             PtLengths(cl, cb, cp, &cur);
         }
         if(!pat_dirty_ || pat_apply_ || (int32_t)(isr_blocks_ - pat_block_) < 2) return;
+        if(shp_fade_mem_ != nullptr) return; // (the last one still fading out: its buffer is the next to draw into)
         if(!PatLive())
         {
             if(shp_ == 0 || loop_.Empty()) pat_dirty_ = false; // (else once it's settled)
@@ -5363,6 +5465,7 @@ public:
             lvl_mem_[k] = dst;
             if(lay_overdub_ == cur) lay_overdub_ = dst;
             mix_done_ = false;
+            StartShapeFade(cur, dst);
             PostLayerPlan();
             loop_peaks_dirty_ = true;
             pat_block_ = isr_blocks_;
@@ -5383,6 +5486,7 @@ public:
         loop_.mem = dst;
         const size_t L = pat_L_;
         blen_[BufIdx(dst)] = (uint32_t)L;
+        if(L == loop_.Length()) StartShapeFade(cur, dst); // (a new length starts over: no fade)
         if(L != loop_.Length())
         {
             loop_.length_frames = L;
@@ -6241,6 +6345,13 @@ public:
             plan_.target[n] = 0.f;
             n++;
         }
+        if(shp_fade_mem_ != nullptr && n < kKidLoopBuffers) // controls-115: the shape before, fading out
+        {
+            plan_.mem[n] = shp_fade_mem_;
+            plan_.target[n] = 0.f;
+            n++;
+        }
+        plan_.fresh = shp_fresh_;
         plan_.count = n;
         plan_.overdub = lay_overdub_;
         std::atomic_signal_fence(std::memory_order_seq_cst);
@@ -6262,6 +6373,7 @@ public:
         for(int i = 0; i < n; i++)
         {
             g[i] = plan_.target[i]; // a buffer new to the ISR starts at its level
+            if(plan_.mem[i] == plan_.fresh) g[i] = 0.f; // controls-115: a reshape fades in over the one before
             for(int j = 0; j < isr_count_; j++)
                 if(isr_mem_[j] == plan_.mem[i]) { g[i] = isr_gain_[j]; break; }
         }
@@ -6388,16 +6500,40 @@ public:
     // 10 ms glide), the ISR lets go of it.
     void PollLoopDrop()
     {
+        // controls-115: a reshaped level's old one, faded (10 ms) out
+        if(shp_fade_mem_ != nullptr && (int32_t)(isr_blocks_ - shp_fade_block_) >= kShapeFadeBlocks && !plan_ready_flag_)
+            EndShapeFade();
         if(drop_mem_ != nullptr && (int32_t)(isr_blocks_ - drop_block_) >= 64 && !plan_ready_flag_)
         {
             drop_mem_ = nullptr;
             PostLayerPlan();
         }
     }
+    // controls-115: knobs 2 and 3 on a loop swap in its new shape with a
+    // 10 ms crossfade (each click while turning would click otherwise);
+    // the old buffer plays on, fading, then is let go.
+    static constexpr int kShapeFadeBlocks = 26; // 24-frame blocks: past the 480-frame glide
+    void EndShapeFade()
+    {
+        if(shp_fade_mem_ == nullptr) return;
+        shp_fade_mem_ = nullptr;
+        shp_fresh_ = nullptr;
+        PostLayerPlan();
+    }
+    void StartShapeFade(int16_t* old, const int16_t* nw)
+    {
+#ifndef __arm__
+        if(test_no_fade_) return; // (host tests: the hard swap, to compare)
+#endif
+        shp_fade_mem_ = old;
+        shp_fresh_ = nw;
+        shp_fade_block_ = isr_blocks_;
+    }
     // Mix the layers as heard into dst (main loop). controls-36: with
     // fx, only the layers with no effect (the mix job adds the others).
     __attribute__((noinline)) void MixdownLoop(int16_t* dst, bool fx = false)
     {
+        if(shp_fade_mem_ == dst) EndShapeFade(); // (a keep at once after a click)
         ExpandLayers(); // controls-53: shorter layers written out, repeating
         float g[kKidLoopLevels];
         LayerTargets(g);
@@ -6987,7 +7123,7 @@ public:
             shp_orig_ = o;
             shp_ = 2;
             pat_L_ = (uint32_t)L;
-            pat_pos_ = 1;
+            pat_at_start_ = true; pat_help_ = .5f;
             pat_dens_ = 0;
             PatStruck(pat_L_, 0.f, shp_P_, true); // knob 3's ends
             pat_dirty_ = true;
@@ -14457,6 +14593,7 @@ private:
         int count = 0;
         int16_t* overdub = nullptr;
         float fold = 1.f; // controls-99: loop volume folded into the layers
+        const int16_t* fresh = nullptr; // controls-115: a reshaped level, in from 0
     };
     LayerPlan plan_;
     bool plan_ready_flag_ = false; // the ISR's flag (atomic exchange on post)
@@ -14528,6 +14665,12 @@ private:
     volatile uint32_t want_w_ = 0; // main -> ISR: the loop's new length
     // controls-48: the oldest level, dropped, fading out (main loop only).
     int16_t* drop_mem_ = nullptr;
+    int16_t* shp_fade_mem_ = nullptr;      // controls-115: a reshaped level's old buffer, fading
+    const int16_t* shp_fresh_ = nullptr;   // and the new one, fading in
+    uint32_t shp_fade_block_ = 0;
+#ifndef __arm__
+    bool test_no_fade_ = false;
+#endif
     uint32_t drop_block_ = 0;
     // A buffer's effects back to none (a new layer starts dry).
     KID_SMALL void ResetBufFx(int b)
@@ -14769,7 +14912,9 @@ private:
     uint32_t st_at_[kPatMaxSteps + kOnsetMax]; // where each plays (loop frames), sorted
     uint8_t st_hit_[kPatMaxSteps + kOnsetMax]; // which hit
     int st_m_ = 0;
-    int8_t pat_pos_ = 1, pat_dens_ = 0; // knob 2 (0..2), knob 3 (-15..15)
+    float pat_help_ = .5f;       // knob 2: how much help, 0 as played .. 1 even (controls-115)
+    bool pat_at_start_ = true;   // knob 2 untouched: at tidied, wherever that falls
+    int8_t pat_dens_ = 0;        // knob 3 (-15..15)
     int8_t pat_dlo_ = 0, pat_dhi_ = 0;   // knob 3's ends
     // controls-115: what knobs 2 and 3 shape: 0 nothing, 1 the first loop
     // (beat_orig_), 2 the newest layer (its take as played, its hits).
