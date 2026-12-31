@@ -4174,6 +4174,7 @@ namespace chompi
         // knobs 2 and 3 are on the loop while it plays (and isn't all
         // muted), else on the sound. Nothing else switches them. Knob 1
         // is always the sound being played ("Build 118").
+        float Knob3Sub() const { return (float)engine_->GetDensitySub(); }
         bool LoopKnobs() const
         {
             return engine_->IsLoopPlaying() && !engine_->IsLoopStopping() && !engine_->IsLoopSilent(); // a blue tap: off it at once

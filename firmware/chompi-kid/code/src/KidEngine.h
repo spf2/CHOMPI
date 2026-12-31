@@ -4616,7 +4616,7 @@ public:
         pt_L_ = 0;
         rend_x_ = 0;
         pat_at_start_ = true; pat_help_ = .5f; pat_k2_ = 0.f; pat_swing_ = 0.f; pat_sync_ = 0.f; // controls-115: tidied
-        pat_dens_ = 0;
+        pat_dens_ = 0; pat_d3_sub_ = 0;
         pat_L_ = 0;
         shp_ = 0;
         pat_dirty_ = pat_lvl_want_ = false;
@@ -5464,7 +5464,7 @@ public:
     inline int ShapeKind() const { return PatLive() ? shp_ : 0; }
     inline float GetDensityLevel() const
     {
-        return pat_dhi_ > pat_dlo_ ? (float)(pat_dens_ - pat_dlo_) / (float)(pat_dhi_ - pat_dlo_) : 0.f;
+        return pat_dhi_ > pat_dlo_ ? ((float)(pat_dens_ - pat_dlo_) + (float)pat_d3_sub_ / (float)kDensClicks) / (float)(pat_dhi_ - pat_dlo_) : 0.f;
     }
     inline float GetHelp() const { return pat_help_; } // knob 2: 0 as played .. 1 even
     inline float GetKnob2() const { return pat_k2_; }  // knob 2: -1 as played, 0 tidied (the middle), 1 even
@@ -5472,6 +5472,7 @@ public:
     inline float GetSync() const { return pat_sync_; } // knob 2 past even: 0 none .. 1 every beat 3 early
     inline bool HelpAtStart() const { return pat_at_start_; }
     inline int GetDensity() const { return pat_dens_; }
+    inline int GetDensitySub() const { return pat_d3_sub_; }
     // Knob 2 (by amt, of the whole sweep) / knob 3 (a click, dir).
     // False only if the loop can't be shaped; at the ends they stop
     // (controls-115, Steve Dec 31: "you're just turning it into its rail").
@@ -5525,9 +5526,13 @@ public:
         }
         else
         {
-            const int w = pat_dens_ + dir;
-            if(w < pat_dlo_ || w > pat_dhi_) return true;
-            pat_dens_ = (int8_t)w;
+            // controls-119: kDensClicks clicks a note; the light moves on
+            // each (GetDensityLevel), so a click that adds none yet isn't dead
+            const int nx = pat_d3_sub_ + dir;
+            if((nx > 0 && pat_dens_ >= pat_dhi_) || (nx < 0 && pat_dens_ <= pat_dlo_)) return true;
+            if(nx > -kDensClicks && nx < kDensClicks){ pat_d3_sub_ = (int8_t)nx; return true; }
+            pat_d3_sub_ = 0;
+            pat_dens_ = (int8_t)(pat_dens_ + dir);
         }
         pat_dirty_ = true;
         loop_changed_ = true;
@@ -5548,8 +5553,9 @@ public:
         }
         else
         {
-            if(pat_dens_ == 0) return false;
+            if(pat_dens_ == 0 && pat_d3_sub_ == 0) return false;
             pat_dens_ = 0;
+            pat_d3_sub_ = 0;
         }
         pat_dirty_ = true;
         loop_changed_ = true;
@@ -7332,7 +7338,7 @@ public:
             shp_ = 2;
             pat_L_ = (uint32_t)L;
             pat_at_start_ = true; pat_help_ = .5f; pat_k2_ = 0.f; pat_swing_ = 0.f; pat_sync_ = 0.f;
-            pat_dens_ = 0;
+            pat_dens_ = 0; pat_d3_sub_ = 0;
             PatSrc(o + loop_start_frame_ * 2, (uint32_t)L, true);
             PatStruck(pat_L_, 0.f, shp_P_, true); // knob 3's ends
             pat_dirty_ = true;
@@ -15119,7 +15125,14 @@ private:
     uint32_t st_at_[kPatMaxSteps + kOnsetMax]; // where each plays (loop frames), sorted
     uint8_t st_hit_[kPatMaxSteps + kOnsetMax]; // which hit
     int st_m_ = 0;
-    static constexpr float kSideSpan = .5f, kSwingSpan = .5f, kSyncSpan = .5f; // knob 2: each side of the middle, the swing, the syncopation: 20 clicks each
+    // controls-119 (Steve Dec 31: "knob 3 is too sensitive, and knob2 isn't
+    // sensitive enough"): knob 2 each side of the middle, the syncopation,
+    // the swing: 10 slow clicks each (were 20); knob 3 two clicks a note
+    // (was one). One number each.
+    static constexpr float kSideSpan = .25f, kSwingSpan = .25f, kSyncSpan = .25f;
+public:
+    static constexpr int kDensClicks = 2;
+private:
     float pat_k2_ = 0.f;         // knob 2's place: -1 as played, 0 tidied (the middle), 1 even (controls-116)
     bool pat_wl_ = true, pat_wr_ = true; // knob 2's left / right of the middle move something
     float pat_swing_ = 0.f;      // knob 2 past even: how much swing (controls-116)
@@ -15129,6 +15142,7 @@ private:
     float pat_help_ = .5f;       // knob 2: how much help, 0 as played .. 1 even (controls-115)
     bool pat_at_start_ = true;   // knob 2 untouched: at tidied, wherever that falls
     int8_t pat_dens_ = 0;        // knob 3 (-15..15)
+    int8_t pat_d3_sub_ = 0;      // knob 3: clicks toward its next note (controls-119)
     int8_t pat_dlo_ = 0, pat_dhi_ = 0;   // knob 3's ends
     int8_t pat_empty_ = 0, pat_ring_ = 0, pat_s1_ = 0; // controls-117: bars with no hit, of them under a ringing note
     const int16_t* pat_rsrc_ = nullptr;   // controls-117: the take as played, to hear a note still ringing
