@@ -4801,6 +4801,7 @@ public:
         if(p < 0) p += (long)L;
         aud_p0_ = (uint32_t)p;
         pat_L_ = L;
+        PatSrc(lvl_mem_[0], (uint32_t)loop_.Length(), false);
         PatStruck(L, pt_b1_, pt_P_);
         pt_want_ = true;
         pt_sched_ = true;
@@ -5199,31 +5200,45 @@ public:
             step[i] = (int16_t)st;
         }
         // Knob 2: 0 as played, 1 tidied (his hits on those places), 2 even.
-        const int d = pat_dens_;
         for(int st = 0; st < S; st++) base[st] = -1;
         for(int i = 0; i < n; i++)
             if(step[i] >= 0) base[step[i]] = (int16_t)i;
         // Knob 3: each bar keeps its hits on the strongest places (fewer),
         // or the hit before plays again on the next strongest empty ones
         // (more). As played, a repeat is off its place as that hit is.
-        uint8_t keep[kPatMaxSteps] = {};
-        int dlo = 0, dhi = 0;
-        for(int s0 = 0; s0 < S; s0 += 16)
+        // controls-117 (Steve Dec 31: "it doesn't fill empty measures! it
+        // just fills inside the bars that already have beats"): more fills
+        // a bar he left empty too, from the nearest bar he played (the one
+        // before on a tie): its rhythm and its notes first, strongest
+        // places first, then the rest. A bar under a note still ringing
+        // isn't empty (his note still a fifth as loud halfway in): it stays his held note. And more fills the sparsest
+        // bars first: each click raises how many notes a bar has at least,
+        // so an empty or thin bar fills before a busy one gets crowded.
+        constexpr int NB = kPatMaxSteps / 16 + 1;
+        uint8_t keep[kPatMaxSteps] = {}, rank[kPatMaxSteps];
+        uint8_t nbb[NB], rb[NB];
+        int8_t from[NB];
+        const int nbars = (S + 15) / 16;
+        int empty = 0, ring = 0;
+        for(int bi = 0; bi < nbars; bi++)
         {
-            const int sl = S - s0 < 16 ? S - s0 : 16;
+            const int s0 = bi * 16, sl = S - s0 < 16 ? S - s0 : 16;
             int16_t hits[16];
             int nb = 0;
             for(int st = s0; st < s0 + sl; st++)
                 if(base[st] >= 0) hits[nb++] = base[st];
+            nbb[bi] = (uint8_t)nb;
+            rb[bi] = 0;
+            from[bi] = -1;
             if(nb == 0) continue;
-            uint8_t rank[16];
+            uint8_t* rk = rank + s0;
             int r = 0;
             if(pos < 2)
             {
                 for(int pass = 0; pass < 2; pass++)
                     for(int j = 0; j < 16; j++)
                         if(kPatMetric[j] < sl && (base[s0 + kPatMetric[j]] >= 0) == (pass == 0))
-                            rank[r++] = kPatMetric[j];
+                            rk[r++] = kPatMetric[j];
             }
             else
             {
@@ -5233,20 +5248,73 @@ public:
                     if(kPatMetric[j] < sl)
                     {
                         if(r < nb) on |= (uint16_t)(1u << kPatMetric[j]);
-                        rank[r++] = kPatMetric[j];
+                        rk[r++] = kPatMetric[j];
                     }
                 int h = 0;
                 for(int st = 0; st < sl; st++) base[s0 + st] = (on >> st & 1) ? hits[h++] : (int16_t)-1;
             }
-            if(1 - nb < dlo) dlo = 1 - nb;
-            if(r - nb > dhi) dhi = r - nb;
-            int k = nb + d;
-            if(k < 1) k = 1;
+            rb[bi] = (uint8_t)r;
+        }
+        for(int bi = 0; bi < nbars; bi++)
+        {
+            if(nbb[bi] > 0) continue;
+            empty++;
+            const int s0 = bi * 16, sl = S - s0 < 16 ? S - s0 : 16;
+            if(PatRinging(n, rel, (float)(s0 + sl / 2) * g16, (float)(sl < 8 ? sl / 2 : 4) * g16, L)) { ring++; continue; } // still sounding halfway into the bar
+            int src = -1;
+            for(int dd = 1; dd < nbars && src < 0; dd++)
+            {
+                const int a = (bi - dd + nbars) % nbars, c = (bi + dd) % nbars;
+                if(nbb[a] > 0) src = a;
+                else if(nbb[c] > 0) src = c;
+            }
+            if(src < 0) continue;
+            from[bi] = (int8_t)src;
+            const int ss = src * 16, ssl = S - ss < 16 ? S - ss : 16;
+            uint8_t* rk = rank + s0;
+            int r = 0;
+            for(int pass = 0; pass < 2; pass++)
+                for(int j = 0; j < 16; j++)
+                {
+                    const int pl = kPatMetric[j];
+                    if(pl < sl && (pl < ssl && base[ss + pl] >= 0) == (pass == 0)) rk[r++] = (uint8_t)pl;
+                }
+            rb[bi] = (uint8_t)r;
+        }
+        pat_empty_ = (int8_t)empty;
+        pat_ring_ = (int8_t)ring;
+        // the knob's places past the middle: each fill level at which a bar
+        // gains a note (none dead)
+        int dlo = 0, nlow = 16;
+        for(int bi = 0; bi < nbars; bi++)
+        {
+            if(nbb[bi] > 0 && 1 - nbb[bi] < dlo) dlo = 1 - nbb[bi];
+            if(rb[bi] > 0 && nbb[bi] < nlow) nlow = nbb[bi];
+        }
+        const int d = pat_dens_;
+        uint32_t lv = 0; // bit T: a level some bar gains a note at
+        for(int bi = 0; bi < nbars; bi++)
+            for(int T = (nbb[bi] > nlow ? nbb[bi] : nlow) + 1; T <= rb[bi]; T++) lv |= 1u << T;
+        int dhi = 0, T = 0;
+        for(int t = 1; t <= 16; t++)
+            if(lv >> t & 1)
+            {
+                dhi++;
+                if(dhi == d) T = t;
+            }
+        if(d > dhi && dhi > 0) { T = 0; for(int t = 16; t >= 1 && !T; t--) if(lv >> t & 1) T = t; }
+        for(int bi = 0; bi < nbars; bi++)
+        {
+            const int nb = nbb[bi], r = rb[bi];
+            if(r == 0) continue;
+            int k;
+            if(d <= 0) k = nb == 0 ? 0 : (nb + d < 1 ? 1 : nb + d);
+            else k = nb > T ? nb : T;
             if(k > r) k = r;
-            for(int j = 0; j < k; j++) keep[s0 + rank[j]] = 1;
+            for(int j = 0; j < k; j++) keep[bi * 16 + rank[bi * 16 + j]] = 1;
         }
         pat_dlo_ = (int8_t)(dlo < -15 ? -15 : dlo);
-        pat_dhi_ = (int8_t)(dhi > 15 ? 15 : dhi);
+        pat_dhi_ = (int8_t)dhi;
         int last = -1;
         for(int st = S - 1; st >= 0 && last < 0; st--) last = base[st];
         for(int i = 0; i < n; i++)
@@ -5255,6 +5323,12 @@ public:
         for(int st = 0; st < S; st++)
         {
             if(base[st] >= 0) last = base[st];
+            const int fb = from[st / 16];
+            if(fb >= 0)
+            {
+                const int ss = fb * 16 + st % 16;
+                if(ss < S && base[ss] >= 0 && keep[st]) last = base[ss]; // his note from the bar it copies
+            }
             if(!keep[st]) continue;
             float at = (float)st * g16;
             if(pos == 0) at += (float)rel[last] - (float)step[last] * g16; // his own place, or the nudge of the hit it repeats
@@ -5264,6 +5338,38 @@ public:
             PatPut((uint32_t)a, (uint8_t)last, L);
         }
     }
+    // controls-117: is the note before loop place x0 still sounding over
+    // [x0, x0 + span)? Its loudest there at least a fifth (-14 dB) of its
+    // first 50 ms. (No take to look at: no.)
+    KID_SMALL bool PatRinging(int n, const uint32_t* rel, float x0, float span, uint32_t L)
+    {
+        if(pat_rsrc_ == nullptr || n == 0) return false;
+        int i = -1;
+        for(int j = 0; j < n; j++)
+            if((float)rel[j] < x0 && (i < 0 || rel[j] > rel[i])) i = j;
+        if(i < 0)
+            for(int j = 0; j < n; j++)
+                if(i < 0 || rel[j] > rel[i]) i = j; // round from the end
+        float off = x0 - (float)rel[i];
+        if(off < 0.f) off += (float)L;
+        const uint32_t on = hon_[i], a = on + (uint32_t)off, w = (uint32_t)span;
+        if(!pat_rwrap_ && (size_t)a + w >= pat_rn_) return false;
+        int po = 0, pb = 0;
+        for(uint32_t f = on; f < on + 2400; f += 4)
+        {
+            const uint32_t q = pat_rwrap_ ? f % L : f;
+            if(!pat_rwrap_ && q >= pat_rn_) break;
+            const int v = abs((int)pat_rsrc_[q * 2]);
+            if(v > po) po = v;
+        }
+        for(uint32_t f = a; f < a + w; f += 16)
+        {
+            const int v = abs((int)pat_rsrc_[(pat_rwrap_ ? f % L : f) * 2]);
+            if(v > pb) pb = v;
+        }
+        return po > 300 && pb * 5 >= po;
+    }
+    KID_SMALL void PatSrc(const int16_t* s, uint32_t n, bool wrap) { pat_rsrc_ = s; pat_rn_ = n; pat_rwrap_ = wrap; }
     // One strike into the sorted list.
     KID_SMALL void PatPut(uint32_t t, uint8_t h, uint32_t L)
     {
@@ -5547,6 +5653,7 @@ public:
         int16_t* dst = j < kKidLoopLevels ? lvl_mem_[j] : loop_mix_mem_;
         const size_t o = lay ? loop_start_frame_ * 2 : 0;
         main_busy_ = true;
+        PatSrc(src + o, pat_avail_, lay);
         if(lay) PatStruck(pat_L_, 0.f, shp_P_, true);
         else PatStruck(pat_L_, pt_b1_, pt_P_);
         rend_x_ = 0;
@@ -7246,6 +7353,7 @@ public:
             pat_L_ = (uint32_t)L;
             pat_at_start_ = true; pat_help_ = .5f; pat_k2_ = 0.f; pat_swing_ = 0.f; pat_sync_ = 0.f;
             pat_dens_ = 0;
+            PatSrc(o + loop_start_frame_ * 2, (uint32_t)L, true);
             PatStruck(pat_L_, 0.f, shp_P_, true); // knob 3's ends
             pat_dirty_ = true;
             pat_block_ = isr_blocks_ - 2;
@@ -15044,6 +15152,10 @@ private:
     bool pat_at_start_ = true;   // knob 2 untouched: at tidied, wherever that falls
     int8_t pat_dens_ = 0;        // knob 3 (-15..15)
     int8_t pat_dlo_ = 0, pat_dhi_ = 0;   // knob 3's ends
+    int8_t pat_empty_ = 0, pat_ring_ = 0; // controls-117: bars with no hit, of them under a ringing note
+    const int16_t* pat_rsrc_ = nullptr;   // controls-117: the take as played, to hear a note still ringing
+    uint32_t pat_rn_ = 0;
+    bool pat_rwrap_ = false;
     // controls-115: what knobs 2 and 3 shape: 0 nothing, 1 the first loop
     // (beat_orig_), 2 the newest layer (its take as played, its hits).
     uint8_t shp_ = 0;

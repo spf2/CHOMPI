@@ -7698,8 +7698,21 @@ static void LiveFile(const char* path){
         if(eng->pat_dhi_ > eng->pat_dlo_ && a1 == a2) k3 = 1;
         for(auto* q : {&a1, &a2}) { if(q->empty() || (*q)[0] != v0[0]) bad++; for(size_t k = 1; k < q->size(); k++) if((*q)[k] <= (*q)[k - 1]) bad++; } }
       st(0.f, 1.f, 0); const int nsw2 = eng->pat_swingable_; // controls-117: what can swing once beat 3 is early
+      // controls-117: knob 3 fills empty bars; every click on the more side changes the loop, his hits stay, up and back is the same
+      int k3c = 0, gone = 0, left = 0; const int emp = eng->pat_empty_, rng = eng->pat_ring_;
+      { std::vector<uint32_t> pa, pb2, up0; std::vector<int> hv; st(fw, fy, 0); list(&up0, nullptr); pa = up0;
+        for(int dd = 1; dd <= eng->pat_dhi_; dd++){ st(fw, fy, dd); list(&pb2, &hv); if(pb2 == pa) k3c++;
+          std::vector<int> seen(eng->hon_n_, 0); for(int x : hv) if(x < (int)seen.size()) seen[x] = 1; for(int x2 = 0; x2 < (int)seen.size(); x2++) if(!seen[x2] && x2 < (int)v0.size()) gone++;
+          if(pb2.empty() || pb2[0] != v0[0]) bad++; for(size_t k = 1; k < pb2.size(); k++) if(pb2[k] <= pb2[k - 1]) bad++;
+          pa = pb2; }
+        for(int dd = eng->pat_dhi_ - 1; dd >= 0; dd--) st(fw, fy, dd);
+        list(&pb2, nullptr); if(pb2 != up0) bad++;
+        st(0.f, 0.f, eng->pat_dhi_); const float bar = 16.f * (float)eng->pat_L_ / (float)(int)((float)eng->pat_L_ * 4.f / eng->pt_P_ + .5f);
+        const int nbar = (int)((float)eng->pat_L_ / bar + .999f); std::vector<int> cnt(nbar, 0);
+        for(int k = 0; k < eng->st_m_; k++){ const int b = (int)((float)eng->st_at_[k] / bar); if(b < nbar) cnt[b]++; }
+        for(int b = 0; b < nbar; b++) if(!cnt[b]) left++; }
       eng->pat_at_start_ = true; eng->pat_dens_ = 0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
-      printf("Y %s %.0f %zu %d %d %d %d %d %.1f %d %d %d %d %d %d %d\n", id, eng->pt_P_ / 48.f, v0.size(), nsw, nsy, clicks, any, big, mxc, K, bad, k3, k3sw, (int)eng->pat_wl_, (int)eng->pat_wr_, nsw2);
+      printf("Y %s %.0f %zu %d %d %d %d %d %.1f %d %d %d %d %d %d %d %d %d %d %d %d\n", id, eng->pt_P_ / 48.f, v0.size(), nsw, nsy, clicks, any, big, mxc, K, bad, k3, k3sw, (int)eng->pat_wl_, (int)eng->pat_wr_, nsw2, emp, rng, k3c, gone, left);
       if(getenv("STRIKES")){ printf("T %s %u %.2f %.2f %d", id, eng->pat_L_, eng->pt_P_, eng->pt_b1_, eng->hon_n_);
         for(int k2 = 0; k2 < eng->hon_n_; k2++) printf(" %u", eng->hon_[k2]);
         const float W[5][2] = {{0,0},{0,0},{0,0},{0,1},{1,1}};
@@ -7992,6 +8005,44 @@ static void Controls115(){
   Press(PLAY); Wait(100); Turn(1, 1); Wait(300); Release(PLAY); Wait(400);
   Check(page->LoopKnobs() && !eng->HelpAtStart(), "hold blue and turn: back on the layer");
 }
+// controls-117 (Steve Dec 31: "when klob3 fills, it doesn't fill empty
+// measures!"): a bar he left empty fills from the nearest bar he played.
+static void Controls117EmptyBar(){
+  printf("--- controls-117: knob 3 fills an empty bar ---\n");
+  auto bars = [](std::vector<int>* c, float P){ const float bar = 16.f * (float)eng->pat_L_ / (float)(int)((float)eng->pat_L_ * 4.f / P + .5f);
+    c->assign((size_t)(eng->pat_L_ / bar + .999f), 0); for(int k = 0; k < eng->st_m_; k++){ const int b = (int)((float)eng->st_at_[k] / bar); if(b < (int)c->size()) (*c)[b]++; } };
+  auto sweep = [&](float P, const char* what, bool expect_fill){
+    std::vector<int> c0, c; bars(&c0, P);
+    std::vector<uint32_t> s0(eng->st_at_, eng->st_at_ + eng->st_m_), was = s0;
+    int dead = 0, steps = 0; bool kept = true;
+    for(int i = 0; i < 40 && eng->GetDensity() < eng->pat_dhi_; i++){ Turn(2, 1); Wait(150); steps++;
+      std::vector<uint32_t> now(eng->st_at_, eng->st_at_ + eng->st_m_); if(now == was) dead++; was = now;
+      for(uint32_t t : s0) if(std::find(now.begin(), now.end(), t) == now.end()) kept = false; }
+    bars(&c, P);
+    printf("  %s: %d empty bars (%d under a ringing note); notes per bar", what, eng->pat_empty_, eng->pat_ring_);
+    for(int x : c0) printf(" %d", x); printf(", knob 3 all the way (%d clicks)", steps); for(int x : c) printf(" %d", x); printf("\n");
+    bool filled = true, still = true; for(size_t b = 0; b < c.size(); b++){ if(c0[b] == 0 && c[b] == 0) filled = false; if(c0[b] == 0 && c[b] > 0) still = false; }
+    Check(eng->pat_empty_ > 0 && (expect_fill ? filled : still) && dead == 0 && kept,
+          expect_fill ? "knob 3 right fills the empty bar; every click adds a note, his own notes stay put (controls-117)"
+                      : "knob 3 right leaves the bar under his held note alone; every click still adds, his notes stay put");
+    Tap(KNOB3_SW); Wait(400);
+    std::vector<uint32_t> mid(eng->st_at_, eng->st_at_ + eng->st_m_);
+    Check(mid == s0 && eng->GetDensity() == 0, "a knob 3 tap: back to his notes, the bar empty again");
+  };
+  // a first take whose last note he holds into the next bar: that bar isn't empty space
+  LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500}, 40, 5900, 1500);
+  sweep(eng->pt_P_, "first take, last note held 1.5 s", false);
+  // a layer he plays in its first bar only
+  LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500}, 40, 4400);
+  const float L0 = eng->loop_.Length() / 48000.f;
+  Tap(LOOP); Wait(100); Press(Key(12)); Wait(120); Release(Key(12)); Wait(380); Press(Key(14)); Wait(120); Release(Key(14));
+  for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+  Wait(400);
+  printf("  loop %.2f s, layer of 2 notes in its first beat\n", L0);
+  Check(eng->ShapeKind() == 2 && eng->PatLive(), "(a layer, the knobs on it)");
+  sweep(eng->shp_P_, "layer", true);
+}
+
 // controls-115 (Steve Dec 31: "really that seems like it shoudl be
 // continuuos", "we should use more of the range of 2"): knob 2 one sweep
 // over 40 clicks; turning it never clicks (each change crossfades).
@@ -8372,6 +8423,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY115")){ Controls115(); Controls115Sweep(); Controls115Restore(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("P112B")){ Probe112B(); return 0; }
   if(getenv("P112A")){ Probe112A(); return 0; }
@@ -8515,7 +8567,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar();
   TapSave();
   Knob1Steps();
   LayerLimit();
