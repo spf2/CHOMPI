@@ -8214,6 +8214,45 @@ static void Controls119Beat(){
     check("a ringing tune of 8 notes", true); }
 }
 
+// controls-119 (Steve Dec 31: "guitar sustain should ensure volume is high
+// on new notes and fade older notes subtly. also i think higher notes might
+// have lower volume for some reason."): a new note eases the older ones
+// still sounding down 2 dB each (6 dB at most), for good; grains are held to
+// the recording's level, so a note moved up keeps its loudness.
+static float Saw119(uint64_t n){ const float t=(float)n/48000.f; if(t<.3f) return 0.f; const float u=t-.3f; float x=0; for(int h=1;h<=30;h++) x+=sinf(2*(float)M_PI*220.f*h*u)/h; return .2f*x*fminf(u/.003f,1.f)*expf(-u/3.f); }
+static void Controls119Sustain(){
+  printf("--- controls-119: newest note on top, high notes as loud ---\n");
+  PowerOn(false);
+  RecordWith(Saw119, 3000); Wait(500);
+  for(int i = 0; i < 6000 && !eng->TempGrains(); i++) Wait(1);
+  for(int i = 0; i < 100; i++) Wait(20);
+  Check(eng->TempGrains(), "(a pitched take, played as grains on the keys)");
+  auto rms = [](int k){ std::vector<float> o; Wait(1200); cap = &o; Press(Key(k)); Wait(800); Release(Key(k)); Wait(300); cap = nullptr;
+    size_t on = 0; while(on < o.size() && fabsf(o[on]) < 1e-4f) on++;
+    double e = 0; size_t n = 0; for(size_t i = on; i < on + 24000 && i < o.size(); i++){ e += o[i] * o[i]; n++; }
+    return 10. * log10(e / (n ? n : 1) + 1e-20); };
+  const double l12 = rms(12), l18 = rms(18), l22 = rms(22), l4 = rms(4);
+  printf("  key 4 %+.1f dB, key 18 %+.1f, key 22 %+.1f (against key 12)\n", l4 - l12, l18 - l12, l22 - l12);
+  Check(fabs(l22 - l12) < 1.5 && fabs(l18 - l12) < 1.5 && fabs(l4 - l12) < 2.5, "a note moved up or down on the keys plays as loud as the note he recorded (grains were 6 dB down ten keys up)");
+  auto stk = [](int k){ for(auto& v : eng->voices_) if(v.active && v.key == (int)Key(k) && v.env_target > 0.f) return v.stk_t; return -1.f; };
+  Wait(1500);
+  Press(Key(7)); Wait(800);
+  const float a1 = stk(7);
+  Press(Key(11)); Wait(800);
+  const float a2 = stk(7), b2 = stk(11);
+  Release(Key(11)); Wait(600);
+  const float a3 = stk(7);
+  Press(Key(14)); Wait(200); Press(Key(19)); Wait(200); Press(Key(16)); Wait(600);
+  const float a4 = stk(7), n4 = stk(16);
+  float cur = 1.f; for(auto& v : eng->voices_) if(v.active && v.key == (int)Key(7)) cur = v.stk;
+  printf("  the first note: alone %.2f, under one newer %.2f (newer %.2f), that one let go %.2f, under four newer %.2f (now %.2f), the newest %.2f\n", a1, a2, b2, a3, a4, cur, n4);
+  Check(a1 == 1.f && fabsf(a2 - .794f) < .01f && b2 == 1.f, "a new note plays at full level, the one still held eases down 2 dB");
+  Check(fabsf(a3 - a2) < .001f, "letting go of the newer note doesn't bring the older one back up");
+  Check(fabsf(a4 - .501f) < .01f && n4 == 1.f && cur < .6f, "under more notes it eases on down, 6 dB at most; the newest always full");
+  for(int k : {7, 14, 19, 16}) Release(Key(k));
+  Wait(3000);
+}
+
 // controls-115 (Steve Dec 31: "really that seems like it shoudl be
 // continuuos", "we should use more of the range of 2"): knob 2 one sweep
 // over 40 clicks; turning it never clicks (each change crossfades).
@@ -8615,6 +8654,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119")){ Controls119Beat(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY115")){ Controls115(); Controls115Sweep(); Controls115Restore(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -8761,7 +8801,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain();
   TapSave();
   Knob1Steps();
   LayerLimit();

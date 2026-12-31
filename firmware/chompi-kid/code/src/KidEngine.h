@@ -129,6 +129,13 @@ static constexpr uint32_t kKidMarkLvl     = 0x0FF00000u; // its level, while wor
 static constexpr uint32_t kKidMarkFrame   = 0x000FFFFFu;
 static constexpr int kKidMarkUnv          = 240;
 static constexpr int kKidGrains           = 8; // grains a harmonized voice can have going
+// controls-119 (Steve Dec 31: "guitar sustain should ensure volume is high
+// on new notes and fade older notes subtly"): a new note on the keys eases
+// every older recorded note still sounding down by 2 dB (6 dB at most) over
+// about 0.4 s; letting go of the newer note doesn't bring it back up.
+static constexpr float kKidStackStep = .794f;  // -2 dB a newer note
+static constexpr float kKidStackFloor = .501f; // -6 dB
+static constexpr float kKidStackSec = .4f;
 static constexpr size_t kKidLoopSec       = 12; // seconds per loop / snapshot
 static constexpr size_t kKidLoopFrames    = 48000 * kKidLoopSec;
 // Loop layers (Dec 4, Steve: hold blue + turn the big knob peels them).
@@ -338,6 +345,11 @@ struct KidBuffer
     volatile uint32_t marks_gen = 0;
     volatile uint8_t marks_ok = 0;
     volatile uint8_t sung = 0;
+    // controls-119: how much its grains lose moved up or down, as the gain
+    // back to the recording's level at 2^(k/2 - 2)x; good while gm_gen == gen.
+    float gm_tab[8] = {};
+    volatile uint32_t gm_gen = 0;
+    volatile uint8_t gm_ok = 0;
 
     void Init(int16_t* m, size_t cap)
     {
@@ -559,6 +571,12 @@ struct KidVoice
     uint32_t mk = 0;      // the mark at or before pos
     int32_t gr_mofs = 0;  // controls-110: held, grains sit this far off the marks
     bool gr_jump = false; //   since a loop pass, so they follow on from the blend
+    float stk = 1.f, stk_t = 1.f; // controls-119: eased down under newer notes
+    // controls-119 (Steve Dec 31: "i think higher notes might have lower
+    // volume"): grains keep the tone's shape, so a note moved up loses what
+    // sat under its new fundamental; it plays this much louder, set when it
+    // starts from its take's table (gm_tab), so it's as loud as the take.
+    float gm_g = 1.f;
     struct Grain { int32_t src; int32_t lo, hi; float ph, inc_l, inc_r, g; uint8_t half; };
     Grain gr[kKidGrains];
     uint8_t ngr = 0;
@@ -2878,12 +2896,71 @@ public:
     {
         return b.tune_gen == b.gen && b.tune_f0 == m.pitch_freq;
     }
+    // controls-119: how loud its grains play moved up or down against the
+    // take itself, one step of 2^(1/2) a call: 0.25 s of grains made off to
+    // the side from its loudest part on (the pluck, which is most of how
+    // loud a note sounds), against the take there.
+    KidBuffer* gm_buf_ = nullptr;
+    int gm_k_ = 0;
+    uint32_t gm_w0_ = 0, gm_gen_ = 0;
+    KidVoice gm_v_;
+    KID_OS void GmStep(KidBuffer& b)
+    {
+        const uint32_t len = (uint32_t)b.Length();
+        constexpr uint32_t kSkip = 960, kRun = 12000 + kSkip, kBlk = 2400;
+        if(gm_k_ == 0)
+        {
+            if(!BufferGrains(b) || len < kRun + kBlk * 3) { gm_buf_ = nullptr; return; }
+            double best = -1.0; uint32_t at = 0;
+            for(uint32_t f = 0; f + kBlk <= len - kRun - kBlk * 2; f += kBlk)
+            {
+                double e = 0.0;
+                for(uint32_t i = f; i < f + kBlk; i++) { const float v = (float)b.mem[i * 2] + (float)b.mem[i * 2 + 1]; e += (double)(v * v); }
+                if(e > best) { best = e; at = f; }
+            }
+            gm_w0_ = at >= kSkip ? at - kSkip : 0; // from its loudest 50 ms on
+            gm_gen_ = b.gen;
+        }
+        if(b.gen != gm_gen_ || !BufferGrains(b)) { gm_buf_ = nullptr; return; }
+        KidVoice& v = gm_v_;
+        v = KidVoice();
+        v.src = &b;
+        v.psola = true;
+        v.stream_ch = 0; // no tuning
+        v.speed = exp2f(.5f * (float)gm_k_ - 2.f);
+        v.start_frame = 0.f;
+        v.end_frame = (float)len;
+        v.pos = (double)gm_w0_;
+        double ps = 0.0, po = 0.0;
+        for(uint32_t i = 0; i < kRun; i++)
+        {
+            const uint32_t pi = (uint32_t)v.pos;
+            float l = 0.f, r = 0.f;
+            RenderPsola(v, &l, &r);
+            if(i < kSkip) continue;
+            const float sv = ((float)b.mem[pi * 2] + (float)b.mem[pi * 2 + 1]) * (1.f / 32768.f), ov = l + r;
+            ps += (double)(sv * sv);
+            po += (double)(ov * ov);
+        }
+        b.gm_tab[gm_k_] = po > 1e-12 ? daisysp::fclamp(sqrtf((float)(ps / po)), .5f, 4.f) : 1.f;
+        if(++gm_k_ >= 8)
+        {
+            b.gm_gen = gm_gen_;
+            b.gm_ok = 1;
+            gm_buf_ = nullptr;
+        }
+    }
     KID_OS void PollTune()
     {
         // controls-110 (Steve Dec 29: saves blinked red from 108 on, which
         // first read a single note's pitch marks; "Build 110"): no note
         // reading while a save goes to the card; it carries on after.
         if(store_active_) return;
+        if(gm_buf_ != nullptr && tune_buf_ == nullptr)
+        {
+            GmStep(*gm_buf_);
+            return;
+        }
         if(tune_buf_ == nullptr)
         {
             // Next: CHOMPI's take first, then the keys in turn.
@@ -3017,6 +3094,9 @@ public:
                 b.sung = tune_mk_sung_ ? 1 : 0;
                 b.marks_ok = 1;
                 if(tune_mk_sung_) sung_done_++; else mono_done_++;
+                b.gm_ok = 0; // controls-119: its grains' levels next
+                gm_buf_ = &b;
+                gm_k_ = 0;
             }
         }
         b.tune_f0 = tune_job_f0_;
@@ -11481,6 +11561,7 @@ public:
             float* vl = pc >= 0 ? pfx_[pc].l : on_chompi ? chm_l : mix_l;
             float* vr = pc >= 0 ? pfx_[pc].r : on_chompi ? chm_r : mix_r;
             float vpk = 0.f; // controls-78: how loud this voice is, for its key
+            const float stk_c = 1.f / (kKidStackSec * sr_); // controls-119
             for(size_t i = 0; i < size; i++)
             {
                 // A streamed (loop-slot) voice waits for its audio: until
@@ -11498,8 +11579,9 @@ public:
                 RenderVoiceSample(voice, &s_l, &s_r);
                 if(voice.xf_left > 0)
                     SnapCrossfade(voice, &s_l, &s_r);
-                vl[i] += s_l * voice.env * slot_vol;
-                vr[i] += s_r * voice.env * slot_vol;
+                voice.stk += stk_c * (voice.stk_t - voice.stk);
+                vl[i] += s_l * voice.env * slot_vol * voice.stk;
+                vr[i] += s_r * voice.env * slot_vol * voice.stk;
                 vpk = fmaxf(vpk, fabsf(s_l * voice.env));
             }
             if(voice.slot >= 0 && voice.slot < (int)kKidNumSlots && vpk > slot_peak_[voice.slot])
@@ -12264,8 +12346,8 @@ private:
             }
             k++;
         }
-        *l = al * (1.f / 32768.f);
-        *r = ar * (1.f / 32768.f);
+        *l = al * (voice.gm_g / 32768.f);
+        *r = ar * (voice.gm_g / 32768.f);
         // The end: the decay's fade, or the held loop's seam; the slow held
         // fade.
         const float to_end = (float)(end - voice.pos);
@@ -12909,6 +12991,8 @@ private:
         voice.sus_keep = false;
         voice.sus_off = 0.f;
         voice.sus_gain = 1.f;
+        voice.stk = voice.stk_t = 1.f;
+        voice.gm_g = 1.f;
         voice.gr_mofs = 0;
         voice.gr_jump = false;
         SusVary(voice); // controls-77
@@ -12996,6 +13080,22 @@ private:
         }
         voice.env_target = 1.f;
         voice.active = true;
+        if(voice.oneshot)
+            for(size_t i = 0; i < kKidMaxPoly; i++)
+            {
+                KidVoice& o = voices_[i];
+                if(&o != &voice && o.active && o.oneshot && o.env_target > 0.f)
+                    o.stk_t = fmaxf(o.stk_t * kKidStackStep, kKidStackFloor);
+            }
+        if(voice.psola && voice.src->gm_ok && voice.src->gm_gen == voice.src->gen)
+        {
+            // controls-119: as loud as the take, from its table
+            float x = 2.f * log2f(fabsf(voice.speed)) + 4.f;
+            x = x < 0.f ? 0.f : (x > 7.f ? 7.f : x);
+            const int xi = x >= 7.f ? 6 : (int)x;
+            const float* t = voice.src->gm_tab;
+            voice.gm_g = t[xi] + (t[xi + 1] - t[xi]) * (x - (float)xi);
+        }
         TrimPassStart(voice); // controls-97
         const int pk = VoicePadKey(voice); // controls-92: the order pads were played in
         if(pk >= 0) slot_hit_[pk] = ++hit_seq_;

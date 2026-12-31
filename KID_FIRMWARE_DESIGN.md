@@ -244,6 +244,16 @@ Everything below is the record of how the firmware got here, newest first, kept 
 
 Steve Dec 31: "i think we're a little off the mark now with "start at beat 1". how does one even know that."; "i don't like that the knobs would still be dead when building a loop"; "Build 115". The loop starts at his first hit and keeps every hit; his first key again a bar or more on closes it. Knob 2 is three stops (as played, tidied, even; halfway and bounce gone, they couldn't be told apart in blind pairs), knob 3 works at every stop, and both follow the last thing made, layers included (nine levels). Fixes: tidying never swaps two hits; a tune ending on a long ringing note keeps whole bars; a tapped recording ringing through its sustain no longer counts as a held key (since controls-99 it kept the take open as long as it rang). On the 780 generated takes through the firmware, what he'd hear is right for 90% of adult takes and 68% of kid takes (114: 61% and 39%), 90% and 84% after one knob 1 click; the loop sounds more than 0.25 s before he plays on in 54% (adult) and 59% (kid).
 
+### controls-119: the newest note on top, and high notes as loud
+
+Steve, Dec 31: "guitar sustain should ensure volume is high on new notes and fade older notes subtly. also i think higher notes might have lower volume for some reason."
+
+- Notes held or ringing on the keys (any recorded sound, not the theremin synth): a new note plays at full level, and each older one still sounding eases down 2 dB over 0.4 s, down to 6 dB under at most. Letting go of the newer note doesn't bring the older ones back up (that would swell). One rule, no mode.
+- Before, voices simply added, so with a single guitar note near full scale a second note set the output limiter pulling everything down about 3 dB, the new note too. At the device's top volume, four held guitar notes now pull the limiter at most 1.4 dB.
+- High notes: the cause was ours, not the speaker. A single note moved on the keys plays as grains two of its own periods long, which keep the tone's spectral shape; moved up, the energy under its new fundamental is gone. His guitar lost up to 3 dB ten keys up, his uke 7 dB (13 dB against the take itself), a pure tone 27 dB.
+- Fix: once a take's pitch marks are ready, the main loop plays 0.25 s of its grains off to the side at eight speeds (a quarter to 2.8x, half an octave apart), from its loudest part, and keeps the gain that brings each back to the take's own level. A note gets its gain once, when it starts, so nothing swells or pumps. Capped at 12 dB, so a pure tone far up stays quieter.
+- Costs about 2 KB of code space and up to ~3 ms of main-loop time per step, eight steps per take.
+
 ### controls-119: knob 3, a steady beat before the fills
 
 Steve Dec 31: "knob3 should first try to fill measure with steady beat, then add fill beats". Knob 3 right on a loop now has three stages: the missing bars (as in 117), then a steady beat, then the fills.
