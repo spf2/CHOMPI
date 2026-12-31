@@ -1047,7 +1047,7 @@ namespace chompi
                             reset_flash_len_[0] = kTapFlashMs;
                         }
                     }
-                    if(tap && k == 0 && !loop_held_ && !KnobOneIsTempo() && !LoopKnobs()
+                    if(tap && k == 0 && !loop_held_ && !KnobOneIsTempo()
                        && (engine_->TempWaiting() || SynthPicked())) // controls-95
                         TapReset(0, now);
                     if(tap && k == 4 && PurpleIsTempo())
@@ -1132,7 +1132,7 @@ namespace chompi
             if(!loop_held_ && !yellow_holding_ && !yellow_knob_
                && encoderID <= 3
                && !(encoderID == 0 && KnobOneIsTempo())
-               && !(encoderID <= 2 && LoopKnobs())) // controls-118: not a turn on the loop
+               && !(encoderID >= 1 && encoderID <= 2 && LoopKnobs())) // controls-118: not a turn on the loop
                 engine_->MarkTempEdited();
             if(encoderID == 0 && loop_held_)
             {
@@ -1156,16 +1156,16 @@ namespace chompi
                 return true;
             }
             if(loop_held_ && (encoderID == 1 || encoderID == 2)) loop_peeled_ = true; // a turn under blue is a gesture
-            if(encoderID <= 2 && LoopKnobs())
+            if((encoderID == 1 || encoderID == 2) && LoopKnobs())
             {
                 // controls-118 (Steve Dec 31: "back to the modality of knob2
                 // and 3. it's very silly how it works now", "yeah duh" to:
                 // loop playing = the loop, stopped = the sample): while a
-                // loop plays, knobs 1 to 3 shape it (its newest layer, or the
-                // first loop); nothing else switches them. Blue held with an
+                // loop plays, knobs 2 and 3 shape it (its newest layer, or
+                // the first loop); nothing else switches them. Blue held with an
                 // older layer picked, or a loop that can't be shaped: amber.
                 if(loop_held_) loop_peeled_ = true;
-                if(encoderID > 0 && !LoopShapes())
+                if(!LoopShapes())
                 {
                     Nope(encoderID + 1, true);
                     return true;
@@ -1183,8 +1183,10 @@ namespace chompi
                 // ends without amber ("we may be overdoing it with amber on
                 // knobs").
                 const int dir = turns > 0 ? 1 : -1;
-                const bool ok = encoderID == 0 ? engine_->StepLoopLength(dir)
-                                               : engine_->StepPattern(encoderID + 1, dir, (float)turns * kHelpPerTurn);
+                // controls-118 (Steve Dec 31, "Build 118"): knob 1 is the
+                // sound in his hands, loop or not; the first loop's length
+                // step (controls-114) is gone. Purple is the loop's speed.
+                const bool ok = engine_->StepPattern(encoderID + 1, dir, (float)turns * kHelpPerTurn);
                 if(!ok) Nope(encoderID + 1, true);
                 return true;
             }
@@ -4169,8 +4171,9 @@ namespace chompi
         // a CHOMPI tap or a new recording; playing pads doesn't take them.
         // controls-118 (Steve Dec 31: "it's very silly how it works now",
         // "yeah duh" to: loop playing = the loop, stopped = the sample):
-        // knobs 1 to 3 are on the loop while it plays (and isn't all
-        // muted), else on the sound. Nothing else switches them.
+        // knobs 2 and 3 are on the loop while it plays (and isn't all
+        // muted), else on the sound. Nothing else switches them. Knob 1
+        // is always the sound being played ("Build 118").
         bool LoopKnobs() const
         {
             return engine_->IsLoopPlaying() && !engine_->IsLoopStopping() && !engine_->IsLoopSilent(); // a blue tap: off it at once
@@ -5326,12 +5329,6 @@ namespace chompi
                     if(L < 0) lit = false;
                     else semis = fabsf((float)engine_->GetLayerShift(L));
                 }
-                else if(LoopKnobs())
-                {
-                    layer = true; // controls-114: the loop's length, green
-                    lit = engine_->CanStepLoopLength();
-                    semis = -1.f;
-                }
                 else if(engine_->IsRecording() || engine_->IsHandsFreeArmed())
                     semis = 0.f; // CHOMPI recording: at rest
                 else if(!engine_->TempWaiting() && !SynthPicked())
@@ -5350,8 +5347,7 @@ namespace chompi
                     SetPthLedFloat(1, 0.f, 0.f, 0.f); // controls-81: nothing to turn: dark
                 else
                 {
-                    const float l = semis < 0.f ? kRingFloor + (1.f - kRingFloor) * engine_->GetLoopLengthLevel()
-                                                : Knob1Level(semis); // controls-99
+                    const float l = Knob1Level(semis); // controls-99
                     if(rev)
                         SetPthLedFloat(1, kRevR * l, kRevG * l, kRevB * l);
                     else if(layer)

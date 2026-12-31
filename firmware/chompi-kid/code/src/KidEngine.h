@@ -5601,26 +5601,6 @@ public:
         pat_len_lvl_ = m > 1 ? (float)below / (float)(m - 1) : 0.f;
         return m;
     }
-    KID_SMALL bool StepLoopLength(int dir)
-    {
-        if(!CanStepLoopLength()) return false;
-        float cl[17], cb[17], cp[17];
-        int cur = 0;
-        const int m = PtLengths(cl, cb, cp, &cur);
-        int want = -1;
-        for(int j = 0; j < m; j++)
-            if(dir > 0 ? (cl[j] > cl[cur] * 1.01f && (want < 0 || cl[j] < cl[want]))
-                       : (cl[j] < cl[cur] * .99f && (want < 0 || cl[j] > cl[want])))
-                want = j;
-        if(want < 0) return false;
-        pt_P_ = cp[want] * sr_;
-        pt_b1_ = cb[want] * sr_;
-        pat_L_ = (uint32_t)(cl[want] * sr_ + .5f);
-        PtLengths(cl, cb, cp, &cur); // its light
-        pat_dirty_ = true;
-        loop_changed_ = true;
-        return true;
-    }
     inline bool CanStepLoopLength() const { return shp_ == 1 && PatLive() && pt_hits_ >= 3 && pat_L_ > 0; }
     inline float GetLoopLengthLevel() const { return pat_len_lvl_; }
     // Main loop: the loop again with the knobs' settings, into a free

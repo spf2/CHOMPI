@@ -7834,7 +7834,7 @@ static void LiveTake114(){
     const std::vector<int16_t> played(eng->loop_.mem, eng->loop_.mem + eng->loop_.Length() * 2);
     const size_t L0 = eng->loop_.Length();
     Check(eng->PatLive() && page->LoopKnobs(), "a first loop just made: the knobs are its");
-    Check(led_pth[2][1] > 0.f && led_pth[2][0] == 0.f && led_pth[3][1] > 0.f && led_pth[1][1] > 0.f && led_pth[1][0] == 0.f, "knobs 1 to 3 green");
+    Check(led_pth[2][1] > 0.f && led_pth[2][0] == 0.f && led_pth[3][1] > 0.f && !(led_pth[1][1] > 0.f && led_pth[1][0] == 0.f), "knobs 2 and 3 green; knob 1 not (controls-118: the sound's)");
     const float g2 = led_pth[2][1];
     printf("  knob 2 starts at %.3f of its sweep\n", eng->GetHelp());
     Check(eng->HelpAtStart() && Near(g2, .575, .01), "controls-116: knob 2 starts in its middle (tidied), half-bright green, the same on every take");
@@ -7890,11 +7890,9 @@ static void LiveTake114(){
     { bool fl = false; for(int i = 0; i < 200 && !fl; i++){ Wait(1); fl = White(led_pth[2]); }
       Check(!fl && eng->HelpAtStart(), "knob 2 tapped at tidied already: no blink"); }
     Check(eng->HelpAtStart() && eng->GetDensity() == 0, "(back to tidied, his own hits)");
-    Turn(0, 1); Wait(200);
-    printf("  knob 1 right: loop %.3f s\n", eng->loop_.Length() / 48000.f);
-    Check(eng->loop_.Length() > L0 && eng->IsLoopPlaying(), "knob 1 right: a longer loop");
-    Turn(0, -1); Wait(200);
-    Check(eng->loop_.Length() == L0, "knob 1 left: back");
+    Turn(0, 2); Wait(200);
+    Check(eng->loop_.Length() == L0 && eng->IsLoopPlaying(), "controls-118: knob 1 leaves the loop's length alone (the sound's now)");
+    Tap(KNOB1_SW); Wait(300);
     // a layer: the knobs are the layer's now (controls-115)
     Tap(LOOP); Wait(100); Press(Key(12)); Wait(300); Release(Key(12));
     for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
@@ -7936,7 +7934,7 @@ static void Controls115(){
     for(int i = 0; i < 15000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
     Wait(400); };
   LiveRun({0, 500, 1000, 1500}); Wait(300);
-  Check(eng->ShapeKind() == 1 && page->LoopKnobs() && green(1) && green(2) && green(3), "a first loop: knobs 1 to 3 green, on it");
+  Check(eng->ShapeKind() == 1 && page->LoopKnobs() && !green(1) && green(2) && green(3), "a first loop: knobs 2 and 3 green, on it; knob 1 the sound's");
   // a second level
   const std::vector<int16_t> first = snap(0);
   layer(12, {130, 700, 1250});
@@ -7956,7 +7954,7 @@ static void Controls115(){
     Tap(KNOB3_SW); Wait(300); Tap(KNOB2_SW); Wait(300);
     Check(eng->HelpAtStart() && eng->GetDensity() == 0, "taps on knobs 2 and 3: the layer back as it closed"); }
   { const size_t L0 = eng->loop_.Length(); Turn(0, 1);
-    Check(amberBlink(1) && eng->loop_.Length() == L0, "knob 1 on a layer: amber (its length is the first loop's, knob 1 only there)"); }
+    Check(!amberBlink(1) && eng->loop_.Length() == L0, "knob 1 with a layer playing: no amber, the loop untouched (the sound's)"); Tap(KNOB1_SW); Wait(300); }
   // pads played over it don't take the knobs
   Press(Key(5)); Wait(200); Release(Key(5)); Wait(300);
   Check(page->LoopKnobs() && green(2), "a key played over the loop: the knobs stay on the layer");
@@ -8040,6 +8038,10 @@ static void Controls115(){
   Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && page->LoopKnobs() && dark(2) && dark(3), "a layer recording: knobs 2 and 3 dark");
   { const std::vector<int16_t> l0 = snap(0); Turn(1, 1);
     Check(amberBlink(2) && same(0, l0), "a turn while it records: amber"); }
+  { Press(Key(12)); Wait(60); const float s0 = eng->VoiceSpeedForKey(Key(12)); Release(Key(12)); Wait(100);
+    Turn(0, 5); Wait(200);
+    Press(Key(12)); Wait(60); const float s1 = eng->VoiceSpeedForKey(Key(12)); Release(Key(12)); Wait(100);
+    Check(eng->GetLoopState() == KidLoopState::OVERDUBBING && fabsf(s1) > fabsf(s0) + .02f, "knob 1 while a layer records: the key plays bent, into the layer"); }
   for(int i = 0; i < 15000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
   Wait(400);
   Check(eng->ShapeKind() == 2 && green(2) && green(3), "it closes: the new layer has them, green");
@@ -8335,7 +8337,10 @@ static void Controls95(){
   { const float k0 = page->enc_values_[0]; Turn(0, 4); Wait(200);
     printf("  armed: knob 1 %.3f -> %.3f\n", k0, page->enc_values_[0]);
     Check(page->enc_values_[0] > k0 + .01f && !Dark(led_pth[1]), "Steve Dec 20 (\"changing pitch of note sometimes doesn't work when making loops\"): yellow tapped, knob 1 still bends the pad"); }
-  Press(Key(3)); Wait(300); Release(Key(3)); Wait(800); Tap(LOOP); Wait(800);
+  Press(Key(3)); Wait(300); Release(Key(3)); Wait(200);
+  { const float k0 = page->enc_values_[0]; const bool rec = eng->GetLoopState() == KidLoopState::RECORDING; Turn(0, 3); Wait(200);
+    Check(rec && page->enc_values_[0] > k0 + .005f && !Dark(led_pth[1]), "controls-118: knob 1 bends the pad while the first take records"); }
+  Wait(600); Tap(LOOP); Wait(800);
   if(!eng->IsLoopPlaying()){ WaitTakeClose(); Wait(500); }
   Check(eng->IsLoopPlaying(), "(per-key: a loop just recorded, playing)");
   Press(Key(2)); Wait(40); Release(Key(2)); Wait(400);
@@ -8349,7 +8354,8 @@ static void Controls95(){
   const float sp3 = eng->VoiceSpeedForKey(Key(2));
   Release(Key(2)); Wait(300);
   printf("  loop playing: pad 3 speed %.3f, trim %.3f -> %.3f\n", sp3, t0, eng->GetTempTrimStart());
-  Check(fabsf(sp3 - sp0) < .001f && fabsf(eng->GetTempTrimStart() - t0) < 1e-6f, "controls-118: a pad played over the loop doesn't take knobs 1 to 3; they stay the loop's");
+  Check(fabsf(sp3) > fabsf(sp0) + .02f && !Dark(led_pth[1]), "controls-118 (\"Build 118\"): knob 1 bends the pad with a loop playing, its light on");
+  Check(fabsf(eng->GetTempTrimStart() - t0) < 1e-6f, "knob 2 doesn't trim it: knobs 2 and 3 are the loop's");
   { Wait(450); Tap(PLAY); Wait(300);
     Turn(0, 5); Wait(300); Turn(1, 8); Wait(300);
     Press(Key(2)); Wait(100); const float sp = eng->VoiceSpeedForKey(Key(2)); Release(Key(2)); Wait(300);
@@ -8374,8 +8380,14 @@ static void Controls95(){
   if(!eng->IsLoopPlaying()){ WaitTakeClose(); Wait(500); }
   printf("  chromatic: loop playing %d, yellow lit %d, CHOMPI waiting %d\n", (int)eng->IsLoopPlaying(), (int)page->loop_picked_, (int)eng->TempWaiting());
   { const float k0 = page->enc_values_[0], ct = eng->GetTempTrimStart();
+    const size_t L0 = eng->loop_.Length(); const float ls0 = eng->GetLoopSpeedMagnitude();
     Turn(1, 8); Wait(300);
     Check(page->enc_values_[0] == k0 && eng->GetTempTrimStart() == ct, "chromatic, a loop playing: knob 2 leaves CHOMPI's sound alone");
+    Turn(0, 5); Wait(300);
+    Check(page->enc_values_[0] > k0 + .01f && !Dark(led_pth[1]) && led_pth[1][0] > 0.f, "controls-118: a loop playing, knob 1 bends CHOMPI's sound, lit white");
+    Check(eng->loop_.Length() == L0 && eng->GetLoopSpeedMagnitude() == ls0, "the loop's length and speed untouched");
+    Tap(KNOB1_SW); Wait(300);
+    Check(fabsf(page->enc_values_[0] - k0) < .02f, "a knob 1 tap with the loop playing: back in tune");
     Wait(450); Tap(PLAY); Wait(300);
     Turn(0, 5); Wait(300); Turn(1, 8); Wait(300);
     Check(page->enc_values_[0] > k0 + .01f && !Dark(led_pth[1]), "stopped: knob 1 bends CHOMPI's sound");
