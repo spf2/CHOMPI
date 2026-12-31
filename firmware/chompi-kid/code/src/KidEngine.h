@@ -5211,12 +5211,10 @@ public:
         // a bar he left empty too, from the nearest bar he played (the one
         // before on a tie): its rhythm and its notes first, strongest
         // places first, then the rest. A bar under a note still ringing
-        // isn't empty (his note still a fifth as loud halfway in): it stays his held note. And more fills the sparsest
-        // bars first: each click raises how many notes a bar has at least,
-        // so an empty or thin bar fills before a busy one gets crowded.
+        // isn't empty (his note still a fifth as loud halfway in): it stays his held note.
         constexpr int NB = kPatMaxSteps / 16 + 1;
         uint8_t keep[kPatMaxSteps] = {}, rank[kPatMaxSteps];
-        uint8_t nbb[NB], rb[NB];
+        uint8_t nbb[NB], rb[NB], ncp[NB];
         int8_t from[NB];
         const int nbars = (S + 15) / 16;
         int empty = 0, ring = 0;
@@ -5229,6 +5227,7 @@ public:
                 if(base[st] >= 0) hits[nb++] = base[st];
             nbb[bi] = (uint8_t)nb;
             rb[bi] = 0;
+            ncp[bi] = 0;
             from[bi] = -1;
             if(nb == 0) continue;
             uint8_t* rk = rank + s0;
@@ -5274,47 +5273,48 @@ public:
             uint8_t* rk = rank + s0;
             int r = 0;
             for(int pass = 0; pass < 2; pass++)
+            {
                 for(int j = 0; j < 16; j++)
                 {
                     const int pl = kPatMetric[j];
                     if(pl < sl && (pl < ssl && base[ss + pl] >= 0) == (pass == 0)) rk[r++] = (uint8_t)pl;
                 }
+                if(pass == 0) ncp[bi] = (uint8_t)r; // his notes it copies
+            }
             rb[bi] = (uint8_t)r;
         }
         pat_empty_ = (int8_t)empty;
         pat_ring_ = (int8_t)ring;
-        // the knob's places past the middle: each fill level at which a bar
-        // gains a note (none dead)
-        int dlo = 0, nlow = 16;
+        // controls-117 (Steve Dec 31: "knob3 should be about filling in
+        // missing measures first, then adding beats to populated measures
+        // next"): past the middle, first the missing bars, all together,
+        // each click one more of the notes of the bar it copies, strongest
+        // first, until each is a full copy (s1 clicks); then each click one
+        // more note in every bar, copies too, on its next strongest place,
+        // so a copy gets the same extras as its bar. Left: fewer, as before.
+        int dlo = 0, s1 = 0, s2 = 0;
         for(int bi = 0; bi < nbars; bi++)
         {
             if(nbb[bi] > 0 && 1 - nbb[bi] < dlo) dlo = 1 - nbb[bi];
-            if(rb[bi] > 0 && nbb[bi] < nlow) nlow = nbb[bi];
+            if(ncp[bi] > s1) s1 = ncp[bi];
+            const int b0 = nbb[bi] > 0 ? nbb[bi] : ncp[bi];
+            if(rb[bi] > 0 && rb[bi] - b0 > s2) s2 = rb[bi] - b0;
         }
         const int d = pat_dens_;
-        uint32_t lv = 0; // bit T: a level some bar gains a note at
-        for(int bi = 0; bi < nbars; bi++)
-            for(int T = (nbb[bi] > nlow ? nbb[bi] : nlow) + 1; T <= rb[bi]; T++) lv |= 1u << T;
-        int dhi = 0, T = 0;
-        for(int t = 1; t <= 16; t++)
-            if(lv >> t & 1)
-            {
-                dhi++;
-                if(dhi == d) T = t;
-            }
-        if(d > dhi && dhi > 0) { T = 0; for(int t = 16; t >= 1 && !T; t--) if(lv >> t & 1) T = t; }
         for(int bi = 0; bi < nbars; bi++)
         {
             const int nb = nbb[bi], r = rb[bi];
             if(r == 0) continue;
             int k;
             if(d <= 0) k = nb == 0 ? 0 : (nb + d < 1 ? 1 : nb + d);
-            else k = nb > T ? nb : T;
+            else if(nb == 0) k = d < ncp[bi] ? d : ncp[bi] + (d > s1 ? d - s1 : 0);
+            else k = nb + (d > s1 ? d - s1 : 0);
             if(k > r) k = r;
             for(int j = 0; j < k; j++) keep[bi * 16 + rank[bi * 16 + j]] = 1;
         }
         pat_dlo_ = (int8_t)(dlo < -15 ? -15 : dlo);
-        pat_dhi_ = (int8_t)dhi;
+        pat_dhi_ = (int8_t)(s1 + s2);
+        pat_s1_ = (int8_t)s1;
         int last = -1;
         for(int st = S - 1; st >= 0 && last < 0; st--) last = base[st];
         for(int i = 0; i < n; i++)
@@ -5326,8 +5326,15 @@ public:
             const int fb = from[st / 16];
             if(fb >= 0)
             {
+                // a copy plays as the bar it copies: the note before that bar, then its notes
                 const int ss = fb * 16 + st % 16;
-                if(ss < S && base[ss] >= 0 && keep[st]) last = base[ss]; // his note from the bar it copies
+                if(st % 16 == 0)
+                    for(int q = 1; q <= S; q++)
+                    {
+                        const int v = base[(ss - q + S) % S];
+                        if(v >= 0) { last = v; break; }
+                    }
+                if(ss < S && base[ss] >= 0) last = base[ss];
             }
             if(!keep[st]) continue;
             float at = (float)st * g16;
@@ -15152,7 +15159,7 @@ private:
     bool pat_at_start_ = true;   // knob 2 untouched: at tidied, wherever that falls
     int8_t pat_dens_ = 0;        // knob 3 (-15..15)
     int8_t pat_dlo_ = 0, pat_dhi_ = 0;   // knob 3's ends
-    int8_t pat_empty_ = 0, pat_ring_ = 0; // controls-117: bars with no hit, of them under a ringing note
+    int8_t pat_empty_ = 0, pat_ring_ = 0, pat_s1_ = 0; // controls-117: bars with no hit, of them under a ringing note
     const int16_t* pat_rsrc_ = nullptr;   // controls-117: the take as played, to hear a note still ringing
     uint32_t pat_rn_ = 0;
     bool pat_rwrap_ = false;

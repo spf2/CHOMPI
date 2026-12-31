@@ -7699,7 +7699,7 @@ static void LiveFile(const char* path){
         for(auto* q : {&a1, &a2}) { if(q->empty() || (*q)[0] != v0[0]) bad++; for(size_t k = 1; k < q->size(); k++) if((*q)[k] <= (*q)[k - 1]) bad++; } }
       st(0.f, 1.f, 0); const int nsw2 = eng->pat_swingable_; // controls-117: what can swing once beat 3 is early
       // controls-117: knob 3 fills empty bars; every click on the more side changes the loop, his hits stay, up and back is the same
-      int k3c = 0, gone = 0, left = 0; const int emp = eng->pat_empty_, rng = eng->pat_ring_;
+      int k3c = 0, gone = 0, left = 0, half = 0, halflast = 0; const int emp = eng->pat_empty_, rng = eng->pat_ring_;
       { std::vector<uint32_t> pa, pb2, up0; std::vector<int> hv; st(fw, fy, 0); list(&up0, nullptr); pa = up0;
         for(int dd = 1; dd <= eng->pat_dhi_; dd++){ st(fw, fy, dd); list(&pb2, &hv); if(pb2 == pa) k3c++;
           std::vector<int> seen(eng->hon_n_, 0); for(int x : hv) if(x < (int)seen.size()) seen[x] = 1; for(int x2 = 0; x2 < (int)seen.size(); x2++) if(!seen[x2] && x2 < (int)v0.size()) gone++;
@@ -7710,9 +7710,14 @@ static void LiveFile(const char* path){
         st(0.f, 0.f, eng->pat_dhi_); const float bar = 16.f * (float)eng->pat_L_ / (float)(int)((float)eng->pat_L_ * 4.f / eng->pt_P_ + .5f);
         const int nbar = (int)((float)eng->pat_L_ / bar + .999f); std::vector<int> cnt(nbar, 0);
         for(int k = 0; k < eng->st_m_; k++){ const int b = (int)((float)eng->st_at_[k] / bar); if(b < nbar) cnt[b]++; }
-        for(int b = 0; b < nbar; b++) if(!cnt[b]) left++; }
+        for(int b = 0; b < nbar; b++) if(!cnt[b]) left++;
+        // half-empty bars at the middle: full bars whose notes are all in the first half
+        st(0.f, 0.f, 0); std::vector<int> fh(nbar, 0), sh2(nbar, 0);
+        for(int k = 0; k < eng->st_m_; k++){ const int b = (int)((float)eng->st_at_[k] / bar); if(b < nbar){ if((float)eng->st_at_[k] - b * bar < .5f * bar) fh[b]++; else sh2[b]++; } }
+        for(int b = 0; b < nbar; b++) if((b + 1) * bar <= (float)eng->pat_L_ + 1.f && fh[b] && !sh2[b]){ half++; if(b == nbar - 1) halflast++; } }
+
       eng->pat_at_start_ = true; eng->pat_dens_ = 0; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
-      printf("Y %s %.0f %zu %d %d %d %d %d %.1f %d %d %d %d %d %d %d %d %d %d %d %d\n", id, eng->pt_P_ / 48.f, v0.size(), nsw, nsy, clicks, any, big, mxc, K, bad, k3, k3sw, (int)eng->pat_wl_, (int)eng->pat_wr_, nsw2, emp, rng, k3c, gone, left);
+      printf("Y %s %.0f %zu %d %d %d %d %d %.1f %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", id, eng->pt_P_ / 48.f, v0.size(), nsw, nsy, clicks, any, big, mxc, K, bad, k3, k3sw, (int)eng->pat_wl_, (int)eng->pat_wr_, nsw2, emp, rng, k3c, gone, left, half, halflast, (int)eng->pat_s1_);
       if(getenv("STRIKES")){ printf("T %s %u %.2f %.2f %d", id, eng->pat_L_, eng->pt_P_, eng->pt_b1_, eng->hon_n_);
         for(int k2 = 0; k2 < eng->hon_n_; k2++) printf(" %u", eng->hon_[k2]);
         const float W[5][2] = {{0,0},{0,0},{0,0},{0,1},{1,1}};
@@ -8032,15 +8037,49 @@ static void Controls117EmptyBar(){
   // a first take whose last note he holds into the next bar: that bar isn't empty space
   LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500}, 40, 5900, 1500);
   sweep(eng->pt_P_, "first take, last note held 1.5 s", false);
-  // a layer he plays in its first bar only
-  LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500}, 40, 4400);
+  // a layer he plays in its first bar only, over a 4-bar loop: three missing bars
+  LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500}, 40, 8400);
   const float L0 = eng->loop_.Length() / 48000.f;
   Tap(LOOP); Wait(100); Press(Key(12)); Wait(120); Release(Key(12)); Wait(380); Press(Key(14)); Wait(120); Release(Key(14));
-  for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+  Wait(630); Press(Key(16)); Wait(120); Release(Key(16));
+  for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
   Wait(400);
-  printf("  loop %.2f s, layer of 2 notes in its first beat\n", L0);
+  printf("  loop %.2f s, a layer of 3 notes near its start\n", L0);
   Check(eng->ShapeKind() == 2 && eng->PatLive(), "(a layer, the knobs on it)");
-  sweep(eng->shp_P_, "layer", true);
+  {
+    // the loop's notes per bar: (place in the bar, his note)
+    const float bar = 16.f * (float)eng->pat_L_ / (float)(int)((float)eng->pat_L_ * 4.f / eng->shp_P_ + .5f);
+    const int nbar = (int)((float)eng->pat_L_ / bar + .5f);
+    auto per = [&](){ std::vector<std::vector<std::pair<int,int>>> v(nbar);
+      for(int k = 0; k < eng->st_m_; k++){ const int b = (int)((float)eng->st_at_[k] / bar); if(b < nbar) v[b].push_back({(int)lroundf(((float)eng->st_at_[k] - b * bar) / (bar / 16.f)), eng->st_hit_[k]}); }
+      return v; };
+    auto counts = [&](const std::vector<std::vector<std::pair<int,int>>>& v){ printf(" ["); for(auto& x : v) printf(" %zu", x.size()); printf(" ]"); };
+    auto p0 = per();
+    printf("  %d missing bars, stage one %d clicks, knob 3 to %d; notes per bar:", eng->pat_empty_, eng->pat_s1_, eng->pat_dhi_); counts(p0);
+    bool order = true, copies = true, dead = false, kept = true;
+    std::vector<int> src(nbar, -1); // the bar each missing bar copies: the nearest he played, the one before on a tie
+    for(int b = 0; b < nbar; b++) if(p0[b].empty())
+      for(int dd = 1; dd < nbar && src[b] < 0; dd++){ const int a2 = (b - dd + nbar) % nbar, c2 = (b + dd) % nbar;
+        if(!p0[a2].empty()) src[b] = a2; else if(!p0[c2].empty()) src[b] = c2; }
+    std::vector<std::vector<std::pair<int,int>>> was = p0;
+    for(int c = 1; c <= eng->pat_dhi_ && c <= 40; c++){
+      Turn(2, 1); Wait(150);
+      auto v = per(); counts(v);
+      if(v == was) dead = true;
+      for(int b = 0; b < nbar; b++) for(auto& h : p0[b]) if(std::find(v[b].begin(), v[b].end(), h) == v[b].end()) kept = false;
+      for(int b = 0; b < nbar; b++){
+        if(src[b] < 0){ if(c <= eng->pat_s1_ && v[b] != p0[b]) order = false; continue; } // stage one: his bars untouched
+        if(c <= eng->pat_s1_ && v[b].size() != (size_t)std::min<int>(c, (int)p0[src[b]].size())) order = false; // missing bars together, one of his notes a click
+        if(c == eng->pat_s1_ && v[b] != p0[src[b]]) copies = false; // a full copy: his places, his notes
+        if(c > eng->pat_s1_ && v[b] != v[src[b]]) copies = false; } // the same extras as the bar it copies
+      was = v; }
+    printf("\n");
+    Check(eng->pat_empty_ >= 2 && order, "knob 3 right, stage one: the missing bars fill together, one of his notes a click, his own bars untouched (controls-117)");
+    Check(copies, "at the end of stage one each missing bar is a copy of the nearest bar he played, and after it they get the same extras");
+    Check(!dead && kept, "every click adds; his notes stay put");
+    Tap(KNOB3_SW); Wait(400);
+    Check(per() == p0 && eng->GetDensity() == 0, "a knob 3 tap: back to his notes, the bars empty again");
+  }
 }
 
 // controls-115 (Steve Dec 31: "really that seems like it shoudl be

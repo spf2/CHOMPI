@@ -244,16 +244,18 @@ Everything below is the record of how the firmware got here, newest first, kept 
 
 Steve Dec 31: "i think we're a little off the mark now with "start at beat 1". how does one even know that."; "i don't like that the knobs would still be dead when building a loop"; "Build 115". The loop starts at his first hit and keeps every hit; his first key again a bar or more on closes it. Knob 2 is three stops (as played, tidied, even; halfway and bounce gone, they couldn't be told apart in blind pairs), knob 3 works at every stop, and both follow the last thing made, layers included (nine levels). Fixes: tidying never swaps two hits; a tune ending on a long ringing note keeps whole bars; a tapped recording ringing through its sustain no longer counts as a held key (since controls-99 it kept the take open as long as it rang). On the 780 generated takes through the firmware, what he'd hear is right for 90% of adult takes and 68% of kid takes (114: 61% and 39%), 90% and 84% after one knob 1 click; the loop sounds more than 0.25 s before he plays on in 54% (adult) and 59% (kid).
 
-### controls-117: knob 3 fills empty bars too
+### controls-117: knob 3 fills missing bars first, then adds
 
-Steve Dec 31, trying knob 3: "when klob3 fills, it doesn't fill empty measures! it just fills inside the bars that already have beats." Each bar used to keep its own hit count plus the knob's offset, so a bar with no hit never got one. Now, past the middle:
+Steve Dec 31, trying knob 3: "when klob3 fills, it doesn't fill empty measures! it just fills inside the bars that already have beats", then "knob3 should be about filling in missing measures first, then adding beats to populated measures next". Each bar used to keep its own hit count plus the knob's offset, so a bar with no hit never got one. Now, past the middle, in two stages:
 
-- **An empty bar borrows.** It takes the rhythm and notes of the nearest bar he played (the one before on a tie): his places in that bar first, strongest first, then the rest of the bar's places by strength.
-- **Thin bars first.** Each click raises the least number of notes any bar has, so an empty or thin bar fills before a busy one gets crowded; a bar already above that level keeps its notes. Clicks that would change nothing are skipped, so every click adds a note.
+- **Stage one, missing bars.** A bar with no hit copies the nearest bar he played (the one before on a tie). All missing bars fill together, each click adding the next of the copied bar's notes, strongest place first, until each is a full copy: his places and his notes, as played or tidied as that bar is. His own bars don't change. It takes as many clicks as the fullest copied bar has notes (at most 4 on the 780 takes, up to 16 in a busy bar).
+- **Stage two, more notes.** Each click adds one note to every bar, copies included, on its next strongest place, repeating the note before as before. A copy has the same places in the same order as its bar, so it gets the same extras and still sounds like it.
+- **Together, not one bar at a time.** Filling the missing bars together keeps the loop repeating evenly at every click, and stage one is a few clicks, not a few per bar.
+- **Half-empty bars are stage two.** A bar with notes in its first half only is a rest in his phrase, and stage two's first click already puts a note on its beat 3. On the 780 takes 166 have such a bar (141 of them the last bar).
 - **A held note isn't empty space.** If the note before the bar is still at least a fifth as loud (-14 dB) as its start halfway into the bar, the bar stays his held note and knob 3 leaves it.
-- **Left of the middle and the middle.** An empty bar stays empty, as before.
+- **Left of the middle and the middle.** A missing bar stays empty, as before.
 
-A first take ends itself after a bar of quiet, so whole empty bars there are rare: 3 of the 780 generated takes (all with rests), none under a ringing note. Layers are where it shows: a layer he plays in one bar of the loop leaves the others empty. On the 780 takes with knob 2 at full syncopation and swing, every knob 3 click changes the loop, none of his hits goes, notes stay in order and up and back gives the same loop. Clips: chompi/knob3-empty-bar-demo. About 1 KB of code.
+A first take ends itself after a bar of quiet, so missing bars there are rare: 3 of the 780 generated takes (all with rests), none under a ringing note. Layers are where it shows: a layer he plays in one bar of the loop leaves the others missing. On the 780 takes with knob 2 at full syncopation and swing, every knob 3 click changes the loop, none of his hits goes, notes stay in order and up and back gives the same loop. Clips: chompi/knob3-empty-bar-demo. About 1 KB of code.
 
 ### controls-117: knob 2 syncopation first, then swing; white, then purple
 
