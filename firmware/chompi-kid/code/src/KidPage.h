@@ -1142,23 +1142,6 @@ namespace chompi
                && encoderID <= 3
                && !(encoderID == 0 && KnobOneIsTempo()))
                 engine_->MarkTempEdited();
-            if(encoderID == 0 && ((yellow_holding_ && !yellow_song_hold_) || yellow_knob_))
-            {
-                // Hold yellow + turn knob 1 (controls-40, Dec 7, study;
-                // on yellow since controls-44, Steve's plan: "auto-beat
-                // strength stays on hold yellow + knob 1"): the loop's
-                // auto beat strength, 0 (off) to 100%. Heard at once until
-                // the first layer starts; saved with the loop. Knob 1's
-                // light shows it (green, dark red at off). The turn is the
-                // gesture: the song doesn't start and the release does
-                // nothing.
-                engine_->SetBeatStrength(engine_->GetBeatStrength() + (float)turns * .01f);
-                beat_show_until_ = daisy::System::GetNow() + kBeatShowMs;
-                yellow_knob_ = true;
-                yellow_holding_ = false;
-                loop_swallow_ = true;
-                return true;
-            }
             if(encoderID == 0 && loop_held_)
             {
                 // controls-79 (Steve Dec 16: "let's try it on the layers
@@ -1178,6 +1161,22 @@ namespace chompi
                 const int s = engine_->GetLayerShift(L) + (turns > 0 ? 1 : -1);
                 if(!engine_->SetLayerShift(L, s))
                     Nope(1, true); // an octave each way
+                return true;
+            }
+            if(encoderID <= 2 && LoopKnobs())
+            {
+                // controls-114 (Steve Dec 30: "maybe the left trim knob
+                // cycles though some patterns, and the right changes the
+                // density"; "mostly if i make a mistake i want to fix it
+                // with knobs"): on a first loop just made, until its first
+                // layer, knob 1 steps through its likely lengths, knob 2
+                // its patterns (as played to the left, his beat in the
+                // middle, even and bounce to the right) and knob 3 how
+                // many hits a bar. A click a step; amber at the ends.
+                const int dir = turns > 0 ? 1 : -1;
+                const bool ok = encoderID == 0 ? engine_->StepLoopLength(dir)
+                                               : engine_->StepPattern(encoderID + 1, dir);
+                if(!ok) Nope(encoderID + 1, true);
                 return true;
             }
             if(encoderID == 0)
@@ -2366,10 +2365,12 @@ namespace chompi
                 // knobs edit: a new loop, a layer, the loop just closed.
                 case KidLoopState::EMPTY: engine_->StartLoopRecord(); FocusLoop(); break;
                 case KidLoopState::ARMED: engine_->CancelLoopRecord(); break;
-                // controls-49 (Steve Dec 13: "drop it", "Ignore it"):
-                // the first take closes itself at the bar count; a tap
-                // does nothing (no amber: nothing went wrong).
-                case KidLoopState::RECORDING: break;
+                // controls-114 (Steve Dec 30: "it should just feel much
+                // more live and natural"): a tap ends the first take where
+                // it was pressed, to his nearest beat; the loop comes in.
+                case KidLoopState::RECORDING:
+                    engine_->CloseTakeNow(daisy::System::GetNow() - yellow_press_time_);
+                    break;
                 case KidLoopState::PLAYING:
                 case KidLoopState::PAUSED:
                     // Every layer turned off, or the loop stopped with blue
@@ -4217,6 +4218,11 @@ namespace chompi
         // layer's start and length (as under held blue) whenever there's no
         // sound on CHOMPI for them, or the loop has the knobs: the same
         // layer knob 4 is on, the picked one or the newest. Lights green.
+        // controls-114: knobs 1 to 3 change the first loop just made.
+        bool LoopKnobs() const
+        {
+            return !loop_held_ && engine_->PatLive() && TrimOnLoop();
+        }
         bool TrimOnLoop() const
         {
             if(loop_held_) return true;
@@ -4388,8 +4394,10 @@ namespace chompi
         static constexpr float kNopeR = 1.f, kNopeG = .45f, kNopeB = 0.f; // amber
         static const uint32_t kNopeBlinkMs = 90;   // on, off, on, off: 360 ms
         // controls-63 (Steve Dec 15: "faster flash and 5 times for error
-        // would be clearer"): red 120 ms, dark 80 ms, five times (1 s).
-        static const uint32_t kFaultOnMs = 120;
+        // would be clearer").
+        // controls-114 (Steve Dec 30: "then red/off (fast and for a longish
+        // time) means error"): 100 ms on, 100 off, for 3 s.
+        static const uint32_t kFaultOnMs = 100;
         static const uint32_t kFaultPeriodMs = 200;
         void Nope(int led, bool pth)
         {
@@ -5044,14 +5052,20 @@ namespace chompi
                 // controls-68 (Steve Dec 15: "chompi is less red"): steady
                 // full red the whole take (controls-33 had it follow the
                 // mic, so a quiet sound looked half off).
+                // controls-114: the last second flickers red and white (red
+                // and off is a fault now).
                 if(engine_->TempSecondsLeft() > 1.f || ((now_ / 100) % 2) == 0)
                     SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+                else
+                    SetPthLedFloat(kPthChompi, 1.f, 1.f, 1.f);
             }
             else if(engine_->IsHandsFreeArmed())
             {
-                // Hands-free, armed: blinking red until the first sound.
-                if(((now_ / 250) % 2) == 0)
-                    SetPthLedFloat(kPthChompi, 1.f, 0.f, 0.f);
+                // Hands-free, armed: red and white by turns until the first
+                // sound (controls-114, Steve Dec 30: "maybe arming should
+                // blink red/white instead of red/off").
+                const float w = ((now_ / 250) % 2) == 0 ? 0.f : 1.f;
+                SetPthLedFloat(kPthChompi, 1.f, w, w);
             }
             else if(chompi_held_ && engine_->IsPrerolling()
                     && now_ - chompi_press_time_ >= kChompiHoldMs - kChompiRedMs)
@@ -5231,8 +5245,9 @@ namespace chompi
                 // Armed: red blink (300 ms, like TAPE), so a tap on yellow
                 // visibly did something before the first key starts it.
                 // controls-53: a layer too, until its first key.
-                const bool on = ((now_ / 300) % 2) == 0;
-                SetPthLedFloat(kPthLoop, on ? 1.f : 0.f, 0.f, 0.f);
+                // controls-114: red and white by turns (red and off is a fault).
+                const float w = ((now_ / 300) % 2) == 0 ? 0.f : 1.f;
+                SetPthLedFloat(kPthLoop, 1.f, w, w);
             }
             else if(engine_->GetLoopState() == KidLoopState::OVERDUBBING)
             {
@@ -5351,7 +5366,13 @@ namespace chompi
             {
                 float semis = 0.f;
                 bool lit = true, layer = false, rev = false;
-                if(loop_held_)
+                if(LoopKnobs())
+                {
+                    layer = true; // controls-114: the loop's length, green
+                    lit = engine_->CanStepLoopLength();
+                    semis = -1.f;
+                }
+                else if(loop_held_)
                 {
                     const int L = TrimLayer();
                     layer = true;
@@ -5376,7 +5397,8 @@ namespace chompi
                     SetPthLedFloat(1, 0.f, 0.f, 0.f); // controls-81: nothing to turn: dark
                 else
                 {
-                    const float l = Knob1Level(semis); // controls-99
+                    const float l = semis < 0.f ? kRingFloor + (1.f - kRingFloor) * engine_->GetLoopLengthLevel()
+                                                : Knob1Level(semis); // controls-99
                     if(rev)
                         SetPthLedFloat(1, kRevR * l, kRevG * l, kRevB * l);
                     else if(layer)
@@ -5389,7 +5411,18 @@ namespace chompi
             // Knobs 2/3: blue on CHOMPI's sound (amber past the detected
             // sound boundary), brightness = how much is trimmed; pressed,
             // blue with brightness = attack/decay; green on a layer.
-            if(TrimOnLoop())
+            if(LoopKnobs())
+            {
+                // controls-114: green, as bright as how far right: knob 2
+                // the pattern, knob 3 the hits a bar (dark on the two
+                // left patterns, where it has nothing to change).
+                const float g2 = kRingFloor + (1.f - kRingFloor) * (float)engine_->GetPattern() * .25f;
+                const float g3 = engine_->GetPattern() < 2 ? 0.f
+                    : kRingFloor + (1.f - kRingFloor) * (float)(engine_->GetDensity() + 15) * (1.f / 30.f);
+                SetPthLedFloat(2, kLoopR * g2, kLoopG * g2, kLoopB * g2);
+                SetPthLedFloat(3, kLoopR * g3, kLoopG * g3, kLoopB * g3);
+            }
+            else if(TrimOnLoop())
             {
                 // controls-78 (Steve Dec 16: "the lights over them should be
                 // blue when editing a sample and green when editing a
@@ -5642,14 +5675,6 @@ namespace chompi
             // controls-82 (Steve Dec 18, light audit: "Drop 7"): a turn of
             // a knob with nothing to turn shows nothing (controls-40 pulsed
             // CHOMPI or yellow white).
-
-            // controls-40: hold blue + knob 1, the auto beat strength.
-            if(now_ < beat_show_until_)
-            {
-                const float b = engine_->GetBeatStrength();
-                if(b <= 0.f) SetPthLedFloat(1, kLoopR * kRingFloor, kLoopG * kRingFloor, kLoopB * kRingFloor); // controls-80: no red on knob 1
-                else SetPthLedFloat(1, 0.f, kBeatRingMin + (1.f - kBeatRingMin) * b, 0.f);
-            }
 
             // Knob reset ready (controls-16, Dec 4, Steve: "there's no
             // visual feedback for holding down speed knob for 1s"): once a

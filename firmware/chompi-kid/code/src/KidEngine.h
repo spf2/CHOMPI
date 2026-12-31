@@ -775,6 +775,8 @@ static constexpr size_t kKidRevClearPart = 4096;
 
 // Main-loop code that runs rarely: kept small (the ISR's stays fast).
 #define KID_SMALL __attribute__((noinline, optimize("Os")))
+// controls-114: main-loop work (no audio) built for size, to make room.
+#define KID_OS __attribute__((optimize("Os")))
 
 class KidEngine
 {
@@ -2238,7 +2240,7 @@ public:
     // speed), so the knobs edit the copy and the key keeps the original
     // until a save. A kept loop streams from the card and won't fit, so
     // it can't go on CHOMPI (returns false). Main loop only.
-    bool LoadSlotToTemp(int slot)
+    KID_OS bool LoadSlotToTemp(int slot)
     {
         if(slot < 0 || slot >= (int)kKidNumSlots || recording_ || store_active_
            || bake_kind_ == BakeKind::TEMP)
@@ -2737,10 +2739,15 @@ public:
     }
     // Main loop: run a deferred auto-trim (set when the temp buffer filled
     // mid-record in the ISR, where RunAutoTrim must never run).
-    void PollAutoTrim()
+    KID_OS void PollAutoTrim()
     {
         PollLiveNote();
-        PollLoopAutoClose(); // controls-44
+#ifndef __arm__
+        if(loop_bars_fixed_) PollLoopAutoClose(); // controls-44: host tests' fixed bars
+        else
+#endif
+        PollLiveTake();      // controls-114
+        PollPattern();       // controls-114: knobs 1 to 3 on a kept first loop
         PollLoopDrop();      // controls-48
         if(lt_mode_ != 0) auto_trim_pending_ = false; // controls-38: LtLand does it
         // (Two audio blocks after the close, so the ISR has let go of the
@@ -2759,7 +2766,9 @@ public:
                 FadeLoopTail(loop_blank_from_, loop_.Length());
             loop_blank_from_ = 0;
             main_busy_ = true;
-            RunFirstTakeAutoBeat();
+#ifndef __arm__
+            if(loop_bars_fixed_) RunFirstTakeAutoBeat(); // host tests' fixed bars
+#endif
             ComputeWaveform(&loop_, loop_wave_peaks_); // controls-93: was in the ISR
             main_busy_ = false;
             // controls-51 (Steve Dec 14: "the loop that plays back is far
@@ -2869,7 +2878,7 @@ public:
     {
         return b.tune_gen == b.gen && b.tune_f0 == m.pitch_freq;
     }
-    void PollTune()
+    KID_OS void PollTune()
     {
         // controls-110 (Steve Dec 29: saves blinked red from 108 on, which
         // first read a single note's pitch marks; "Build 110"): no note
@@ -3074,7 +3083,7 @@ public:
         std::sort(v, v + n);
         return v[n / 2];
     }
-    bool NotesRingOver(const KidBuffer& b) const
+    KID_OS bool NotesRingOver(const KidBuffer& b) const
     {
         const int nw = (int)tune_nw_;
         int rs[16], re[16];
@@ -3135,7 +3144,7 @@ public:
     // inside a note (a breath, a rough patch) take the note's pitch, so
     // the whole note moves with the key.
     static constexpr int kSungHeldWin = 5;
-    int TuneFinish(KidBuffer& b, float f0, float* home = nullptr)
+    KID_OS int TuneFinish(KidBuffer& b, float f0, float* home = nullptr)
     {
         int held = 0;           // controls-81: distinct notes held 0.2 s
         float held_med[8];
@@ -4413,7 +4422,6 @@ public:
     inline bool IsLoopPaused() const   { return loop_state_ == KidLoopState::PAUSED; }
     inline bool IsLoopRecording() const{ return loop_state_ == KidLoopState::RECORDING || loop_state_ == KidLoopState::OVERDUBBING; }
     inline bool IsLoopClosing() const  { return close_pending_; }
-    inline uint32_t GetLoopRecordStartMs() const { return record_start_ms_; }
     // Where the playing loop is in its beat, 0..1 from each beat's start
     // (controls-33: yellow pulses on the beat). False with no beat.
     inline bool GetLoopBeatPhase(float* ph) const
@@ -4524,6 +4532,7 @@ public:
     void BeginLoopRecord()
     {
         CutRinging(); // ISR: before the first note's own voice starts
+        PtReset();
         loop_state_ = KidLoopState::RECORDING; fold_w_ = 0;
         record_start_ms_ = daisy::System::GetNow();
         click_frame_ = 0;
@@ -4539,6 +4548,7 @@ public:
     // be. Not steady (yet): the knob's beat, as before. Once steady, a
     // stray press later doesn't undo it. The knob tempo now
     // only sets the count-in and that fallback.
+#ifndef __arm__ // controls-114: the host tests' fixed bar count only
     KID_SMALL void PollLoopAutoClose()
     {
         if(loop_state_ != KidLoopState::RECORDING || close_pending_) return;
@@ -4547,7 +4557,6 @@ public:
         const size_t len = loop_.Length();
         if(L == 0) return;
         const int n = onset_count_;
-#ifndef __arm__ // controls-113: the host tests' fixed bar count only (nothing on the device sets it)
         if(n != played_n_)
         {
             played_n_ = n;
@@ -4592,61 +4601,703 @@ public:
             auto_close_count_++;
             return;
         }
+    }
 #endif
-        // controls-113 (Steve Dec 30, on 112's click he couldn't hear: he
-        // plays on the speaker, never headphones; "i guess" to setting the
-        // tempo by playing): his first four hits set the beat. Their
-        // spacing (first to fourth, over three) is the beat, and the loop
-        // is one bar of four such beats from his first hit: it closes
-        // where his fifth hit would land and plays at once. Each gap may
-        // be up to kFourHitsSlack off that beat. Four uneven hits, or
-        // fewer than four then a pause, fall back to the purple knob's
-        // tempo: whole bars of it, closing at the next bar line.
-        const size_t kb = 4 * bf; // one bar at the knob's tempo
-        if(n >= 4 && played_bf_ == 0 && !four_uneven_)
+    // ---- controls-114: the live first take -----------------------------------
+    KID_SMALL void PtReset()
+    {
+        aud_st_ = 0;
+        aud_commit_ = false;
+        pt_w_ = 0;
+        pt_full_ = pt_tap_ = pt_want_ = pt_sched_ = false;
+        pt_n_ = pt_hits_ = 0;
+        pt_close_ = -1;
+        pt_P_ = pt_b1_ = 0.f;
+        pt_L_ = 0;
+        rend_x_ = 0;
+        pat_pos_ = 2;
+        pat_dens_ = 0;
+        pat_L_ = 0;
+        pat_dirty_ = pat_lvl_want_ = false;
+    }
+    // Steve Dec 30-31 ("i'd like to be able to play any kind of bar length
+    // starting at any time and have the idea get played correctly. if the
+    // processing is not what i wanted (too little or too much) then i'm at
+    // knobs"; "it should just feel much more live and natural"; "Build
+    // 114"): after each hit his beat, beat 1 and the bars are worked out
+    // again from the whole take (a grid search, 50 to 240 BPM, 105 the
+    // likeliest), and if he stops the loop comes in on the next beat 1. It
+    // plays from a spare buffer while the take records on (the voices
+    // only, so none of the loop goes into it). Playing on within a bar of
+    // it coming in takes it out (5 ms) and the take goes on; a bar with no
+    // hit keeps it. A hit on the bar line is beat 1 played again: the loop
+    // comes in a beat or so after it, in time. A yellow tap ends the take
+    // at once, any number of beats.
+    static constexpr float kPtWin = .25f;      // beats: this near the bar line is beat 1 again
+    static constexpr int kPatMaxSteps = 192;   // 16ths in the longest loop (12 s at 240 BPM)
+    static constexpr long kPatRamp = 240;      // 5 ms crossfade, just before each hit
+    struct PtFit { float s, ph, fb; };
+    // How well the hits (s) sit on an 8th grid of beat P (s), at the best
+    // of 24 phases: the score, the beats' phase, the share on the beats.
+    KID_SMALL static PtFit PtGrid(const float* t, int n, float P)
+    {
+        const float g = .5f * P;
+        const float inv = g / (2.f * fmaxf(.02f, .1f * P));
+        PtFit best{-1.f, 0.f, 0.f};
+        for(int k = 0; k < 24; k++)
         {
-            const float b = (float)(onset_frames_[3] - onset_frames_[0]) / 3.f;
-            bool ok = b >= sr_ * kFourHitsMinBeat && b <= sr_ * kHisBeatMax;
-            for(int i = 1; i < 4 && ok; i++)
+            const float ph = (float)k * g * (1.f / 24.f);
+            float s = 0.f, w0 = 0.f, w1 = 0.f;
+            for(int i = 0; i < n; i++)
             {
-                const float g = (float)(onset_frames_[i] - onset_frames_[i - 1]);
-                if(fabsf(g - b) > kFourHitsSlack * b) ok = false;
+                const float r = (t[i] - ph) / g, rr = floorf(r + .5f);
+                const float d = (r - rr) * inv;
+                const float w = 1.f - d * d;
+                if(w <= 0.f) continue;
+                s += w;
+                if(((int)rr) & 1) w1 += w;
+                else w0 += w;
             }
-            if(ok) played_bf_ = (size_t)(b + .5f);
-            else four_uneven_ = true;
+            if(s > best.s)
+            {
+                best.s = s;
+                best.ph = w0 >= w1 ? ph : ph + g;
+                best.fb = fmaxf(w0, w1) / (s + 1e-9f);
+            }
         }
-        if(played_bf_ > 0)
+        best.s /= (float)n;
+        return best;
+    }
+    static float PtBeatAt(int i) { return .25f * powf(4.8f, (float)i * (1.f / 139.f)); }
+    // His likeliest beats (s), best first, each tuned to the hits (least
+    // squares on each one's 8th), with their phase. Returns how many.
+    KID_SMALL static int PtBeats(const float* t, int n, float* Ps, float* phs, int max)
+    {
+        float sc[140];
+        for(int i = 0; i < 140; i++)
         {
-            bf = played_bf_;
-            L = 4 * bf;
-            if(L > loop_.capacity_frames) L = loop_.capacity_frames;
-            if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
-            close_beat_found_ = true; // auto beat: on his beat
-            CloseLoopAt(len, L, bf);
-            auto_close_count_++;
+            const float P = PtBeatAt(i);
+            const PtFit f = PtGrid(t, n, P);
+            const float l = log2f(60.f / (P * 105.f)) * (1.f / .7f);
+            sc[i] = f.s * (.6f + .4f * f.fb) * (.5f + .5f * expf(-.5f * l * l));
+        }
+        uint8_t used[140] = {};
+        int m = 0;
+        while(m < max)
+        {
+            int bi = -1;
+            for(int i = 0; i < 140; i++)
+                if(!used[i] && (i == 0 || sc[i] >= sc[i - 1]) && (i == 139 || sc[i] >= sc[i + 1])
+                   && (bi < 0 || sc[i] > sc[bi]))
+                    bi = i;
+            if(bi < 0) break;
+            used[bi] = 1;
+            float P = PtBeatAt(bi), ph = PtGrid(t, n, P).ph;
+            const float g = .5f * P;
+            float sm = 0.f, st = 0.f, smm = 0.f, smt = 0.f;
+            for(int i = 0; i < n; i++)
+            {
+                const float q = floorf((t[i] - ph) / g + .5f);
+                sm += q; st += t[i]; smm += q * q; smt += q * t[i];
+            }
+            const float den = (float)n * smm - sm * sm;
+            if(den > 0.f)
+            {
+                const float g2 = ((float)n * smt - sm * st) / den;
+                if(g2 > .9f * g && g2 < 1.1f * g) { P = 2.f * g2; ph = (st - g2 * sm) / (float)n; }
+            }
+            bool dup = false;
+            for(int j = 0; j < m; j++) dup |= fabsf(P / Ps[j] - 1.f) < .04f;
+            if(dup) continue;
+            Ps[m] = P;
+            phs[m] = ph;
+            m++;
+        }
+        return m;
+    }
+    // Beat 1: the first beat at (or a quarter beat before) his first hit,
+    // or the one after it if that wastes less of the bars.
+    KID_SMALL static float PtBeatOne(const float* t, int n, float P, float ph)
+    {
+        const float g = .5f * P;
+        const float first = ph + ceilf((t[0] - ph - .25f * P) / P) * P;
+        float bw = 1e9f, b1 = first;
+        for(int j = 0; j < 2; j++)
+        {
+            const float b = first + (float)j * P;
+            if(j && t[n - 1] <= b + .5f * g) break;
+            const float span = t[n - 1] - b + g;
+            int K = (int)ceilf(span / (4.f * P) - .05f);
+            if(K < 1) K = 1;
+            const float waste = (float)K * 4.f * P - span;
+            if(waste < bw - .9f * P) { bw = waste; b1 = b; }
+        }
+        return b1;
+    }
+    // Whole bars of P from b1 holding everything to `last` (s), within the
+    // take's room.
+    float PtBars(float P, float b1, float last) const
+    {
+        int K = (int)ceilf((last + .25f * P - b1) / (4.f * P));
+        if(K < 1) K = 1;
+        const float cap = (float)loop_.capacity_frames / sr_ - .05f;
+        while(K > 1 && b1 + 4.f * P * (float)K > cap) K--;
+        float L = 4.f * P * (float)K;
+        while(L > P && b1 + L > cap) L -= P;
+        return L;
+    }
+    // The loop if the take ended now, from its first n hits (and a key
+    // held to `held`, s).
+    KID_SMALL void PtPlan(int n, float held)
+    {
+        float* t = pt_t_;
+        for(int i = 0; i < n; i++) t[i] = (float)onset_frames_[i] / sr_;
+        float P = 60.f / tempo_bpm_, b1 = t[0], L;
+        if(n == 2)
+        {
+            const float d = t[1] - t[0];
+            P = d;
+            while(P > 1.2f) P *= .5f;
+            while(P < .25f) P *= 2.f;
+            L = 2.f * d;
+            if(held > t[1] + d || b1 + L > (float)loop_.capacity_frames / sr_ - .05f)
+                L = PtBars(P, b1, held > t[1] ? held : t[1]);
+        }
+        else
+        {
+            if(n >= 3)
+            {
+                float ph = 0.f;
+                PtBeats(t, n, &P, &ph, 1);
+                b1 = PtBeatOne(t, n, P, ph);
+            }
+            L = PtBars(P, b1, held > t[n - 1] ? held : t[n - 1]);
+        }
+        float gmax = 0.f;
+        for(int i = 1; i < n; i++) gmax = fmaxf(gmax, t[i] - t[i - 1]);
+        pt_P_ = P * sr_;
+        pt_b1_ = b1 * sr_;
+        pt_L_ = (uint32_t)(L * sr_ + .5f);
+        pt_hits_ = n;
+        pt_dg_ = (fmaxf(1.f, gmax / P) + kPtWin) * P * sr_;
+#ifndef __arm__
+        if(getenv("PTDBG")) printf("    plan %d: last %.3f P %.3f b1 %.3f L %.3f (t0 %.3f)\n", n, t[n - 1], P, b1, L, t[0]);
+#endif
+    }
+    // The loop comes in at take frame E, at its frame p0.
+    KID_SMALL void PtSchedule(float E, float p0)
+    {
+        uint8_t one = 1;
+        if(!__atomic_compare_exchange_n(&aud_st_, &one, (uint8_t)0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+           && aud_st_ == 2)
+            aud_st_ = 3; // it came in just now: out, then the new one
+        const uint32_t L = pt_L_;
+        aud_L_ = L;
+        aud_at_ = E < 0.f ? 0u : (uint32_t)E;
+        long p = (long)p0 % (long)L;
+        if(p < 0) p += (long)L;
+        aud_p0_ = (uint32_t)p;
+        pat_L_ = L;
+        PatStruck(L, pt_b1_, pt_P_);
+        pt_want_ = true;
+        pt_sched_ = true;
+    }
+    // Main loop, while the first take records.
+    KID_SMALL void PollLiveTake()
+    {
+        if(loop_state_ != KidLoopState::RECORDING) return;
+        const size_t len = loop_.Length();
+        const int n = onset_count_;
+        const float W = kPtWin * pt_P_;
+        bool plan = false;
+        while(pt_n_ < n && !pt_tap_)
+        {
+            const int j = pt_n_++;
+            const float t = (float)onset_frames_[j];
+            if(pt_close_ >= 0 && aud_st_ != 2)
+            {
+                // he went on after what looked like beat 1 again, before
+                // the loop came in: it was just a hit (nothing heard)
+                PtPlan(j, 0.f);
+                pt_close_ = -1;
+            }
+            const float bl = pt_b1_ + (float)pt_L_;
+            const bool again = j >= 3 && pt_hits_ == j && pt_close_ < 0 && fabsf(t - bl) <= W;
+            if(again)
+            {
+                // beat 1 played again: the loop comes in a little after it
+                // (if it came in just before his hit, it goes out at once)
+                pt_close_ = j;
+                PtSchedule(t + pt_dg_, t + pt_dg_ - bl);
+                continue;
+            }
+            if(aud_st_ == 2) aud_st_ = 3; // he plays on: the loop out, the take goes on
+            pt_close_ = -1;
+            plan = true;
+        }
+        // A key held on keeps the take open past the bar line (controls-99).
+        const bool held = key_last_ >= len && pt_n_ > 0 && !pt_tap_ && pt_close_ < 0;
+        if(held && aud_st_ != 2 && (float)len + .25f * pt_P_ >= pt_b1_ + (float)pt_L_) plan = true;
+        if(plan && pt_n_ > 0)
+        {
+            PtPlan(pt_n_, held ? (float)len / sr_ : 0.f);
+            PtSchedule(pt_b1_ + (float)pt_L_, 0.f);
+        }
+        if(pt_want_ && aud_st_ == 0)
+        {
+            rend_x_ = 0;
+            pt_want_ = false;
+            aud_mem_ = lvl_mem_[1];
+            aud_st_ = 1;
+        }
+        if(!pt_want_ && aud_st_ != 3 && pt_sched_)
+            PatRender(aud_mem_, lvl_mem_[0], len, 16384, !pt_full_);
+        // A bar with no hit after it came in: the loop is his.
+        if(aud_st_ == 2 && !aud_commit_ && (pt_tap_ || pt_full_ || (float)pt_w_ >= (float)aud_at_ + 4.f * pt_P_))
+            aud_commit_ = true;
+        if(pt_full_ && !pt_tap_ && aud_st_ != 2) CloseTakeAt(0); // the take is full
+    }
+    // controls-114: a yellow tap while the first take records ends it
+    // there, any number of his beats (`ms_ago` = when it was pressed).
+    KID_SMALL void CloseTakeNow(uint32_t ms_ago)
+    {
+        if(loop_state_ != KidLoopState::RECORDING || pt_tap_) return;
+#ifndef __arm__
+        if(loop_bars_fixed_) return;
+#endif
+        PollLiveTake(); // his hits so far (it may close a full take itself)
+        CloseTakeAt(ms_ago);
+    }
+    KID_SMALL void CloseTakeAt(uint32_t ms_ago)
+    {
+        if(loop_state_ != KidLoopState::RECORDING || pt_tap_) return;
+        pt_tap_ = true;
+        if(aud_st_ == 2 || pt_close_ >= 0 || pt_n_ == 0)
+        {
+            aud_commit_ = true; // what's coming in (or in) stays
             return;
         }
-        const size_t last = n > 0 ? onset_frames_[n - 1] : 0;
-        // Fewer than four hits: wait for the rest, unless he stopped.
-        if(!four_uneven_ && len < last + (size_t)(sr_ * kFourHitsWaitSec)) return;
-        if(kb == 0) return;
-        // The bars his hits fall in (what rang on past them folds over).
-        size_t bars = four_uneven_ ? (len + kb - 1) / kb : last / kb + 1;
-        if(bars < 1) bars = 1;
-        L = bars * kb;
-        if(L > loop_.capacity_frames) L = (loop_.capacity_frames / kb) * kb;
-        if(L == 0) L = loop_.capacity_frames;
-        if(len + (size_t)(sr_ * kAutoCloseLeadSec) < L) return;
-        close_beat_found_ = true; // auto beat: on the knob's beat
-        CloseLoopAt(len, L, BeatFrames(tempo_bpm_));
+        const float len = (float)pt_w_;
+        const float back = (float)ms_ago * sr_ * .001f;
+        const float tap = len > back ? len - back : 0.f;
+        const float P = pt_P_;
+        int N = (int)floorf((tap - pt_b1_) / P + .5f);
+        if(N < 1) N = 1;
+        while(N > 1 && pt_b1_ + P * (float)N > (float)loop_.capacity_frames) N--;
+        pt_L_ = (uint32_t)(P * (float)N + .5f);
+        const float bl = pt_b1_ + (float)pt_L_;
+        const float E = bl > len ? bl : len;
+        PtSchedule(E, E - bl);
+        aud_commit_ = true;
+    }
+    // ISR, each frame of the first take: the loop, once it has come in.
+    inline void AudFrame(float& l, float& r)
+    {
+        uint8_t st = aud_st_;
+        if(st == 1)
+        {
+            const uint32_t w = pt_w_;
+            if(w < aud_at_) return;
+            const uint32_t p = (aud_p0_ + (w - aud_at_)) % aud_L_;
+            if(p >= rend_x_) return; // not drawn yet: comes in a moment later, in time
+            aud_pos_ = p;
+            aud_g_ = aud_p0_ > 0 ? 0.f : 1.f;
+            aud_st_ = st = 2;
+        }
+        float g = aud_g_;
+        if(st == 3)
+        {
+            g -= 1.f / (float)kPatRamp;
+            if(g <= 0.f)
+            {
+                aud_g_ = 0.f;
+                aud_st_ = 0;
+                return;
+            }
+        }
+        else if(g < 1.f)
+            g = fminf(1.f, g + 1.f / (float)kPatRamp);
+        aud_g_ = g;
+        const uint32_t p = aud_pos_;
+        if(p < rend_x_)
+        {
+            const float k = g * loop_vol_ * (1.f / 32768.f);
+            l = (float)aud_mem_[p * 2] * k;
+            r = (float)aud_mem_[p * 2 + 1] * k;
+        }
+        aud_pos_ = p + 1 >= aud_L_ ? 0 : p + 1;
+    }
+    // ISR, top of the block: the loop he's kept becomes the loop.
+    KID_SMALL void CommitTake()
+    {
+        aud_commit_ = false;
+        int16_t* take = lvl_mem_[0];
+        int16_t* m = aud_mem_;
+        for(int j = 1; j < kKidLoopLevels; j++)
+            if(lvl_mem_[j] == m) lvl_mem_[j] = take;
+        lvl_mem_[0] = m;
+        pat_avail_ = loop_.Length();
+        loop_.length_frames = aud_L_;
+        close_bf_ = (size_t)(pt_P_ + .5f);
+        close_beat_found_ = true;
+        StopLoopRecord();
+        loop_pos_ = (double)aud_pos_;
+        beat_orig_ = take; // as played, for knobs 1 to 3 until a layer
+        aud_st_ = 0;
+        pat_L_ = aud_L_;
+        pat_lvl_want_ = true;
         auto_close_count_++;
     }
-    // controls-71: the beat the first take keeps so far (the metronome
-    // follows it once he plays steadily), in ms.
-    uint32_t GetRecordBeatMs() const
+    // ---- controls-114: the patterns (knob 2) and density (knob 3) -------------
+    // Steve Dec 30 ("maybe the left trim knob cycles though some patterns,
+    // and the right changes the density"; "neutral is the guess at what you
+    // meant. left gets you close to original take, right is something more
+    // processed"): knob 2 left 2 as played, left 1 halfway, middle each hit
+    // on its nearest 8th (a clash moves to a free 16th), right 1 even, right
+    // 2 bounce; knob 3 keeps fewer hits by how strong their place in the bar
+    // is, or plays the one before again in more. Each hit plays its own
+    // piece of the take, to its next hit as played or the next one struck.
+    KID_SMALL void PatStruck(uint32_t L, float b1, float P)
     {
-        return played_bf_ > 0 ? (uint32_t)(played_bf_ * 1000.f / sr_)
-                              : (uint32_t)(60000.f / tempo_bpm_);
+        static const uint8_t kPatMetric[16] = {0, 8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15};
+        static const uint8_t kPatBounce[16] = {0, 6, 8, 12, 14, 3, 10, 4, 2, 11, 7, 15, 1, 5, 9, 13};
+        int n = 0;
+        uint32_t rel[kOnsetMax];
+        for(int i = 0; i < pt_hits_ && n < kOnsetMax; i++)
+        {
+            float r = (float)onset_frames_[i] - b1;
+            if(r > (float)L - .25f * P) continue; // beat 1 again, or past the loop
+            if(r < 0.f) r += (float)L;            // a pickup: the end of the loop
+            hon_[n] = (uint32_t)onset_frames_[i];
+            rel[n] = r >= (float)L ? L - 1 : (uint32_t)r;
+            n++;
+        }
+        hon_n_ = n;
+        st_m_ = 0;
+        if(n == 0) return;
+        int S = (int)((float)L * 4.f / P + .5f);
+        if(S < 2) S = 2;
+        if(S > kPatMaxSteps) S = kPatMaxSteps;
+        const float g16 = (float)L / (float)S;
+        int16_t step[kOnsetMax], base[kPatMaxSteps];
+        uint8_t used[kPatMaxSteps] = {};
+        for(int i = 0; i < n; i++)
+        {
+            int s = 2 * (int)((float)rel[i] / (2.f * g16) + .5f);
+            if(s >= S) s -= S;
+            if(used[s])
+            {
+                int f = (int)((float)rel[i] / g16);
+                if(f >= S) f = S - 1;
+                s = !used[f] ? f : (!used[(f + 1) % S] ? (f + 1) % S : -1);
+            }
+            step[i] = (int16_t)s;
+            if(s >= 0) used[s] = 1;
+        }
+        const int pos = pat_pos_, d = pat_dens_;
+        if(pos < 2 || (pos == 2 && d == 0))
+        {
+            for(int i = 0; i < n; i++)
+            {
+                long t = (long)rel[i];
+                if(pos && step[i] >= 0)
+                {
+                    long dd = (long)((float)step[i] * g16) - t;
+                    if(dd > (long)L / 2) dd -= (long)L;
+                    if(dd < -(long)L / 2) dd += (long)L;
+                    t += pos == 1 ? dd / 2 : dd;
+                    if(t < 0) t += (long)L;
+                    if(t >= (long)L) t -= (long)L;
+                }
+                int k = st_m_++;
+                while(k > 0 && (long)st_at_[k - 1] > t)
+                {
+                    st_at_[k] = st_at_[k - 1];
+                    st_hit_[k] = st_hit_[k - 1];
+                    k--;
+                }
+                st_at_[k] = (uint32_t)t;
+                st_hit_[k] = (uint8_t)i;
+            }
+            return;
+        }
+        for(int s = 0; s < S; s++) base[s] = -1;
+        for(int i = 0; i < n; i++)
+            if(step[i] >= 0) base[step[i]] = (int16_t)i;
+        const uint8_t* tab = pos == 4 ? kPatBounce : kPatMetric;
+        uint8_t keep[kPatMaxSteps] = {};
+        for(int s0 = 0; s0 < S; s0 += 16)
+        {
+            const int sl = S - s0 < 16 ? S - s0 : 16;
+            int16_t hits[16];
+            int nb = 0;
+            for(int s = s0; s < s0 + sl; s++)
+                if(base[s] >= 0) hits[nb++] = base[s];
+            if(nb == 0) continue;
+            uint8_t rank[16];
+            int r = 0;
+            if(pos == 2)
+            {
+                for(int pass = 0; pass < 2; pass++)
+                    for(int j = 0; j < 16; j++)
+                        if(kPatMetric[j] < sl && (base[s0 + kPatMetric[j]] >= 0) == (pass == 0))
+                            rank[r++] = kPatMetric[j];
+            }
+            else
+            {
+                // even / bounce: his hits, in order, on the pattern's first places
+                uint16_t on = 0;
+                for(int j = 0; j < 16; j++)
+                    if(tab[j] < sl)
+                    {
+                        if(r < nb) on |= (uint16_t)(1u << tab[j]);
+                        rank[r++] = tab[j];
+                    }
+                int h = 0;
+                for(int s = 0; s < sl; s++) base[s0 + s] = (on >> s & 1) ? hits[h++] : (int16_t)-1;
+            }
+            int k = nb + d;
+            if(k < 1) k = 1;
+            if(k > r) k = r;
+            for(int j = 0; j < k; j++) keep[s0 + rank[j]] = 1;
+        }
+        int last = -1;
+        for(int s = S - 1; s >= 0 && last < 0; s--) last = base[s];
+        if(last < 0) last = 0;
+        for(int s = 0; s < S; s++)
+        {
+            if(base[s] >= 0) last = base[s];
+            if(!keep[s]) continue;
+            st_at_[st_m_] = (uint32_t)((float)s * g16);
+            st_hit_[st_m_++] = (uint8_t)last;
+        }
+    }
+    // Writes the loop into dst, from rend_x_ on, as far as the take has
+    // reached (avail, take frames) and `budget` frames.
+    KID_SMALL void PatRender(int16_t* dst, const int16_t* src, size_t avail, uint32_t budget, bool live)
+    {
+        const long L = (long)pat_L_, R = kPatRamp;
+        const int m = st_m_;
+        uint32_t x = rend_x_;
+        while(x < (uint32_t)L && budget > 0)
+        {
+            const long x0 = (long)x, x1 = x0 + 1024 < L ? x0 + 1024 : L;
+            for(int pass = 0; pass < 2; pass++)
+            {
+                if(pass) memset(dst + x0 * 2, 0, (size_t)(x1 - x0) * 4);
+                for(int j = 0; j < m; j++)
+                {
+                    const long a = (long)st_at_[j];
+                    const int h = st_hit_[j];
+                    const long on = (long)hon_[h];
+                    long gap = (j + 1 < m ? (long)st_at_[j + 1] : (long)st_at_[0] + L) - a;
+                    if(m == 1 || gap <= 0) gap = L;
+                    const long nat = h + 1 < hon_n_ ? (long)hon_[h + 1] - on : (long)hon_[0] + L - on;
+                    const long pl = nat < gap ? nat : gap;
+                    for(long sh = -L; sh <= L; sh += L)
+                    {
+                        const long lo = a - R + sh > x0 ? a - R + sh : x0;
+                        const long hi = a + pl + sh < x1 ? a + pl + sh : x1;
+                        if(lo >= hi) continue;
+                        if(!pass)
+                        {
+                            if(live && on + (hi - 1 - sh - a) >= (long)avail) return; // not played yet
+                            continue;
+                        }
+                        for(long xx = lo; xx < hi; xx++)
+                        {
+                            const long u = xx - sh - a;
+                            const long sf = on + u;
+                            if(sf < 0 || sf >= (long)avail) continue;
+                            long gw = R;
+                            if(u < 0) gw = u + R;
+                            if(pl - u < gw) gw = pl - u;
+                            for(int c = 0; c < 2; c++)
+                            {
+                                const long v = (long)dst[xx * 2 + c] + (long)src[sf * 2 + c] * gw / R;
+                                dst[xx * 2 + c] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+                            }
+                        }
+                    }
+                }
+            }
+            budget = budget > (uint32_t)(x1 - x0) ? budget - (uint32_t)(x1 - x0) : 0;
+            x = (uint32_t)x1;
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            rend_x_ = x;
+        }
+    }
+    // A kept first loop (no layer yet, its take as played still here): the
+    // knobs can still change how it plays.
+    KID_SMALL bool PatLive() const
+    {
+        return beat_orig_ != nullptr && pat_L_ > 0 && lvl_count_ == 1 && lay_overdub_ == nullptr && !mix_done_
+               && (loop_state_ == KidLoopState::PLAYING || loop_state_ == KidLoopState::PAUSED)
+               && !LoopLocked();
+    }
+    inline int GetPattern() const { return pat_pos_; }
+    inline int GetDensity() const { return pat_dens_; }
+    // Knob 2 / 3 a click (dir). False if it can't move (the ends;
+    // density on the two left patterns).
+    KID_SMALL bool StepPattern(int knob, int dir)
+    {
+        if(!PatLive()) return false;
+        int8_t& v = knob == 2 ? pat_pos_ : pat_dens_;
+        const int lo = knob == 2 ? 0 : -15, hi = knob == 2 ? 4 : 15;
+        if(knob == 3 && pat_pos_ < 2) return false;
+        const int w = v + dir;
+        if(w < lo || w > hi) return false;
+        v = (int8_t)w;
+        pat_dirty_ = true;
+        loop_changed_ = true;
+        return true;
+    }
+    // Knob 1 on a kept first loop: its other likely lengths, shortest to
+    // the left (his top beats, 1 to 4 bars of each, long enough to hold
+    // what he played). Returns how many; *cur = where it is now.
+    KID_SMALL int PtLengths(float* cl, float* cb, float* cp, int* cur)
+    {
+        const int n = pt_hits_;
+        float Ps[4], phs[4];
+        const int np = n >= 3 ? PtBeats(pt_t_, n, Ps, phs, 4) : 0;
+        int m = 0;
+        const float cap = (float)loop_.capacity_frames / sr_ - .02f; // past the take: rests
+        for(int i = 0; i < np; i++)
+        {
+            const float b1 = PtBeatOne(pt_t_, n, Ps[i], phs[i]);
+            for(int k = 1; k <= 4; k++)
+            {
+                const float L = 4.f * Ps[i] * (float)k;
+                if(pt_t_[n - 1] + .25f * Ps[i] - b1 > L || b1 + L > cap) continue;
+                bool dup = false;
+                for(int j = 0; j < m; j++) dup |= fabsf(L / cl[j] - 1.f) < .03f;
+                if(dup) continue;
+                cl[m] = L; cb[m] = b1; cp[m] = Ps[i];
+                m++;
+            }
+        }
+        const float now = (float)pat_L_ / sr_;
+        *cur = -1;
+        for(int j = 0; j < m; j++)
+            if(fabsf(cl[j] / now - 1.f) < .03f) *cur = j;
+        if(*cur < 0)
+        {
+            cl[m] = now; cb[m] = pt_b1_ / sr_; cp[m] = pt_P_ / sr_;
+            *cur = m++;
+        }
+        int below = 0;
+        for(int j = 0; j < m; j++) below += cl[j] < cl[*cur] * .99f;
+        pat_len_lvl_ = m > 1 ? (float)below / (float)(m - 1) : 0.f;
+        return m;
+    }
+    KID_SMALL bool StepLoopLength(int dir)
+    {
+        if(!CanStepLoopLength()) return false;
+        float cl[17], cb[17], cp[17];
+        int cur = 0;
+        const int m = PtLengths(cl, cb, cp, &cur);
+        int want = -1;
+        for(int j = 0; j < m; j++)
+            if(dir > 0 ? (cl[j] > cl[cur] * 1.01f && (want < 0 || cl[j] < cl[want]))
+                       : (cl[j] < cl[cur] * .99f && (want < 0 || cl[j] > cl[want])))
+                want = j;
+        if(want < 0) return false;
+        pt_P_ = cp[want] * sr_;
+        pt_b1_ = cb[want] * sr_;
+        pat_L_ = (uint32_t)(cl[want] * sr_ + .5f);
+        PtLengths(cl, cb, cp, &cur); // its light
+        pat_dirty_ = true;
+        loop_changed_ = true;
+        return true;
+    }
+    inline bool CanStepLoopLength() const { return PatLive() && pt_hits_ >= 3 && pat_L_ > 0; }
+    inline float GetLoopLengthLevel() const { return pat_len_lvl_; }
+    // Main loop: the loop again with the knobs' settings, into a free
+    // buffer, swapped in by the ISR at the top of a block (two blocks
+    // after the last swap, so the ISR has let go of what it swapped out).
+    KID_SMALL void PollPattern()
+    {
+        if(pat_lvl_want_ && PatLive())
+        {
+            pat_lvl_want_ = false;
+            float cl[17], cb[17], cp[17];
+            int cur = 0;
+            PtLengths(cl, cb, cp, &cur);
+        }
+        if(!pat_dirty_ || pat_apply_ || (int32_t)(isr_blocks_ - pat_block_) < 2) return;
+        pat_dirty_ = false;
+        if(!PatLive()) return;
+        int16_t* cur = lvl_mem_[0];
+        int j = 1;
+        while(j < kKidLoopLevels && (lvl_mem_[j] == beat_orig_ || lvl_mem_[j] == cur)) j++;
+        if(j >= kKidLoopLevels) return;
+        int16_t* dst = lvl_mem_[j];
+        main_busy_ = true;
+        PatStruck(pat_L_, pt_b1_, pt_P_);
+        rend_x_ = 0;
+        PatRender(dst, beat_orig_, pat_avail_, 0xffffffffu, false);
+        main_busy_ = false;
+        const int bd = BufIdx(dst), bc = BufIdx(cur);
+        BufVol(dst) = BufVol(cur);
+        lfx_[bd] = lfx_[bc];
+        bhead_[bd] = bhead_[bc];
+        ttake_[bd] = ttake_[bc];
+        tlo_[bd] = tlo_[bc];
+        thi_[bd] = thi_[bc];
+        brep_[bd] = brep_[bc];
+        boff_[bd] = boff_[bc];
+        {
+            const int8_t sh = pwant_[bc];
+            ClearBufShift(bd);
+            pwant_[bd] = sh;
+        }
+        fx_gen_++;
+        pat_dst_ = dst;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        pat_apply_ = true;
+    }
+    // ISR, top of the block.
+    KID_SMALL void ApplyPattern()
+    {
+        int16_t* cur = lvl_mem_[0];
+        int16_t* dst = pat_dst_;
+        for(int j = 1; j < kKidLoopLevels; j++)
+            if(lvl_mem_[j] == dst) lvl_mem_[j] = cur;
+        lvl_mem_[0] = dst;
+        loop_.mem = dst;
+        const size_t L = pat_L_;
+        blen_[BufIdx(dst)] = (uint32_t)L;
+        if(L != loop_.Length())
+        {
+            loop_.length_frames = L;
+            loop_start_frame_ = 0;
+            loop_end_frame_ = L;
+            loop_bf_ = (size_t)(pt_P_ + .5f);
+            loop_tempo_bpm_ = sr_ * 60.f / pt_P_;
+            loop_end_beat_ = (int)(L / loop_bf_);
+            while(loop_pos_ >= (double)L) loop_pos_ -= (double)L;
+        }
+        PostLayerPlan();
+        loop_peaks_dirty_ = true;
+        pat_block_ = isr_blocks_;
+        pat_apply_ = false;
+    }
+    // controls-114: the take's beat (ms), his from the third hit (the
+    // knob's before), and where its beat 1 was (ms, on the clock).
+    KID_SMALL uint32_t GetRecordBeatMs() const
+    {
+#ifndef __arm__
+        if(loop_bars_fixed_ && played_bf_ > 0) return (uint32_t)(played_bf_ * 1000.f / sr_); // host tests' fixed bars
+#endif
+        const uint32_t b = pt_hits_ >= 3 && pt_P_ > 0.f ? (uint32_t)(pt_P_ * 1000.f / sr_)
+                                                         : (uint32_t)(60000.f / tempo_bpm_);
+        return b > 0 ? b : 1;
+    }
+    KID_SMALL uint32_t GetLoopRecordStartMs() const
+    {
+        int32_t f = pt_hits_ < 3 ? 0 : (int32_t)(pt_b1_ * 1000.f / sr_);
+        while(f > (int32_t)(daisy::System::GetNow() - record_start_ms_)) f -= (int32_t)GetRecordBeatMs();
+        return record_start_ms_ + (uint32_t)f;
     }
     // The fixed-bar length at the knob tempo, in frames (and its beat).
     size_t AutoCloseFrames(size_t* bf_out = nullptr) const
@@ -4673,6 +5324,7 @@ public:
         return (last_saved_slot_ >= 0 && SlotHasRecording(last_saved_slot_)) ? last_saved_slot_ : -1;
     }
     inline uint32_t GetAutoCloseCount() const { return auto_close_count_; }
+#ifndef __arm__ // controls-114: host tests' fixed bars only
     // A close at L frames on a beat of bf (the tap's, or the bar count's).
     __attribute__((noinline)) void CloseLoopAt(size_t len, size_t L, size_t bf)
     {
@@ -4738,6 +5390,7 @@ public:
         std::atomic_signal_fence(std::memory_order_seq_cst);
         close_pending_ = true;
     }
+#endif
     // ISR: a key went down at frame f of the first take.
     // Returns which press it counts as (the chord's), -1 if none.
     int LogLoopOnset(size_t f)
@@ -4957,6 +5610,7 @@ public:
         }
         return any;
     }
+#ifndef __arm__ // controls-114: host tests only (the first take's auto beat)
     // Writes the straightened take into dst (len frames, stereo int16).
     // Outside the window it is copied as it was.
     __attribute__((noinline))
@@ -5001,6 +5655,7 @@ public:
             }
         }
     }
+#endif
     // controls-59: the same as AutoBeatApply over one loop window m[0, N),
     // but in place, with only a little memory: head and ring hold R frames
     // each (stereo). Every shift must be within R - 1 frames. Pieces are
@@ -5156,6 +5811,7 @@ public:
         }
         return perc;
     }
+#ifndef __arm__ // controls-114: host tests' fixed bars only; the device has knobs 1 to 3
     // controls-40 (Dec 7, study, Steve: "All of them"): the strength is a
     // setting, hold blue + turn knob 1, 0 (off) to 100%, saved with the
     // loop. The first take as played is kept in a free level buffer
@@ -5248,6 +5904,7 @@ public:
         ApplyBeatStrength();
     }
     inline uint32_t GetAutoBeatCount() const { return auto_beat_count_; }
+#endif
 
     // Mix the first 40 ms of loop audio past `from` (up to `to`) onto the
     // loop's start, fading it out, so a note ringing at the seam ends
@@ -7975,7 +8632,7 @@ public:
     // page blinks the key red, slowly, for kFaultMs. The sample still
     // plays from RAM, but it won't survive a power cycle.
     static constexpr uint32_t kStoreOkMs = 2000;
-    static constexpr uint32_t kFaultMs = 1000; // controls-63: five quick red blinks (was three slow, 1.8 s)
+    static constexpr uint32_t kFaultMs = 3000; // controls-114: 3 s of fast red blinks (controls-63: 1 s)
     static constexpr uint32_t kStoreFailMs = kFaultMs;
     inline StoreResult GetStoreResult(int* slot, uint32_t* until) const
     {
@@ -8345,7 +9002,7 @@ public:
     // move keeps a long copy of this key on CHOMPI playing (it follows
     // the file, so a long copy can go back over its own key); a long copy
     // still on the older file lets go of CHOMPI. Nothing brings it back.
-    void MoveSlotAside(int slot)
+    KID_OS void MoveSlotAside(int slot)
     {
         DropDry(slot); // controls-63
         char name[16];
@@ -9194,7 +9851,7 @@ public:
         return v == 1 ? kKidLayerHdrV1 : (v == 2 ? kKidLayerHdrV2
                                          : (v == 3 ? kKidLayerHdrV3 : sizeof(KidLayerFileHeader)));
     }
-    void ReadLoopReopen()
+    KID_OS void ReadLoopReopen()
     {
         if((int32_t)(daisy::System::GetNow() - reopen_start_at_) < 0)
             return;
@@ -9745,7 +10402,7 @@ public:
                 slot_meta_[s] = KidSlotMeta();
         return ok;
     }
-    bool LoadSlotMetaFrom(const char* name)
+    KID_OS bool LoadSlotMetaFrom(const char* name)
     {
         for(size_t s = 0; s < kKidNumSlots; s++)
             slot_meta_[s] = KidSlotMeta();
@@ -9952,7 +10609,7 @@ public:
     // Waveform slices for a display target: the loop (live), the temp, or a
     // slot (RAM peaks, or the cached peaks for a streamed slot).
     enum class DisplayTarget { NONE, LOOP, TEMP, SLOT };
-    bool GetWaveformPeaks(DisplayTarget target, int slot, float* peaks)
+    KID_OS bool GetWaveformPeaks(DisplayTarget target, int slot, float* peaks)
     {
         for(size_t s = 0; s < kKidWaveSlices; s++)
             peaks[s] = 0.f;
@@ -10100,6 +10757,9 @@ public:
         last_block_ = size;
         if(size > 64) size = 64;
         isr_blocks_ = isr_blocks_ + 1;
+        if(aud_commit_ && aud_st_ == 2 && loop_state_ == KidLoopState::RECORDING)
+            CommitTake(); // controls-114: the loop he kept
+        if(pat_apply_) ApplyPattern(); // controls-114: knobs 1 to 3
         ApplyLayerPlan(); // loop layers changed in the main loop (controls-23)
         if(want_w_ != 0) // controls-53: the loop follows its longest layer
         {
@@ -10444,14 +11104,28 @@ public:
             if(held && !close_pending_) key_last_ = loop_.Length() + size;
             for(size_t i = 0; i < size; i++)
             {
+                // controls-114: the loop, once it has come in (the take
+                // goes on under it, the voices only).
+                float al = 0.f, ar = 0.f;
+                AudFrame(al, ar);
+                loop_l[i] = al;
+                loop_r[i] = ar;
+                pt_w_ = pt_w_ + 1;
                 if(loop_.Length() >= loop_.capacity_frames)
                 {
-                    // Full: snap to the last whole beat and close.
-                    const size_t bf = BeatFrames(tempo_bpm_);
-                    if(bf > 0)
-                        loop_.length_frames = (loop_.Length() / bf) * bf;
-                    StopLoopRecord();
-                    break;
+#ifndef __arm__
+                    if(loop_bars_fixed_)
+                    {
+                        // Full: snap to the last whole beat and close.
+                        const size_t bf = BeatFrames(tempo_bpm_);
+                        if(bf > 0)
+                            loop_.length_frames = (loop_.Length() / bf) * bf;
+                        StopLoopRecord();
+                        break;
+                    }
+#endif
+                    pt_full_ = true; // the main loop closes it
+                    continue;
                 }
                 const size_t w = loop_.Length();
                 // controls-98: a sound still playing in keeps the take open
@@ -12826,7 +13500,7 @@ public:
         return true;
     }
     __attribute__((noinline))
-    void PollBake()
+    KID_OS void PollBake()
     {
         if(!IsBaking() || bake_kind_ == BakeKind::FILE) return; // FILE: PollLongStore
         if(bake_phase_ == 0)
@@ -13900,10 +14574,32 @@ private:
     size_t close_bf_ = 0;           // the beat the close chose
     int played_n_ = 0;              // controls-71: presses seen by the close
     bool four_uneven_ = false;      // controls-113: his first four hits were uneven
-    static constexpr float kFourHitsSlack = .35f;    // controls-113: each gap within 35% of his beat
-    static constexpr float kFourHitsMinBeat = .18f;  // s: 333 BPM
-    static constexpr float kFourHitsWaitSec = 2.f;   // s: fewer than four hits, then this long, he stopped
     size_t played_bf_ = 0;          // controls-71: his steady beat, 0 if none
+    // controls-114: the live first take (PollLiveTake), and its loop
+    float pt_t_[kOnsetMax];    // the hits planned from (s)
+    float pt_P_ = 0.f, pt_b1_ = 0.f, pt_dg_ = 0.f; // its beat, beat 1, wait after beat 1 again (frames)
+    uint32_t pt_L_ = 0;             // the loop's length (frames)
+    int pt_hits_ = 0, pt_n_ = 0, pt_close_ = -1; // hits planned from, seen; beat 1 again (-1 none)
+    bool pt_tap_ = false, pt_want_ = false, pt_sched_ = false;
+    volatile bool pt_full_ = false; // ISR: the take is full
+    volatile uint32_t pt_w_ = 0;    // ISR: the take's clock (frames)
+    volatile uint8_t aud_st_ = 0;   // the loop on trial: 0 off, 1 coming in, 2 in, 3 going out
+    volatile bool aud_commit_ = false;
+    volatile uint32_t aud_at_ = 0, aud_p0_ = 0, aud_pos_ = 0, aud_L_ = 1;
+    float aud_g_ = 0.f;
+    int16_t* volatile aud_mem_ = nullptr;
+    volatile uint32_t rend_x_ = 0;  // drawn up to here
+    uint32_t hon_[kOnsetMax];  // the hits it plays from (take frames)
+    int hon_n_ = 0;
+    uint32_t st_at_[kPatMaxSteps]; // where each plays (loop frames), sorted
+    uint8_t st_hit_[kPatMaxSteps]; // which hit
+    int st_m_ = 0;
+    int8_t pat_pos_ = 2, pat_dens_ = 0; // knob 2 (0..4), knob 3 (-15..15)
+    uint32_t pat_L_ = 0, pat_avail_ = 0, pat_block_ = 0;
+    float pat_len_lvl_ = 0.f;
+    bool pat_dirty_ = false, pat_lvl_want_ = false;
+    volatile bool pat_apply_ = false;
+    int16_t* pat_dst_ = nullptr;
     size_t loop_bf_ = 0;            // the loop's beat, in frames
     size_t loop_blank_from_ = 0;    // fade the loop out from here once closed
     float loop_wave_peaks_[kKidWaveSlices] = {0.f};

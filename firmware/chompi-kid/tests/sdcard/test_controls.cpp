@@ -45,6 +45,7 @@ static BYTE mkfs_work[4096];
 static int fails=0;
 static uint32_t last_draw=0;
 static void Check(bool ok,const char* what){ printf("%s %s\n", ok?"PASS":"FAIL", what); if(!ok) fails++; }
+static bool WhiteY(const float* c);
 static float (*in_gen)(uint64_t n)=nullptr; // a test's own mic signal (else the 220 Hz sine)
 static uint64_t in_n=0;
 static uint64_t g_proc_ns=0, g_proc_blocks=0, g_proc_max=0; // a probe's timing of the audio block
@@ -1935,7 +1936,8 @@ static void FreshLoop(){
   PowerOn(false);
   Turn(2, -100); // the synth short
   const float* lp = led_pth[8];
-  auto Red = [&](){ bool red = false, green = false; for(int t = 0; t < 30; t++){ Wait(20); if(lp[0] > 0.f) red = true; if(lp[1] > 0.f) green = true; } return red && !green; };
+  // controls-114 (Steve Dec 30: "maybe arming should blink red/white"): armed = red and white by turns.
+  auto Red = [&](){ bool red = false, white = false, other = false; for(int t = 0; t < 30; t++){ Wait(20); if(lp[0] > .9f && lp[1] == 0.f && lp[2] == 0.f) red = true; else if(lp[0] > .9f && lp[1] > .9f && lp[2] > .9f) white = true; else other = true; } return red && white && !other; };
   Tap(LOOP);
   Check(eng->IsLoopArmed() && Red(), "yellow at empty: armed, blinking red");
   Press(Key(7)); Wait(300); Release(Key(7)); Wait(100);
@@ -2942,26 +2944,9 @@ static void Controls40(){
   const size_t len = SloppyLoop();
   const std::vector<int16_t> straight(eng->loop_.mem, eng->loop_.mem + len * 2);
   Check(eng->GetAutoBeatCount() > 0 && fabsf(eng->GetBeatStrength() - .75f) < 1e-4f, "a sloppy take is put on the beat at 75%");
-  // controls-44: on yellow (it was blue + knob 1 until controls-43).
-  Press(LOOP); Wait(100); Turn(0, -100); Wait(100);
-  Check(eng->GetBeatStrength() == 0.f && !eng->IsSongBusy(), "hold yellow + knob 1 down: auto beat off, and the long hold starts no song");
-  Wait(200);
-  Check(!SameAs(eng->loop_.mem, straight), "the take plays as it was played");
-  Turn(0, 75); Wait(200); Release(LOOP); Wait(200);
-  // The knob lands on 0.75 by float steps, so a shift can round a frame
-  // the other way: the notes land within 2 frames of the first time.
-  bool near = true;
-  for(float c : {.66f, 1.74f}){ const size_t a = (size_t)((c - .12f) * 48000), b = (size_t)((c + .08f) * 48000);
-    near = near && abs(AbOnset(eng->loop_.mem, a, b, 300) - AbOnset(straight.data(), a, b, 300)) <= 2; }
-  Check(fabsf(eng->GetBeatStrength() - .75f) < .011f && near && eng->IsLoopPlaying()
-        && eng->GetLoopLayerCount() == 1 && !eng->IsLoopRecording(),
-        "back up to 75%: straightened again; letting go of yellow didn't tap it");
-  Press(LOOP); Wait(100); Turn(0, -100); Wait(100); Release(LOOP); Wait(300);
+  // controls-114: hold yellow + knob 1 (the strength) is gone; a first
+  // loop's knobs 1 to 3 change it now (LiveTake below).
   KeepLoopOn(5); Wait(3500);
-  { static FIL f; static KidLayerFileHeader h __attribute__((aligned(32))); UINT br = 0;
-    const FRESULT fo = f_open(&f, "key_4.lay", FA_READ); FRESULT fr = FR_OK; if(fo == FR_OK){ fr = f_read(&f, &h, sizeof h, &br); f_close(&f); }
-    const bool ok = fo == FR_OK && fr == FR_OK && br == sizeof h;
-    Check(ok && h.beat_str == 1, "the strength is kept with the loop (off)"); }
 
   // A loop key's bring drops an unkept loop (controls-41: no undo).
   Wait(450);
@@ -4129,8 +4114,8 @@ static void Layers53(){
   Check(eng->IsLayerArmed() && eng->GetLoopState() == KidLoopState::OVERDUBBING && eng->GetLoopLayerCount() == 2,
         "yellow arms a layer; it waits for the first key");
   { const float* y = led_pth[KidPage::kPthLoop]; int red = 0, dark = 0;
-    for(int i = 0; i < 1000; i++){ Wait(1); if(y[0] > .5f && y[1] < .1f) red++; else if(Dark(y)) dark++; }
-    Check(red > 100 && dark > 100, "while armed yellow blinks red"); }
+    for(int i = 0; i < 1000; i++){ Wait(1); if(y[0] > .5f && y[1] < .1f) red++; else if(WhiteY(y)) dark++; }
+    Check(red > 100 && dark > 100, "while armed yellow blinks red and white (controls-114)"); }
   // Keys in two bars: a 2-bar layer, longer than the loop: the loop grows.
   Press(Key(9)); Wait(1);
   const double kc = eng->od_t0_ + eng->od_off_;
@@ -6149,9 +6134,9 @@ static void BarLineRed(){
   for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::RECORDING; i++){
     Wait(1); if(i == 200) Release(Key(7));
     const uint32_t el = page->now_ - t0;
-    if(WhiteY(y)){ if(el >= bar && el % bar < 150) at_line++; else elsewhere++; }
+    if(WhiteY(y)){ if(el >= bar && el % bar < 150) at_line++; else if(i >= 20) elsewhere++; }
     else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++;
-    else if(i >= 20) dark++; } // the first frames still show the armed blink
+    else if(i >= 20) dark++; } // the first frames still show the armed blink (red and white, controls-114)
   printf("  first take, bar %u ms: red %d, white at a bar line %d, white elsewhere %d, dark %d\n", (unsigned)bar, red, at_line, elsewhere, dark);
   Check(red > (int)bar && at_line >= 100 && elsewhere == 0 && dark == 0,
         "recording the first take: steady red, a quick white flash at each bar line, not at the start");
@@ -6166,7 +6151,7 @@ static void BarLineRed(){
   at_line = 0; elsewhere = 0; red = 0; dark = 0;
   for(int i = 0; i < (int)(lbar + lbar / 2); i++){
     Wait(1); float ph = 0.f; eng->GetLoopBarPhase(&ph);
-    if(WhiteY(y)){ if(ph * (float)lbar < 150.f) at_line++; else elsewhere++; }
+    if(WhiteY(y)){ if(ph * (float)lbar < 150.f) at_line++; else if(i >= 20) elsewhere++; }
     else if(y[0] > .9f && y[1] == 0.f && y[2] == 0.f) red++;
     else if(i >= 20) dark++; }
   Release(Key(9));
@@ -7606,29 +7591,161 @@ static size_t Take113(const std::vector<int>& at_ms, uint32_t* closed_ms = nullp
   return eng->IsLoopPlaying() ? eng->loop_.Length() : 0;
 }
 static std::vector<int> Hits(std::initializer_list<int> g){ std::vector<int> v{0}; for(int x : g) v.push_back(v.back() + x); return v; }
-static void Controls98Loop(){
-  printf("--- controls-113: four hits set the beat; the loop is one bar of them ---\n");
-  uint32_t ms = 0; bool his = false;
-  for(int g : {300, 500, 800, 1200}){
-    std::vector<int> v = Hits({g, g, g, g, g, g});
-    size_t L = Take113(v, &ms, &his);
-    printf("  even hits %4d ms apart: loop %.3f s = %.2f hits, closed %.2f s after the first\n", g, L/48000.f, L/48000.f/(g/1000.f), ms/1000.f - .0f);
-    Check(his && labs((long)L - 4 * g * 48) < 480, "four even hits make a loop four hits long");
+// controls-114 (Steve Dec 30-31: "i'd like to be able to play any kind of
+// bar length starting at any time and have the idea get played
+// "correctly""; "it should just feel much more live and natural"; "Build
+// 114"): the first take is planned again after each hit; when he stops,
+// the loop comes in on the next beat 1, plays from a spare buffer while
+// the take goes on, and a bar with no hit keeps it. Playing on within that
+// bar takes it out and the take goes on. A yellow tap ends it at once.
+struct LiveRes { size_t L = 0; int in_ms = -1, last_in = -1, drops = 0, kept_ms = -1, hits = 0, big = 0, big_ms = 0, sm = 0, sm_max = 0; float beat = 0.f, b1 = 0.f; };
+static LiveRes LiveRun(const std::vector<int>& at, int hold = 40, int tap_ms = -1, int hold_last = 0, float bpm = 100.f){
+  PowerOn(false);
+  eng->SetLoopBarsAuto(); eng->SetTempoBpm(bpm);
+  Turn(2, -100); // the synth short
+  Tap(LOOP); Wait(200);
+  LiveRes r;
+  size_t i = 0; int down = -1, key = 7; uint8_t st = 0;
+  const int end = at.back() + hold_last + 20000;
+  for(int t = 0; t < end; t++){
+    if(i < at.size() && t == at[i]){
+      if(i > 0 && !FirstTake()) break;
+      if(down >= 0) Release(Key(key));
+      key = 7 + (int)(i % 3); Press(Key(key));
+      down = t + (i + 1 == at.size() && hold_last > 0 ? hold_last : hold); i++;
+    }
+    if(down >= 0 && t == down){ Release(Key(key)); down = -1; }
+    if(tap_ms >= 0 && t == tap_ms) page->OnButton(LOOP, 1, false);
+    if(tap_ms >= 0 && t == tap_ms + 60) page->OnButton(LOOP, 0, false);
+    Wait(1);
+    const uint8_t s = eng->aud_st_;
+    if(s == 2 && st != 2){ if(r.in_ms < 0) r.in_ms = t; r.last_in = t; }
+    if(st == 2 && s == 3){ r.drops++; if(t - r.last_in > 250){ r.big++; r.big_ms += t - r.last_in; } else { r.sm++; if(t - r.last_in > r.sm_max) r.sm_max = t - r.last_in; } }
+    st = s;
+    if(eng->GetLoopState() == KidLoopState::PLAYING){ r.kept_ms = t; break; }
   }
-  { size_t L = Take113(Hits({550, 450, 520}), &ms, &his);
-    Check(his && labs((long)L - 4 * 507 * 48) < 960, "a little uneven (450 to 550 ms): the beat is their average"); }
-  { size_t L = Take113(Hits({500, 500, 500}), &ms, &his);
-    Check(his && labs((long)L - 2000 * 48) < 480, "he stops after four: the loop still closes where the fifth would land");
-    Check(ms < 2300, "and plays at once (no quiet bar to wait out)"); }
-  { size_t L = Take113(Hits({250, 900, 100, 700}), &ms, &his, 100.f);
-    printf("  uneven hits: loop %.3f s, his beat %d\n", L/48000.f, (int)his);
-    Check(!his && L > 0 && L % (4 * 28800) == 0, "four uneven hits: whole bars at the knob's tempo"); }
-  { size_t L = Take113(Hits({600, 600}), &ms, &his, 100.f);
-    printf("  three hits then a pause: loop %.3f s, closed %.2f s\n", L/48000.f, ms/1000.f);
-    Check(!his && L == 4 * 28800, "three hits and a pause: a bar at the knob's tempo"); }
-  { std::vector<int> v = Hits({500, 500, 500, 500, 500, 500, 500});
-    size_t L = Take113(v, &ms, &his);
-    Check(his && labs((long)L - 2000 * 48) < 480, "playing on past four: still one bar of his beat"); }
+  if(down >= 0) Release(Key(key));
+  Wait(100);
+  r.L = eng->IsLoopPlaying() ? eng->loop_.Length() : 0;
+  r.beat = eng->loop_bf_ / 48000.f;
+  r.hits = eng->pt_hits_;
+  r.b1 = (eng->pt_b1_ - (float)eng->onset_frames_[0]) / 48000.f;
+  return r;
+}
+static void PrintLive(const char* what, const LiveRes& r){
+  printf("  %s: loop %.3f s, beat %.3f s, came in %.3f s (last %.3f), dropped %d, kept %.3f s, %d hits\n",
+         what, r.L / 48000.f, r.beat, r.in_ms / 1000.f, r.last_in / 1000.f, r.drops, r.kept_ms / 1000.f, r.hits);
+}
+static bool Near(double a, double b, double tol){ return fabs(a - b) <= tol; }
+// LIVE114=file: one take a line ("id ms ms ..."), for the planner checks.
+static void LiveFile(const char* path){
+  FILE* f = fopen(path, "r"); if(!f){ printf("no %s\n", path); return; }
+  char line[8192];
+  while(fgets(line, sizeof line, f)){
+    char* p = line; char id[64]; int nn = 0;
+    if(sscanf(p, "%63s%n", id, &nn) != 1) continue; p += nn;
+    std::vector<int> at; int v;
+    while(sscanf(p, "%d%n", &v, &nn) == 1){ at.push_back(v); p += nn; }
+    if(at.empty()) continue;
+    LiveRes r = LiveRun(at);
+    printf("R %s %.4f %.4f %.4f %d %.4f %.4f %d %.4f %d %.4f %d %d\n", id, r.L / 48000.f, r.in_ms / 1000.f, r.last_in / 1000.f, r.drops, r.kept_ms / 1000.f, r.beat, r.hits, r.b1, r.big, r.big_ms / 1000.f, r.sm, r.sm_max);
+    fflush(stdout);
+  }
+  fclose(f);
+}
+static void LiveTake114(){
+  printf("--- controls-114: the live first take ---\n");
+  { LiveRes r = LiveRun({0, 500, 1000, 1500}); PrintLive("four steady hits, 500 ms", r);
+    Check(Near(r.L / 48.0, 2000, 20) && Near(r.in_ms, 2000, 30) && r.drops == 0, "four steady hits: one bar of his beat, in where the fifth would land");
+    Check(Near(r.kept_ms, r.in_ms + 2000, 40), "a bar with no hit after it came in keeps it");
+    const float* y = led_pth[KidPage::kPthLoop]; Wait(300); // after the white double flash
+    Check(y[0] == 0.f && y[1] > 0.f, "kept: yellow green"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500}); PrintLive("eight steady hits", r);
+    Check(Near(r.L / 48.0, 4000, 30) && Near(r.in_ms, 4000, 40) && r.drops == 0, "eight steady hits: two bars"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2000}); PrintLive("beat 1 played again", r);
+    Check(Near(r.L / 48.0, 2000, 20) && Near(r.in_ms, 2000 + 625, 40) && r.drops == 0, "beat 1 played again: one bar, in a beat and a bit after it, in time");
+    Check(r.hits == 4, "the hit on beat 1 again isn't in the loop (the loop's own beat 1 plays)"); }
+  { LiveRes r = LiveRun({0, 600, 1200}); PrintLive("three hits", r);
+    Check(Near(r.beat, .6, .01) && Near(r.L / 48.0, 2400, 30) && r.drops == 0, "three steady hits: a bar of their beat, a rest at the end"); }
+  { LiveRes r = LiveRun({0, 700}); PrintLive("two hits", r);
+    Check(Near(r.L / 48.0, 1400, 20) && Near(r.in_ms, 1400, 30), "two hits: they repeat as played"); }
+  { LiveRes r = LiveRun({0}); PrintLive("one hit", r);
+    Check(Near(r.L / 48.0, 2400, 20) && Near(r.in_ms, 2400, 30), "one hit: a bar of the purple knob's beat"); }
+  { LiveRes r = LiveRun({0, 250, 750, 1250, 1750}); PrintLive("a pickup", r);
+    Check(Near(r.L / 48.0, 2000, 30) && Near(r.last_in, 2250, 40) && r.drops <= 1, "a pickup before beat 1: one bar from beat 1, the pickup at its end");
+    Check(r.drops == 1 && Near(r.in_ms, 500, 30), "(after the first two hits it comes in once, as two hits do, and goes at the third: as in the plan)"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500}, 40, -1, 1500); PrintLive("last key held 1.5 s", r);
+    Check(Near(r.L / 48.0, 4000, 30) && r.in_ms >= 3900 && r.drops == 0, "a last key held over the bar line: it waits, two bars"); }
+  { LiveRes r = LiveRun({0, 500, 1000}, 40, 1500); PrintLive("yellow on the fourth beat", r);
+    Check(Near(r.L / 48.0, 1500, 20) && r.kept_ms >= 1500 && r.kept_ms <= 1650 && r.drops == 0, "a yellow tap: the loop ends there, three beats, and is kept at once");
+    Check(eng->GetAutoCloseCount() >= 1, "(counted)"); }
+  { LiveRes r = LiveRun({0, 500, 1000, 1500, 2500, 3000, 3500}); PrintLive("a rest on beat 1 of bar 2", r);
+    Check(Near(r.L / 48.0, 4000, 30) && r.drops == 1 && r.hits == 7, "a rest across the bar line: in, out at his next hit, then two bars with everything"); }
+
+  // He plays on just after it came in: out, the take goes on, nothing lost
+  // and none of the loop in the take.
+  printf("  early start:\n");
+  PowerOn(false); eng->SetLoopBarsAuto(); eng->SetTempoBpm(100.f); Turn(2, -100);
+  Tap(LOOP); Wait(200);
+  for(int k = 0; k < 4; k++){ Press(Key(7 + k % 3)); Wait(40); Release(Key(7 + k % 3)); Wait(460); }
+  int t = 2000; while(eng->aud_st_ != 2 && t < 2200){ Wait(1); t++; }
+  Check(eng->aud_st_ == 2 && FirstTake(), "the loop came in, the take still records");
+  const size_t in_at = eng->loop_.Length();
+  Wait(200);
+  const int t_in = t;
+  { // the take there: only the voices (their tails), not the loop
+    double take = 0, loop = 0; const int16_t* m = eng->lvl_mem_[0]; const int16_t* a = eng->aud_mem_;
+    for(size_t j = in_at + 2400; j < in_at + 9600; j++) take += fabs((double)m[j * 2]);
+    for(size_t j = 0; j < 7200; j++) loop += fabs((double)a[j * 2]);
+    printf("  take under the loop %.1f, the loop %.1f\n", take / 7200, loop / 7200);
+    Check(loop > 0 && take < .02 * loop, "none of the loop is in the take"); }
+  Wait(50); // his fifth hit an 8th after beat 1
+  Press(Key(9)); int out = 0; while(eng->aud_st_ == 2 && out < 100){ Wait(1); out++; }
+  printf("  out %d ms after his hit (%d after it came in)\n", out, t_in + 250 - t_in + out);
+  Check(eng->aud_st_ != 2 && out <= 25, "he plays on: the loop goes out at once");
+  Wait(40 - out > 0 ? 40 - out : 1); Release(Key(9)); Wait(10);
+  Check(eng->aud_st_ != 2 && FirstTake() && eng->loop_.Length() > in_at, "and the take goes on");
+  for(int k = 0; k < 3; k++){ Wait(k ? 460 : 210); Press(Key(7 + k % 3)); Wait(40); Release(Key(7 + k % 3)); }
+  for(int i = 0; i < 12000 && FirstTake(); i++) Wait(1);
+  printf("  after: loop %.3f s, %d hits of %d\n", eng->loop_.Length() / 48000.f, eng->pt_hits_, eng->onset_count_);
+  Check(eng->IsLoopPlaying() && Near(eng->loop_.Length() / 48.0, 4000, 40) && eng->pt_hits_ == 8, "then two bars with all eight hits");
+
+  // Knobs 1 to 3 on it.
+  { LiveRes r = LiveRun({0, 500, 1000, 1500}); (void)r;
+    Wait(300);
+    const std::vector<int16_t> played(eng->loop_.mem, eng->loop_.mem + eng->loop_.Length() * 2);
+    const size_t L0 = eng->loop_.Length();
+    Check(eng->PatLive() && page->LoopKnobs(), "a first loop just made: the knobs are its");
+    Check(led_pth[2][1] > 0.f && led_pth[2][0] == 0.f && led_pth[3][1] > 0.f && led_pth[1][1] > 0.f && led_pth[1][0] == 0.f, "knobs 1 to 3 green");
+    const float g2 = led_pth[2][1];
+    Turn(1, 1); Wait(200);
+    Check(eng->GetPattern() == 3 && eng->loop_.Length() == L0 && led_pth[2][1] > g2, "knob 2 right: even, the same length, brighter");
+    Turn(1, 1); Wait(200); Turn(1, 1); Wait(200);
+    Check(eng->GetPattern() == 4, "knob 2 stops at bounce (amber past it)");
+    Turn(1, -4); Wait(200);
+    Check(eng->GetPattern() == 0 && led_pth[3][1] == 0.f, "knob 2 left to as played; knob 3 dark there");
+    Turn(1, 2); Wait(200);
+    Turn(2, 3); Wait(200);
+    Check(eng->GetDensity() == 3 && eng->loop_.Length() == L0, "knob 3 right: more hits");
+    bool diff = false; for(size_t j = 0; j < played.size() && !diff; j++) diff = eng->loop_.mem[j] != played[j];
+    Check(diff, "and the loop plays them");
+    Turn(2, -3); Wait(200);
+    Turn(0, 1); Wait(200);
+    printf("  knob 1 right: loop %.3f s\n", eng->loop_.Length() / 48000.f);
+    Check(eng->loop_.Length() > L0 && eng->IsLoopPlaying(), "knob 1 right: a longer loop");
+    Turn(0, -1); Wait(200);
+    Check(eng->loop_.Length() == L0, "knob 1 left: back");
+    // a layer ends it: the knobs are the layer's (dark, as in 113)
+    Tap(LOOP); Wait(100); Press(Key(12)); Wait(300); Release(Key(12));
+    for(int i = 0; i < 12000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+    Wait(300);
+    Check(eng->GetLoopLayerCount() == 2 && !eng->PatLive() && eng->IsLoopPlaying(), "a layer on it plays, and the knobs leave the first loop as it is");
+    Check(eng->loop_.Length() == L0, "(the loop keeps its length)");
+    // a sound saved to a key, with the loop there
+    Tap(PLAY); Wait(1500); // paused: a CHOMPI hold records (over a playing loop, amber)
+    Record(1300); KeepOn(3); Wait(2500);
+    Check(eng->SlotHasRecording(3) && eng->IsLoopPaused() && eng->GetLoopLayerCount() == 2, "saving a sound still works, the loop kept");
+  }
 }
 // controls-113: how uneven can four hits be? Hits with a random spread,
 // as a kid or an adult taps.
@@ -7950,7 +8067,8 @@ int main(){
   if(getenv("ONLY_SR")){ SustainReal(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_C46")){ Controls46(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
-  if(getenv("ONLY_C113")){ Controls98Loop(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
+  if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("P112B")){ Probe112B(); return 0; }
   if(getenv("P112A")){ Probe112A(); return 0; }
   if(getenv("ONLY_C112")){ Controls112(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -7968,7 +8086,6 @@ int main(){
   if(getenv("ONLY71")){ Controls71(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_K1")){ Knob1Steps(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY_BAR")){ BarLineRed(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
-  if(getenv("ONLY98L")){ Controls98Loop(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY97")){ Controls97(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY96")){ Controls96(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("ONLY95")){ Controls95(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
@@ -8094,7 +8211,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  Controls98Loop();
+  LiveTake114();
   TapSave();
   Knob1Steps();
   LayerLimit();

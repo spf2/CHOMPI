@@ -143,7 +143,6 @@ __attribute__((optimize("Os"))) void MainLoop(void* data)
     engine.PollBeginStore();
     engine.PollStore();
     engine.PollAutoTrim();
-    engine.PollBeatStrength(); // controls-40: hold yellow + knob 1
     engine.PollPitchBackfill(); // pitch for loaded slots that have none
     engine.PollSustain();       // held keys: the tail loop for each sound
     engine.PollStreams();
