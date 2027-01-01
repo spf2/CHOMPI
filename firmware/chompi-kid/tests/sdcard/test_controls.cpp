@@ -4213,7 +4213,8 @@ static void Layers53(){
     Turn(1, -3); Turn(2, 6); Wait(100); Tap(KNOB2_SW); Tap(KNOB3_SW); Wait(100);
     Check(eng->GetLayerStartBeat(1) == 0 && eng->GetLayerStartBar(1) == 0 && eng->GetLayerRepBeats(1) == 0 && eng->GetLayerLenBars(1) == 1,
           "controls-82: under blue, knobs 2 and 3 leave the picked layer alone");
-    Check(dark(2) && dark(3), "controls-82: and their lights are dark"); }
+    Wait(700); // (past the taps' blinks)
+    Check(!dark(2) && !dark(3), "controls-120: and their lights on, for its beat (knobs 2 and 3 shape an older layer picked)"); }
 #endif
   eng->ResetLayerLength(1); Wait(100);
   Check(eng->GetLayerLenBars(1) == 2 && eng->GetLoopLengthBars() == 2, "(the take's own 2 bars, the loop back to 2)");
@@ -8046,8 +8047,9 @@ static void Controls115(){
   layer(10, {300, 900});
   Check(eng->GetLoopLayerCount() == 3 && eng->ShapeKind() == 2, "(a third level, the knobs on it)");
   Press(PLAY); Wait(100); PickKey(1);
-  { const std::vector<int16_t> l1 = snap(1), l2 = snap(2); Turn(1, 1);
-    Check(amberBlink(2) && same(1, l1) && same(2, l2) && dark(2), "blue held, an older layer picked: amber, dark, nothing changes"); }
+  { const std::vector<int16_t> l1 = snap(1), l2 = snap(2); Turn(1, 1); Wait(300);
+    Check(!same(1, l1) && same(2, l2) && green(2), "controls-120: blue held, an older layer picked: knob 2 shapes it, the newest untouched");
+    Tap(KNOB2_SW); Wait(600); }
   PickKey(2);
   { const std::vector<int16_t> l2 = snap(2); Turn(1, 1); Wait(300);
     Check(!same(2, l2) && !eng->HelpAtStart(), "the newest one picked: knob 2 shapes it"); }
@@ -8225,6 +8227,116 @@ static void Controls119Beat(){
 // chromatic at its own pitch, per-key its pad; not while a layer records.
 static float Tone120a(uint64_t n){ const float t=(float)n/48000.f; return t<.3f?0.f:.3f*sinf(2*(float)M_PI*330.f*t)*expf(-(t-.3f)/.6f); }
 static float Tone120b(uint64_t n){ const float t=(float)n/48000.f; return t<.3f?0.f:.3f*sinf(2*(float)M_PI*196.f*t)*expf(-(t-.3f)/.6f); }
+// controls-120 (Steve Dec 31: "now i'm wanting to edit beat on old layer",
+// "Add it, build 120"): hold blue, tap any level, knobs 2 and 3 shape it.
+// Five levels all keep their takes as played; past that the oldest let go.
+static void Controls120Layers(){
+  printf("--- controls-120: knobs 2 and 3 on any level picked under blue ---\n");
+  PowerOn(false);
+  if(getenv("G120L")){ g_render_ms = atoi(getenv("G120L")); g_gen_seen = eng->fx_gen_; printf("  (each re-render holds the main loop %d ms)\n", g_render_ms); }
+  auto green = [&](int i){ const float* c = led_pth[i]; return c[1] > 0.f && c[0] == 0.f; };
+  auto dark = [&](int i){ const float* c = led_pth[i]; return c[0] == 0.f && c[1] == 0.f && c[2] == 0.f; };
+  auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } Wait(400); return a; };
+  auto snap = [&](int lvl){ const int16_t* m = eng->GetLoopLevelMem(lvl); return std::vector<int16_t>(m, m + eng->loop_.Length() * 2); };
+  auto same = [&](int lvl, const std::vector<int16_t>& v){ const int16_t* m = eng->GetLoopLevelMem(lvl); for(size_t j = 0; j < v.size(); j++) if(m[j] != v[j]) return false; return true; };
+  auto layer = [&](int key, std::initializer_list<int> at){
+    Wait(450); Tap(LOOP); Wait(100);
+    int t0 = 0; for(int t : at){ Wait(t - t0); t0 = t; Press(Key(key)); Wait(40); Release(Key(key)); t0 += 40; }
+    for(int i = 0; i < 15000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+    Wait(400); };
+  auto snaps = [&]{ std::vector<std::vector<int16_t>> v; for(int i = 0; i < eng->GetLoopLayerCount(); i++) v.push_back(snap(i)); return v; };
+  auto others = [&](const std::vector<std::vector<int16_t>>& v, int skip){ for(int i = 0; i < (int)v.size(); i++) if(i != skip && !same(i, v[i])) return false; return true; };
+  auto pick = [&](int i){ PickKey(i); Wait(100); return eng->ShapeLevel() == i; };
+  auto dens = []{ return eng->GetDensity() * eng->kDensClicks + eng->GetDensitySub(); };
+  LiveRun({0, 500, 1000, 1500}); Wait(300);
+  Turn(2, 2); Wait(300);
+  const int d0 = dens();
+  Check(eng->ShapeKind() == 1 && d0 != 0, "(a first loop, knob 3 turned on it)");
+  layer(12, {130, 700, 1250});
+  layer(14, {400, 1100});
+  layer(16, {250, 900, 1600});
+  layer(19, {600, 1300});
+  Check(eng->GetLoopLayerCount() == 5 && eng->ShapeKind() == 2 && eng->ShapeLevel() == 4, "five levels: the knobs on the newest");
+  int kept = 0; for(int b = 0; b < kKidLoopBuffers; b++) if(eng->sorig_[b]) kept++;
+  Check(kept == 5, "five levels: all five keep their takes as played");
+  // the first loop picked: its own knob 3 from before the layers
+  Press(PLAY); Wait(100);
+  Check(pick(0) && eng->ShapeKind() == 1 && dens() == d0 && green(2) && green(3), "blue held, the first loop picked: knobs green, its knob 3 where he left it");
+  { const auto v = snaps(); Turn(1, 2); Wait(300);
+    Check(!same(0, v[0]) && others(v, 0) && !eng->HelpAtStart(), "knob 2 reshapes the first loop, the four layers untouched"); }
+  const float k0 = eng->GetKnob2();
+  // an older layer
+  const std::vector<int16_t> s2 = snap(2);
+  Check(pick(2) && eng->ShapeKind() == 2 && eng->HelpAtStart() && dens() == 0 && green(2), "the third level picked: its own knobs (at the start)");
+  { const auto v = snaps(); Turn(2, 4); Wait(300);
+    Check(dens() == 4 && !same(2, v[2]) && others(v, 2), "knob 3 on it: it changes, the others don't"); }
+  Check(pick(0) && fabsf(eng->GetKnob2() - k0) < 1e-6f && dens() == d0, "back to the first loop: its knob 2 and 3 as he left them");
+  Check(pick(2) && dens() == 4 && eng->HelpAtStart(), "and the third level's as he left them");
+  // a reset tap on an older layer: it slides home; the others stay
+  { const auto v = snaps(); Tap(KNOB3_SW); Wait(800);
+    Check(dens() == 0 && same(2, s2) && others(v, 2), "a knob 3 tap on the third level: back to his hits, the others untouched"); }
+  // switching mid-turn: the turns after the tap go to the new one
+  Check(pick(1), "(the second level picked)");
+  { const auto v = snaps(); float at_tap = 0.f;
+    for(int i = 0; i < 12; i++){
+      if(i == 6){ at_tap = eng->GetKnob2(); Press(LayerKey(3)); Wait(30); Release(LayerKey(3)); }
+      Turn(1, 1); Wait(25); }
+    Wait(500);
+    Check(eng->ShapeLevel() == 3 && !eng->HelpAtStart() && !same(3, v[3]), "a tap on the fourth mid-turn: the turns after it shape the fourth");
+    Check(pick(1) && fabsf(eng->GetKnob2() - at_tap) < 1e-6f && !same(1, v[1]), "the second kept what it got before the tap, nothing after");
+    Check(same(0, v[0]) && same(2, v[2]) && same(4, v[4]), "(the others untouched)"); }
+  // a reset, then blue let go at once: the slide finishes on the one picked
+  Check(pick(2), "(the third level again)");
+  Turn(2, 4); Wait(300);
+  { const auto v = snaps(); Tap(KNOB3_SW); Release(PLAY); Wait(900);
+    Check(dens() == 0 || eng->ShapeLevel() == 4, "(settled)");
+    Check(same(2, s2) && same(4, v[4]) && eng->ShapeLevel() == 4, "a knob 3 tap, blue let go at once: the third slides home, the newest untouched, then the knobs are the newest's"); }
+  // blue let go: knobs 2 and 3 on the newest again (the loop playing)
+  Check(page->LoopKnobs() && eng->ShapeKind() == 2 && eng->HelpAtStart() && green(2), "blue let go: the newest layer's knobs");
+  { const auto v = snaps(); Turn(1, 1); Wait(300);
+    Check(!same(4, v[4]) && others(v, 4), "a turn: the newest changes, the older ones don't"); Tap(KNOB2_SW); Wait(500); }
+  // five to six, the first loop shaped: it keeps its sound but lets go of its take
+  Press(PLAY); Wait(100); pick(0); Turn(1, 1); Wait(300); Release(PLAY); Wait(300);
+  { const auto v = snaps(); layer(21, {300, 1000});
+    Check(eng->GetLoopLayerCount() == 6 && eng->ShapeLevel() == 5 && eng->ShapeKind() == 2, "a sixth level: the knobs on it");
+    Check(others(v, -1), "the five below play as they did");
+    int k = 0; for(int b = 0; b < kKidLoopBuffers; b++) if(eng->sorig_[b]) k++;
+    Check(k == 4, "six levels: four keep their takes (the newest four)"); }
+  Press(PLAY); Wait(100);
+  { const auto v = snaps(); PickKey(0); Wait(100);
+    Check(eng->ShapeKind() == 0 && dark(2) && dark(3), "the first loop picked: it can't be shaped now (dark)");
+    Turn(1, 1); Check(amberBlink(2) && same(0, v[0]), "a turn: amber, nothing changes");
+    PickKey(1); Wait(100);
+    Check(eng->ShapeKind() == 0, "the second: the same");
+    Check(pick(2) && eng->ShapeKind() == 2 && dens() == 0, "the third still can, its knobs as he left them");
+    Check(pick(3) && !eng->HelpAtStart(), "the fourth too (its knob 2 as he left it)"); }
+  const float k3 = eng->GetKnob2();
+  // delete one, then add one
+  Tap(LayerKey(2)); Wait(100); Tap(LayerKey(2)); Wait(800);
+  Check(eng->GetLoopLayerCount() == 5, "(the third deleted under blue: five)");
+  Check(pick(2) && eng->ShapeKind() == 2 && fabsf(eng->GetKnob2() - k3) < 1e-6f, "the one above moves down with its own knobs");
+  Release(PLAY); Wait(300);
+  { const auto v = snaps(); layer(23, {200, 800});
+    Check(eng->GetLoopLayerCount() == 6 && others(v, -1), "another added: six, the others as they were");
+    int k = 0; for(int b = 0; b < kKidLoopBuffers; b++) if(eng->sorig_[b]) k++;
+    Check(k == 4, "four takes kept again"); }
+  Press(PLAY); Wait(100);
+  Check(pick(2) && eng->ShapeKind() == 2 && fabsf(eng->GetKnob2() - k3) < 1e-6f, "the third (was the fourth) still shapes, its knobs kept");
+  PickKey(1); Wait(100);
+  Check(eng->ShapeKind() == 0, "the second still can't");
+  Release(PLAY); Wait(300);
+  Check(eng->ShapeLevel() == 5 && eng->ShapeKind() == 2, "blue let go: the newest");
+  // one level left after deletes: still shaped if its take is kept
+  for(int side = 0; side < 2; side++){
+    PowerOn(false); LiveRun({0, 500, 1000, 1500}); Wait(300);
+    layer(12, {130, 700, 1250});
+    Press(PLAY); Wait(100); Tap(LayerKey(side)); Wait(100); Tap(LayerKey(side)); Wait(800); Release(PLAY); Wait(400);
+    const std::vector<int16_t> v = snap(0); Turn(1, 2); Wait(300);
+    Check(eng->GetLoopLayerCount() == 1 && eng->ShapeKind() == (side ? 1 : 2) && !same(0, v),
+          side ? "the layer deleted: the first loop alone, knob 2 still shapes it" : "the first loop deleted: the layer alone, knob 2 still shapes it");
+  }
+  g_render_ms = 0;
+}
 static void Controls120ResetLayer(){
   printf("--- controls-120: a knob 2/3 reset on the newest of several layers ---\n");
   PowerOn(false);
@@ -8784,7 +8896,8 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
-  if(getenv("ONLY120")){ Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY120L")){ Controls120Layers(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY120")){ Controls120Layers(); Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119")){ Controls119Beat(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -8932,7 +9045,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers();
   TapSave();
   Knob1Steps();
   LayerLimit();

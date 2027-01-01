@@ -5604,11 +5604,106 @@ public:
     {
         if(pat_L_ == 0 || mix_done_ || LoopLocked()) return false;
         if(loop_state_ != KidLoopState::PLAYING && loop_state_ != KidLoopState::PAUSED) return false;
-        if(shp_ == 1) return beat_orig_ != nullptr && lvl_count_ == 1 && lay_overdub_ == nullptr;
-        return shp_ == 2 && shp_orig_ != nullptr && lvl_count_ >= 2 && lvl_count_ < kKidLoopLevels
-               && lvl_mem_[lvl_count_] == shp_orig_;
+        if(shp_ == 1 && beat_orig_ != nullptr) return lvl_count_ == 1 && lay_overdub_ == nullptr;
+        return shp_ != 0 && LvlOf(shp_mem_) >= 0 && sorig_[BufIdx(shp_mem_)] != nullptr;
     }
     inline int ShapeKind() const { return PatLive() ? shp_ : 0; }
+    // controls-120: the level knobs 2 and 3 are on (-1 none)
+    KID_SMALL int ShapeLevel() const { return shp_ == 1 && beat_orig_ != nullptr ? 0 : LvlOf(shp_mem_); }
+    KID_SMALL int LvlOf(const int16_t* m) const
+    {
+        for(int i = 0; i < lvl_count_; i++)
+            if(lvl_mem_[i] == m) return i;
+        return -1;
+    }
+    struct ShpSv // a level's turns and hits, while the knobs are on another
+    {
+        uint32_t on[96]; // (kOnsetMax, declared further down)
+        uint32_t L;
+        float P, k2, swing, sync, help;
+        int n;
+        int8_t dens, sub;
+        uint8_t kind;
+        bool at_start, dirty;
+    };
+    ShpSv shp_sv_[kKidLoopBuffers]; // (AXI SRAM: 4.7 KB of its ~14 KB free)
+    ShpSv* ShpSlots() { return shp_sv_; }
+    KID_SMALL void ShpStash()
+    {
+        if(shp_ == 0 || LvlOf(shp_mem_) < 0) return;
+        static_assert(sizeof(ShpSv::on) == sizeof(shp_on_), "hits");
+        ShpSv& v = ShpSlots()[BufIdx(shp_mem_)];
+        v.kind = shp_; v.L = pat_L_; v.P = shp_P_; v.n = shp_n_;
+        memcpy(v.on, shp_on_, sizeof(v.on));
+        v.k2 = pat_k2_; v.swing = pat_swing_; v.sync = pat_sync_; v.help = pat_help_;
+        v.dens = pat_dens_; v.sub = pat_d3_sub_; v.at_start = pat_at_start_; v.dirty = pat_dirty_;
+    }
+    // The take the knobs' level plays from, and its hits placed for them.
+    KID_SMALL const int16_t* ShpPrep(const int16_t* cur)
+    {
+        const bool lay = shp_ == 2;
+        const int16_t* src = shp_ == 1 && beat_orig_ != nullptr ? beat_orig_ : sorig_[BufIdx(cur)];
+        PatSrc(src + (lay ? loop_start_frame_ * 2 : 0), lay ? pat_L_ : pat_avail_, lay);
+        if(lay) PatStruck(pat_L_, 0.f, shp_P_, true);
+        else PatStruck(pat_L_, pt_b1_, pt_P_);
+        return src;
+    }
+    // Knobs 2 and 3 on level lv (-1: the newest). Not while the last
+    // turn is still being drawn (the page asks again). A level with no
+    // take as played kept can't be shaped (ShapeKind 0). True if moved.
+    KID_SMALL bool ShapePick(int lv)
+    {
+        // (one level: only one left with its take kept; not the first loop alone)
+        if(lvl_count_ == 0 || (lvl_count_ == 1 && sorig_[BufIdx(lvl_mem_[0])] == nullptr)) return false;
+        if(pat_apply_ || shp_fade_mem_ != nullptr || (pat_dirty_ && PatLive())) return false;
+        if(lv < 0 || lv >= lvl_count_) lv = lvl_count_ - 1;
+        int16_t* m = lvl_mem_[lv];
+        if(m == shp_mem_) return false;
+        ShpStash();
+        shp_mem_ = m;
+        const int b = BufIdx(m);
+        const ShpSv& v = ShpSlots()[b];
+        shp_ = sorig_[b] != nullptr ? v.kind : 0;
+        if(shp_ == 0) return true;
+        pat_L_ = v.L; shp_P_ = v.P; shp_n_ = v.n;
+        memcpy(shp_on_, v.on, sizeof(v.on));
+        pat_k2_ = v.k2; pat_swing_ = v.swing; pat_sync_ = v.sync; pat_help_ = v.help;
+        pat_dens_ = v.dens; pat_d3_sub_ = v.sub; pat_at_start_ = v.at_start; pat_dirty_ = v.dirty;
+        ShpPrep(m); // (knob 3's ends, what knob 2 can move)
+        return true;
+    }
+    // A free level buffer holding no level's take (nor a), its place, or -1.
+    KID_SMALL int SpareLvl(const int16_t* a) const
+    {
+        for(int j = lvl_count_; j < kKidLoopLevels; j++)
+        {
+            const int16_t* p = lvl_mem_[j];
+            bool kept = p == a || p == drop_mem_;
+            for(int b = 0; b < kKidLoopBuffers && !kept; b++) kept = sorig_[b] == p;
+            if(!kept) return j;
+        }
+        return -1;
+    }
+    // One for a new layer, or its take: the oldest level with its take
+    // kept lets it go, if need be (it plays on as it sounds).
+    KID_SMALL int16_t* TakeSpare()
+    {
+        for(;;)
+        {
+            const int j = SpareLvl(nullptr);
+            if(j >= 0) return lvl_mem_[j];
+            int i = 0;
+            while(i < lvl_count_ && sorig_[BufIdx(lvl_mem_[i])] == nullptr) i++;
+            if(i >= lvl_count_) return nullptr;
+            sorig_[BufIdx(lvl_mem_[i])] = nullptr;
+        }
+    }
+    KID_SMALL void ShpClear()
+    {
+        for(int b = 0; b < kKidLoopBuffers; b++) sorig_[b] = nullptr;
+        shp_mem_ = nullptr;
+        shp_ = 0;
+    }
     inline float GetDensityLevel() const
     {
         return pat_dhi_ > pat_dlo_ ? ((float)(pat_dens_ - pat_dlo_) + (float)pat_d3_sub_ / (float)kDensClicks) / (float)(pat_dhi_ - pat_dlo_) : 0.f;
@@ -5754,7 +5849,7 @@ public:
         pat_len_lvl_ = m > 1 ? (float)below / (float)(m - 1) : 0.f;
         return m;
     }
-    inline bool CanStepLoopLength() const { return shp_ == 1 && PatLive() && pt_hits_ >= 3 && pat_L_ > 0; }
+    inline bool CanStepLoopLength() const { return shp_ == 1 && beat_orig_ != nullptr && PatLive() && pt_hits_ >= 3 && pat_L_ > 0; }
     inline float GetLoopLengthLevel() const { return pat_len_lvl_; }
     // Main loop: the loop again with the knobs' settings, into a free
     // buffer, swapped in by the ISR at the top of a block (two blocks
@@ -5777,18 +5872,17 @@ public:
         }
         pat_dirty_ = false;
         const bool lay = shp_ == 2;
-        const int k = lay ? lvl_count_ - 1 : 0;
+        // controls-120: the first loop alone is swapped by the ISR (its
+        // length can change); any level with others, here
+        const bool isr = shp_ == 1 && beat_orig_ != nullptr;
+        const int k = isr ? 0 : LvlOf(shp_mem_);
         int16_t* cur = lvl_mem_[k];
-        const int16_t* src = lay ? shp_orig_ : beat_orig_;
-        int j = k + 1;
-        while(j < kKidLoopLevels && (lvl_mem_[j] == src || lvl_mem_[j] == cur)) j++;
-        if(!lay && j >= kKidLoopLevels) return;
-        int16_t* dst = j < kKidLoopLevels ? lvl_mem_[j] : loop_mix_mem_;
+        const int jj = SpareLvl(isr ? beat_orig_ : cur);
+        if(isr && jj < 0) return;
+        int16_t* dst = jj >= 0 ? lvl_mem_[jj] : loop_mix_mem_;
         const size_t o = lay ? loop_start_frame_ * 2 : 0;
         main_busy_ = true;
-        PatSrc(src + o, pat_avail_, lay);
-        if(lay) PatStruck(pat_L_, 0.f, shp_P_, true);
-        else PatStruck(pat_L_, pt_b1_, pt_P_);
+        const int16_t* src = ShpPrep(cur);
         rend_x_ = 0;
         PatRender(dst + o, src + o, pat_avail_, 0xffffffffu, false, lay ? (long)pat_L_ : 0);
         main_busy_ = false;
@@ -5814,16 +5908,20 @@ public:
             pwant_[bd] = sh;
         }
         fx_gen_++;
-        if(lay)
+        if(!isr)
         {
             // a layer: swapped here, the ISR takes it with the next plan
             blen_[bd] = blen_[bc];
             bfold_[bd] = 0;
             bmute_[bd] = 0;
             bexp_[bd] = bexpl_[bd] = 0;
-            if(j < kKidLoopLevels) lvl_mem_[j] = cur;
+            if(jj >= 0) lvl_mem_[jj] = cur;
             else loop_mix_mem_ = cur;
             lvl_mem_[k] = dst;
+            if(k == 0) loop_.mem = dst;
+            sorig_[bd] = sorig_[bc];
+            sorig_[bc] = nullptr;
+            shp_mem_ = dst;
             if(lay_overdub_ == cur) lay_overdub_ = dst;
             mix_done_ = false;
             StartShapeFade(cur, dst);
@@ -6622,16 +6720,34 @@ public:
         if(loop_.Empty() || lvl_count_ == 0 || lay_mask_ == 0) return false;
         if(LoopLocked()) return false; // controls-26: its levels are being written
         if(LoopLayersFull()) return false; // controls-99: no FIFO
+        // (the first loop's new shape not in yet: the ISR takes it within a block)
+#ifdef __arm__
+        for(const uint32_t t0 = daisy::System::GetNow(); pat_apply_;)
+            if(daisy::System::GetNow() - t0 > 5) return false;
+#else
+        if(pat_apply_) return false; // (the host's ISR runs between its steps)
+#endif
         FoldLoopVol();
         RefitLoopLength(); // controls-53: the oldest may have been the longest
         loop_changed_ = true; // a layer: no longer the loop on its key
+        // controls-120: the first loop keeps its take as played (and the
+        // level the knobs were on, its turns) while there's room.
+        if(shp_ == 1 && beat_orig_ != nullptr)
+        {
+            shp_mem_ = lvl_mem_[0];
+            sorig_[BufIdx(shp_mem_)] = beat_orig_;
+        }
+        ShpStash();
         beat_orig_ = nullptr; // controls-40: a layer may need its buffer
-        shp_ = 0; // controls-115: the one below stays as it sounds
+        shp_ = 0;
+        shp_mem_ = nullptr;
         // The ISR writes no overdub until it has the new layer (its old
         // pointer is the layer below, which must stay as it was).
         isr_overdub_mem_ = nullptr;
         // controls-45: the muted layers stay, muted, below the new one.
-        int16_t* nb = lvl_mem_[lvl_count_]; // a free buffer
+        int16_t* nb = TakeSpare(); // a free buffer (controls-120: the oldest kept take may go)
+        for(int j = lvl_count_; j < kKidLoopLevels; j++)
+            if(lvl_mem_[j] == nb) { lvl_mem_[j] = lvl_mem_[lvl_count_]; lvl_mem_[lvl_count_] = nb; }
         // controls-53: the bars it can have; it's written over the
         // longest, folded down to its own length when it closes.
         LayerGrid(&od_bf_, &od_maxbars_);
@@ -6784,9 +6900,8 @@ public:
     // dropped oldest level does; without (a layer only just started,
     // still silent) it goes at once. The last one left empties the loop.
     // False if the looper is busy (saving, loading, a level still fading).
-    bool RemoveNewestLevel(bool fade = true)
+    KID_SMALL bool RemoveNewestLevel(bool fade = true)
     {
-        shp_ = 0; // controls-115: the one below stays as it sounds
         if(loop_.Empty() || lvl_count_ == 0) return false;
         if(fade && LoopLocked()) return false;
         if(lvl_count_ == 1)
@@ -6802,6 +6917,9 @@ public:
         lay_overdub_ = nullptr;
         lvl_count_--;
         int16_t* nw = lvl_mem_[lvl_count_]; // it stays the next free buffer
+        // controls-120: its take as played goes with it; the others keep theirs
+        sorig_[BufIdx(nw)] = nullptr;
+        if(nw == shp_mem_) { shp_ = 0; shp_mem_ = nullptr; }
         if(len_edit_b_ == BufIdx(nw)) { bmute_[len_edit_b_] = 0; len_edit_b_ = -1; }
         if(lay_mask_ & (1u << lvl_count_)) lvl_on_--;
         lay_mask_ = (uint16_t)(lay_mask_ & ~(1u << lvl_count_));
@@ -6830,10 +6948,7 @@ public:
     {
         if(i < 0 || i >= lvl_count_ || loop_.Empty() || LoopLocked()) return false;
         if(loop_state_ == KidLoopState::OVERDUBBING) StopOverdub();
-        // controls-115: an older layer going leaves the newest one's knobs
-        // on it (its take as played moves down with it).
-        const int n0 = lvl_count_;
-        const bool keep = shp_ == 2 && i + 1 < n0 && n0 < kKidLoopLevels && lvl_mem_[n0] == shp_orig_;
+        // controls-120: each level keeps its take as played and its knobs
         if(lvl_count_ > 1)
         {
             int16_t* m = lvl_mem_[i];
@@ -6845,17 +6960,7 @@ public:
             lay_mask_ = (uint16_t)(lo | (hi << i) | (bit << (lvl_count_ - 1)));
             loop_.mem = lvl_mem_[0];
         }
-        const uint8_t k = shp_;
-        if(!RemoveNewestLevel(true)) return false;
-        if(keep && lvl_count_ + 1 == n0)
-        {
-            int16_t* t = lvl_mem_[lvl_count_]; // the one fading out
-            lvl_mem_[lvl_count_] = lvl_mem_[n0];
-            lvl_mem_[n0] = t;
-            lay_overdub_ = lvl_mem_[lvl_count_ - 1];
-            shp_ = k;
-        }
-        return true;
+        return RemoveNewestLevel(true);
     }
     // Main loop: once the dropped level has faded (a few blocks past its
     // 10 ms glide), the ISR lets go of it.
@@ -7460,11 +7565,14 @@ public:
         // played in the free buffer above it, for knobs 2 and 3, and plays
         // tidied (as the first loop does). In place of controls-59's
         // auto-align.
+        // controls-120: as the others keep theirs, the oldest letting go first
+        ShpStash();
         shp_ = 0;
+        shp_mem_ = nullptr;
         const int nl = lay_on_n_ > kOnsetMax ? kOnsetMax : (int)lay_on_n_;
-        if(L > 0 && nl > 0 && lvl_count_ < kKidLoopLevels && lvl_mem_[lvl_count_ - 1] == lay_overdub_)
+        int16_t* o = nullptr;
+        if(L > 0 && nl > 0 && lvl_mem_[lvl_count_ - 1] == lay_overdub_ && (o = TakeSpare()) != nullptr)
         {
-            int16_t* o = lvl_mem_[lvl_count_];
             memcpy(o + loop_start_frame_ * 2, lay_overdub_ + loop_start_frame_ * 2, L * 4);
             // its hits, in order round it, a chord (60 ms) once
             int n = 0;
@@ -7481,7 +7589,8 @@ public:
                 if(m == 0 || shp_on_[i] >= shp_on_[m - 1] + ch) shp_on_[m++] = shp_on_[i];
             shp_n_ = m;
             shp_P_ = (float)(loop_bf_ > 0 ? loop_bf_ : (size_t)(sr_ * .6f));
-            shp_orig_ = o;
+            sorig_[b] = o;
+            shp_mem_ = lay_overdub_;
             shp_ = 2;
             pat_L_ = (uint32_t)L;
             pat_at_start_ = true; pat_help_ = .5f; pat_k2_ = 0.f; pat_swing_ = 0.f; pat_sync_ = 0.f;
@@ -10457,7 +10566,7 @@ public:
         reopen_idx_ = 0;
         reopen_frames_ = 0;
         reopen_active_ = true;
-        shp_ = 0;            // controls-115: a loop brought back keeps no take as played,
+        ShpClear();          // controls-115: a loop brought back keeps no take as played,
     }
     // controls-53: each reopened level's own length (older files: the loop's).
     KID_SMALL void ReopenLayerLengths(const KidLayerFileHeader& h)
@@ -15083,7 +15192,7 @@ private:
     }
     KID_SMALL void ResetLoopLevels()
     {
-        shp_ = 0;
+        ShpClear();
         loop_pad_ = -1; // a new loop (or none): on no key yet
         loop_lslot_ = -1; // controls-89: nor in a loop slot
         for(int i = 0; i <= kKidLoopLevels; i++)
@@ -15319,7 +15428,13 @@ private:
     // controls-115: what knobs 2 and 3 shape: 0 nothing, 1 the first loop
     // (beat_orig_), 2 the newest layer (its take as played, its hits).
     uint8_t shp_ = 0;
-    int16_t* shp_orig_ = nullptr;
+    // controls-120 (Steve Dec 31: "now i'm wanting to edit beat on old
+    // layer", "Add it, build 120"): each level's take as played, kept in a
+    // free level buffer (by the level's buffer), and the level the knobs
+    // are on now (its buffer; its turns are the pat_ values, the others'
+    // wait in ShpSlots).
+    int16_t* sorig_[kKidLoopBuffers] = {};
+    int16_t* shp_mem_ = nullptr;
     uint32_t shp_on_[kOnsetMax];
     int shp_n_ = 0;
     float shp_P_ = 0.f;

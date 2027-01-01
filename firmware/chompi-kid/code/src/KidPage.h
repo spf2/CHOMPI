@@ -1165,6 +1165,7 @@ namespace chompi
                 // the first loop); nothing else switches them. Blue held with an
                 // older layer picked, or a loop that can't be shaped: amber.
                 if(loop_held_) loop_peeled_ = true;
+                if(engine_->ShapeKind() != 0 && engine_->ShapeLevel() != ShapeWant()) return true; // (still moving to the one picked)
                 if(!LoopShapes())
                 {
                     Nope(encoderID + 1, true);
@@ -2416,7 +2417,7 @@ namespace chompi
             for(int s = 0; s < n; s++)
             {
                 if(!glide_k_[k]) break;
-                if(!LoopKnobs() || !LoopShapes()) { glide_k_[k] = false; continue; }
+                if(!LoopKnobs() || engine_->ShapeKind() == 0) { glide_k_[k] = false; continue; } // (controls-120: on the level it started on)
                 if(k == 1)
                 {
                     const float p = engine_->GetKnob2();
@@ -2477,6 +2478,9 @@ namespace chompi
                 sel_layer_ = -1;
                 SyncVolumeKnob();
             }
+            // controls-120: knobs 2 and 3 go to the layer picked, or back
+            // to the newest (once a reset's slide home is done)
+            if(!glide_k_[1] && !glide_k_[2]) engine_->ShapePick(ShapeWant());
 
             // ---- controls-80: a yellow tap waiting for a busy loop ----
             if(yellow_pending_)
@@ -4246,12 +4250,15 @@ namespace chompi
         {
             return engine_->IsLoopPlaying() && !engine_->IsLoopStopping() && !engine_->IsLoopSilent(); // a blue tap: off it at once
         }
-        // ...and they can shape it: the newest layer (or the first loop),
-        // not an older layer picked under held blue.
-        bool LoopShapes() const
+        // ...and they can shape it: the newest layer (or the first loop).
+        // controls-120 (Steve Dec 31: "now i'm wanting to edit beat on old
+        // layer", "Add it, build 120"): or the layer picked under held
+        // blue, while its take as played is kept (five levels all keep
+        // theirs; past that the oldest let go first).
+        __attribute__((noinline)) int ShapeWant() const { return LayerPicked() ? sel_layer_ : engine_->GetLoopLayerCount() - 1; }
+        __attribute__((noinline)) bool LoopShapes() const
         {
-            if(engine_->ShapeKind() == 0) return false;
-            return !loop_held_ || !LayerPicked() || sel_layer_ == engine_->GetLoopLayerCount() - 1;
+            return engine_->ShapeKind() != 0 && engine_->ShapeLevel() == ShapeWant();
         }
         int TrimLayer() const
         {
