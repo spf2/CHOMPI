@@ -126,6 +126,12 @@ static constexpr size_t kKidMarkCap       = 4096;
 // The buffers with a note reading: the keys, CHOMPI's and (controls-121)
 // the dry take's.
 static constexpr size_t kKidTuneBufs      = kKidNumSlots + 2;
+// controls-121: the live reading's room (KidEngine::SetStreamMem): two
+// floats a hiss block, one a note window, and one window of audio.
+static constexpr size_t kKidStreamBlocks  = 1400;
+static constexpr size_t kKidStreamWins    = kKidSlotFrames / 2048 + 1;
+static constexpr size_t kKidStreamFloats  = kKidStreamBlocks * 2 + kKidStreamWins * 2;
+static constexpr size_t kKidStreamRing    = 16384; // frames (8 note windows), a power of 2
 static constexpr uint32_t kKidMarkVoiced  = 0x80000000u;
 static constexpr uint32_t kKidMarkMute    = 0x40000000u; // a lip smack: no grain
 static constexpr uint32_t kKidMarkLvl     = 0x0FF00000u; // its level, while worked out
@@ -798,6 +804,11 @@ static constexpr size_t kKidRevClearPart = 4096;
 #define KID_SMALL __attribute__((noinline, optimize("Os")))
 // controls-114: main-loop work (no audio) built for size, to make room.
 #define KID_OS __attribute__((optimize("Os")))
+#if defined(__clang__)
+#define KID_NOCLONE
+#else
+#define KID_NOCLONE __attribute__((noclone))
+#endif
 
 class KidEngine
 {
@@ -2022,6 +2033,7 @@ public:
         MipDrop(&temp_); // controls-105
         temp_.Clear();
         TempUnalias(false);
+        st_on_ = st_ok_ = false; // controls-121
     }
     // A key's audio is about to change: CHOMPI takes its own copy first.
     inline void SlotWillChange(int s)
@@ -2675,6 +2687,7 @@ public:
             record_source_ = source;
             rec_env_target_ = 1.f; // keep rec_env_: it is mid-recording
             LiveReset();
+            StreamStart(); // controls-121
             recording_ = true;
             return;
         }
@@ -2701,6 +2714,7 @@ public:
         rec_env_target_ = 1.f;
         rec_env_ = 0.f;
         LiveReset();
+        StreamStart(); // controls-121
         recording_ = true;
     }
     void StopTempRecord()
@@ -2728,6 +2742,7 @@ public:
             CleanHiss();   // controls-67
             RunPitchDetect(); // YIN, on the sound auto-trim just found
             MarkTakeNote();
+            FinishTakeReading(); // controls-121
         }
     }
     // controls-67 (Steve Dec 15, "Add the filter"): the CHOMPI mic's own
@@ -2743,44 +2758,237 @@ public:
         TempUnalias(true); // controls-90
         MipDrop(&temp_);   // controls-105: writes CHOMPI's audio in place
         const size_t len = temp_.Length(), blk = 512, nb = len / blk;
-        if(record_source_ != KidRecordSource::MIC || nb < 2 || nb > 1400) return;
+        const bool clean = record_source_ == KidRecordSource::MIC && nb >= 2 && nb <= kHissMaxBlocks;
+        StreamSeal(clean); // controls-121: before its audio changes
+        if(!clean) return;
         int16_t* m = temp_.mem;
-        const float a = .324f;          // one pole at 3 kHz
+        HissState s0;
+        HissRun(m, nullptr, 0, len, nb, trim_peaks_, s0, false);
+        // Open a block early, close over ~50 ms.
+        for(size_t k = 1; k < nb; k++) trim_peaks_[k] = fmaxf(trim_peaks_[k], trim_peaks_[k - 1] * .8f);
+        for(size_t k = nb - 1; k > 0; k--) trim_peaks_[k - 1] = fmaxf(trim_peaks_[k - 1], trim_peaks_[k] * .5f);
+        // controls-121: the reading made while it recorded used these.
+        for(size_t k = 0; k < st_nq_ && st_ok_; k++)
+            if(trim_peaks_[k] != st_q_[k]) st_ok_ = false;
+        HissState s1;
+        s1.gp = trim_peaks_[0];
+        HissRun(m, m, 0, len, nb, trim_peaks_, s1, true);
+    }
+    // controls-121: one pass of the hiss cleaning over frames [f0, f1) of
+    // a mic take (the left channel): the first (out false) measures each
+    // block's highs into g; the second writes the cleaned frames to dst
+    // (frame f at dst[(f - doff) * 2]), gated by g. The state carries
+    // from one call to the next, so a take cleaned a piece at a time as
+    // it records comes out the same as one cleaned whole.
+    static constexpr size_t kHissMaxBlocks = 1400;
+    struct HissState { float l1 = 0.f, l2 = 0.f, h1 = 0.f, h2 = 0.f, e = 0.f, gp = 0.f; };
+    KID_SMALL KID_NOCLONE static void HissRun(const int16_t* src, int16_t* dst, size_t f0, size_t f1,
+                                              size_t nb, float* g, HissState& s, bool out, size_t doff = 0)
+    {
+        const size_t blk = 512;
+        const float a = .324f;                 // one pole at 3 kHz
         const float thr = 512.f * 27.f * 27.f; // 6x the mic's hiss, over a block
-        for(int pass = 0; pass < 2; pass++)
+        for(size_t f = f0; f < f1; f++)
         {
-            float l1 = 0.f, l2 = 0.f, h1 = 0.f, h2 = 0.f, e = 0.f, gp = trim_peaks_[0];
-            for(size_t f = 0; f < len; f++)
+            const size_t b = f / blk < nb ? f / blk : nb - 1;
+            const float x = src[f * 2];
+            s.l1 += a * (x - s.l1);
+            s.l2 += a * (s.l1 - s.l2);
+            const float hi = x - s.l2;
+            if(!out)
             {
-                const size_t b = f / blk < nb ? f / blk : nb - 1;
-                const float x = m[f * 2];
-                l1 += a * (x - l1);
-                l2 += a * (l1 - l2);
-                const float hi = x - l2;
-                if(pass == 0)
+                s.h1 += a * (hi - s.h1);
+                const float d1 = hi - s.h1;
+                s.h2 += a * (d1 - s.h2);
+                s.e += (d1 - s.h2) * (d1 - s.h2);
+                if(f % blk == blk - 1 && f / blk < nb)
                 {
-                    h1 += a * (hi - h1);
-                    const float d1 = hi - h1;
-                    h2 += a * (d1 - h2);
-                    e += (d1 - h2) * (d1 - h2);
-                    if(f % blk == blk - 1 && f / blk < nb)
-                    {
-                        trim_peaks_[b] = e < thr ? e / thr : 1.f; // (level/thr)^2: 1:3 below
-                        e = 0.f;
-                    }
-                }
-                else
-                {
-                    gp += (trim_peaks_[b] - gp) * .002f; // ~10 ms glide
-                    m[f * 2] = m[f * 2 + 1] = (int16_t)daisysp::fclamp(l2 + gp * hi, -32768.f, 32767.f);
+                    g[b] = s.e < thr ? s.e / thr : 1.f; // (level/thr)^2: 1:3 below
+                    s.e = 0.f;
                 }
             }
-            if(pass == 0) // open a block early, close over ~50 ms
+            else
             {
-                for(size_t k = 1; k < nb; k++) trim_peaks_[k] = fmaxf(trim_peaks_[k], trim_peaks_[k - 1] * .8f);
-                for(size_t k = nb - 1; k > 0; k--) trim_peaks_[k - 1] = fmaxf(trim_peaks_[k - 1], trim_peaks_[k] * .5f);
+                s.gp += (g[b] - s.gp) * .002f; // ~10 ms glide
+                int16_t* d = dst + (f - doff) * 2;
+                d[0] = d[1] = (int16_t)daisysp::fclamp(s.l2 + s.gp * hi, -32768.f, 32767.f);
             }
         }
+    }
+    // One note window's reading (the job's and the live reading's alike).
+    KID_SMALL KID_NOCLONE float TuneWin(const int16_t* mem, size_t ws)
+    {
+        return KidTuneWindow(mem, ws, sr_, yin_win_, yin_cmnd_);
+    }
+
+    // controls-121 (Steve Jan 1, "Fix all four"): a take's note windows
+    // are read while it records, from its audio as the hiss cleaning will
+    // leave it (cleaned here a piece at a time, into a window's room only:
+    // the take itself is cleaned as before once it closes). So a key
+    // played the moment it closes, or a sung take's autotune, no longer
+    // waits for them. Only what the close can't change is read: not the
+    // last 90 ms (a hands-free take's stop click is cut there), and a
+    // block's hiss gate only once no later block can open it. At the close
+    // the take's audio and gates are checked against what was read; if
+    // anything differs (or there is no room), the windows are read after,
+    // as before. The keys' readings wait while a take records.
+    static constexpr size_t kStreamMargin = 4096;
+    // Its pitch marks follow (MarkStep, on the notes as they are so far,
+    // from the last 8 windows' cleaned audio kept in a ring), as far as
+    // the notes and audio are settled; at the close, if the notes came out
+    // the same, the marks carry on from there.
+    void SetStreamMem(float* f /* kKidStreamFloats */, int16_t* ring /* kKidStreamRing * 2 */)
+    {
+        static_assert(kKidStreamBlocks == kHissMaxBlocks && kKidStreamWins == kTuneMaxWin
+                      && kKidStreamRing % kTuneWinFrames == 0
+                      && (kKidStreamRing & (kKidStreamRing - 1)) == 0, "stream room");
+        st_p_ = f; st_q_ = f + kKidStreamBlocks; st_raw_ = f + 2 * kKidStreamBlocks;
+        st_shp_ = st_raw_ + kKidStreamWins; st_ring_ = ring;
+    }
+    void StreamStart()
+    {
+        st_on_ = st_p_ != nullptr;
+        st_ok_ = false;
+        st_mic_ = record_source_ == KidRecordSource::MIC;
+        st_f0_ = st_f1_ = st_hf_ = 0;
+        st_pk_ = st_nq_ = st_nw_ = 0;
+        st_hash_ = 2166136261u;
+        st_h0_ = HissState();
+        st_h1_ = HissState();
+        st_fw_ = 0;
+        st_mk_on_ = st_on_ && temp_.marks != nullptr;
+        st_mk_at_ = temp_.marks;
+        st_mk_cur_ = 0; st_mk_lm_ = -1; st_mk_lv_ = false; st_mk_n_ = 0;
+        // The marks below use the job's note table: a key's reading under
+        // way starts over once the take has closed.
+        if(st_on_) { tune_buf_ = nullptr; tune_mk_on_ = false; }
+    }
+    // The windows so far shaped as the close will shape them (a copy: the
+    // shaping changes them): how many are settled.
+    KID_SMALL void StreamShape()
+    {
+        for(size_t w = 0; w < st_nw_; w++) st_shp_[w] = st_raw_[w];
+        st_fw_ = (size_t)TuneShape(st_shp_, (int)st_nw_, false, [](int, int, float, int) {});
+    }
+    // A few of the take's pitch marks, where its notes and audio are settled.
+    KID_SMALL void StreamMarks()
+    {
+        if(!st_mk_on_ || st_fw_ == 0) return;
+        const int64_t wr = (int64_t)(st_nw_ * kTuneWinFrames); // read (cleaned) so far
+        int64_t lim = (int64_t)(st_fw_ * kTuneWinFrames);
+        if(lim > wr) lim = wr;
+        tune_mk_cur_ = st_mk_cur_; tune_mk_lm_ = st_mk_lm_; tune_mk_lv_ = st_mk_lv_; tune_mk_n_ = st_mk_n_;
+        mk_notes_ = st_shp_;
+        mk_ring_ = st_mic_ ? st_ring_ : nullptr;
+        mk_lim_ = lim;
+        mk_lo_ = st_mic_ ? wr - (int64_t)kKidStreamRing : INT64_MIN;
+        const size_t nw = tune_nw_;
+        tune_nw_ = st_nw_; // (its windows so far; the marks stop short of them)
+        const bool done = MarkStep(temp_);
+        tune_nw_ = nw;
+        mk_notes_ = nullptr; mk_ring_ = nullptr;
+        st_mk_cur_ = tune_mk_cur_; st_mk_lm_ = tune_mk_lm_; st_mk_lv_ = tune_mk_lv_; st_mk_n_ = tune_mk_n_;
+        if(done) st_mk_on_ = false;
+    }
+    // controls-121: with its reading done as it recorded, what's left (the
+    // last windows and marks, its grains' level) is done as it closes,
+    // before a key can play it: a key played the moment it closes sounds as
+    // it will from then on. A few passes' worth at most; anything more
+    // (the reading couldn't keep up) carries on a pass at a time.
+    bool TempReadingPending() const
+    {
+        return tune_buf_ == &temp_ || gm_buf_ == &temp_
+               || (TuneWants(temp_, temp_meta_, true) && !TuneFresh(temp_, temp_meta_));
+    }
+    KID_SMALL void FinishTakeReading()
+    {
+        if(!st_ok_ || st_gen_ != temp_.gen) return;
+        for(int i = 0; i < 32 && TempReadingPending(); i++) PollTune();
+    }
+    // At the marks' start: do the ones read as it recorded still hold?
+    bool StreamMarksFit(const KidBuffer& b) const
+    {
+        if(!st_ok_ || &b != &temp_ || b.gen != st_gen_ || b.Length() != st_len_
+           || b.marks != st_mk_at_ || st_fw_ > tune_nw_ || st_mk_n_ == 0)
+            return false;
+        for(size_t w = 0; w < st_fw_; w++)
+            if(!(tune_m_[w] == st_shp_[w])) return false;
+        return true;
+    }
+    KID_SMALL static uint32_t StreamHash(uint32_t h, const int16_t* m, size_t f0, size_t f1)
+    {
+        for(size_t i = f0 * 2; i < f1 * 2; i++) h = (h ^ (uint16_t)m[i]) * 16777619u;
+        return h;
+    }
+    KID_SMALL void StreamStep()
+    {
+        if(lt_spill_) { st_on_ = false; return; }
+        const size_t len = temp_.length_frames;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        StreamMarks(); // (first: the ring moves on with each window)
+        if(len <= kStreamMargin || st_nw_ >= kTuneMaxWin) return;
+        const size_t lim = len - kStreamMargin;
+        const size_t ws = st_nw_ * kTuneWinFrames, we = ws + kTuneWinFrames;
+        if(!st_mic_)
+        {
+            if(we > lim) return;
+            if(we > st_hf_) { st_hash_ = StreamHash(st_hash_, temp_.mem, st_hf_, we); st_hf_ = we; }
+            st_raw_[st_nw_++] = TuneWin(temp_.mem, ws);
+            StreamShape();
+            return;
+        }
+        // The highs of each block, a piece at a time.
+        const size_t to = lim < st_f0_ + 4096 ? lim : st_f0_ + 4096;
+        if(to > st_f0_)
+        {
+            st_hash_ = StreamHash(st_hash_, temp_.mem, st_hf_, to);
+            st_hf_ = to;
+            HissRun(temp_.mem, nullptr, st_f0_, to, kHissMaxBlocks, st_p_, st_h0_, false);
+            st_f0_ = to;
+            size_t kn = st_f0_ / 512;
+            if(kn > kHissMaxBlocks) kn = kHissMaxBlocks;
+            for(; st_pk_ < kn; st_pk_++)
+                if(st_pk_ > 0) st_p_[st_pk_] = fmaxf(st_p_[st_pk_], st_p_[st_pk_ - 1] * .8f);
+        }
+        // The gates no later block can raise: each is open at least as far
+        // as any later block could open it (halving a block, 1 at most).
+        const size_t kn = st_pk_;
+        if(kn > st_nq_)
+        {
+            st_q_[kn - 1] = st_p_[kn - 1];
+            for(size_t k = kn - 1; k > st_nq_; k--) st_q_[k - 1] = fmaxf(st_p_[k - 1], st_q_[k] * .5f);
+            while(st_nq_ < kn)
+            {
+                const size_t d = kn - st_nq_;
+                if(st_q_[st_nq_] < ldexpf(1.f, -(int)(d < 126 ? d : 126))) break;
+                st_nq_++;
+            }
+        }
+        // The next window, once its blocks' gates are settled (cleaned into
+        // the ring, where the marks read it).
+        if(st_nq_ * 512 < we) return;
+        if(st_f1_ == 0) st_h1_.gp = st_q_[0];
+        const size_t at = ws & (kKidStreamRing - 1);
+        HissRun(temp_.mem, st_ring_, ws, we, kHissMaxBlocks, st_q_, st_h1_, true, ws - at);
+        st_f1_ = we;
+        st_raw_[st_nw_++] = TuneWin(st_ring_ + at * 2, 0);
+        StreamShape();
+    }
+    // At the close (before the audio changes): is what was read still so?
+    KID_SMALL void StreamSeal(bool clean)
+    {
+        st_ok_ = false;
+        if(!st_on_) return;
+        st_on_ = false;
+        const size_t len = temp_.Length();
+        if(st_mic_ != clean || st_hf_ > len || st_nw_ == 0
+           || StreamHash(2166136261u, temp_.mem, 0, st_hf_) != st_hash_)
+            return;
+        st_ok_ = true;
+        st_len_ = len;
+        st_gen_ = temp_.gen;
+        // CHOMPI's take reads first: a key's reading under way starts over.
+        if(tune_buf_ != nullptr && tune_buf_ != &temp_) tune_buf_ = nullptr;
     }
     // Main loop: run a deferred auto-trim (set when the temp buffer filled
     // mid-record in the ISR, where RunAutoTrim must never run).
@@ -2830,6 +3038,7 @@ public:
                 CleanHiss();
                 RunPitchDetect();
                 MarkTakeNote();
+                FinishTakeReading(); // controls-121
                 main_busy_ = false;
             }
         }
@@ -2994,6 +3203,7 @@ public:
         // first read a single note's pitch marks; "Build 110"): no note
         // reading while a save goes to the card; it carries on after.
         if(store_active_) return;
+        if(recording_ && st_on_) { StreamStep(); return; } // controls-121
         if(gm_buf_ != nullptr && tune_buf_ == nullptr)
         {
             GmStep(*gm_buf_);
@@ -3036,6 +3246,12 @@ public:
             const size_t len = pick->Length();
             tune_nw_ = (len - kTuneWinFrames) / kTuneWinFrames + 1;
             if(tune_nw_ > kTuneMaxWin) tune_nw_ = kTuneMaxWin;
+            // controls-121: the windows read while it recorded.
+            if(pick == &temp_ && st_ok_ && temp_.gen == st_gen_ && len == st_len_)
+            {
+                tune_w_ = st_nw_ < tune_nw_ ? st_nw_ : tune_nw_;
+                for(size_t w = 0; w < tune_w_; w++) tune_m_[w] = st_raw_[w];
+            }
             return;
         }
         KidBuffer& b = *tune_buf_;
@@ -3050,7 +3266,7 @@ public:
         {
             const size_t ws = tune_w_ * kTuneWinFrames;
             tune_m_[tune_w_] = ws + kTuneWinFrames <= b.Length()
-                                   ? KidTuneWindow(b.mem, ws, sr_, yin_win_, yin_cmnd_) : 0.f;
+                                   ? TuneWin(b.mem, ws) : 0.f;
             tune_w_++;
             return;
         }
@@ -3112,6 +3328,11 @@ public:
                 tune_mk_lm_ = -1;
                 tune_mk_lv_ = false;
                 tune_mk_n_ = 0;
+                if(StreamMarksFit(b)) // controls-121: the ones read as it recorded
+                {
+                    tune_mk_cur_ = st_mk_cur_; tune_mk_lm_ = st_mk_lm_;
+                    tune_mk_lv_ = st_mk_lv_; tune_mk_n_ = st_mk_n_;
+                }
                 return;
             }
         }
@@ -3377,10 +3598,13 @@ public:
     inline float MarkMono(const KidBuffer& b, int64_t f) const
     {
         if(f < 0 || f >= (int64_t)b.Length()) return 0.f;
-        return (float)b.mem[f * 2] + (float)b.mem[f * 2 + 1];
+        const int16_t* m = b.mem;
+        if(mk_ring_ != nullptr) { m = mk_ring_; f &= (int64_t)kKidStreamRing - 1; } // controls-121
+        return (float)m[f * 2] + (float)m[f * 2 + 1];
     }
-    bool MarkStep(KidBuffer& b)
+    __attribute__((noinline)) KID_NOCLONE bool MarkStep(KidBuffer& b)
     {
+        const float* nm = mk_notes_ != nullptr ? mk_notes_ : tune_m_; // controls-121
         const int64_t len = (int64_t)b.Length();
         int work = 0; // multiply-adds this pass (about a millisecond's worth)
         for(int it = 0; it < 64 && work < 200000; it++)
@@ -3389,7 +3613,18 @@ public:
                 return true;
             size_t w = (size_t)tune_mk_cur_ / kTuneWinFrames;
             if(w >= tune_nw_) w = tune_nw_ - 1;
-            const float note = tune_m_[w];
+            const float note = nm[w];
+            if(mk_notes_ != nullptr)
+            {
+                // controls-121: while it records, only where all this mark
+                // reads is settled (and still in the ring).
+                const int64_t reach = note > 0.f
+                    ? 2 * (int64_t)(sr_ / (440.f * powf(2.f, (note - 69.f) / 12.f))) + 4
+                    : (int64_t)kKidMarkUnv + 1;
+                const int64_t base = tune_mk_lm_ >= 0 ? tune_mk_lm_ : tune_mk_cur_;
+                if(tune_mk_cur_ + reach > mk_lim_ || (note > 0.f && base - reach < mk_lo_))
+                    return false;
+            }
             int64_t mark;
             bool voiced = false;
             if(note > 0.f)
@@ -14945,6 +15180,24 @@ private:
     uint32_t dry_restore_count_ = 0;
     bool dry_stashed_ = false, dry_write_pending_ = false, dry_writing_ = false, dry_loading_ = false;
     bool dry_read_ = false;   // controls-121: the loaded dry take is being read
+    // controls-121: the live reading of a take (StreamStep).
+    float* st_p_ = nullptr;   // each block's highs, opened early (kHissMaxBlocks)
+    float* st_q_ = nullptr;   // each block's gate, settled up to st_nq_
+    float* st_raw_ = nullptr; // each window's note (kTuneMaxWin)
+    float* st_shp_ = nullptr; // the windows shaped so far (kTuneMaxWin)
+    int16_t* st_ring_ = nullptr; // the last kKidStreamRing frames cleaned
+    size_t st_fw_ = 0;          // windows settled in st_shp_
+    bool st_mk_on_ = false, st_mk_lv_ = false;
+    const uint32_t* st_mk_at_ = nullptr;
+    int64_t st_mk_cur_ = 0, st_mk_lm_ = -1;
+    uint32_t st_mk_n_ = 0;
+    const float* mk_notes_ = nullptr; // MarkStep on the live reading
+    const int16_t* mk_ring_ = nullptr;
+    int64_t mk_lim_ = 0, mk_lo_ = 0;
+    bool st_on_ = false, st_ok_ = false, st_mic_ = false;
+    size_t st_f0_ = 0, st_f1_ = 0, st_hf_ = 0, st_pk_ = 0, st_nq_ = 0, st_nw_ = 0, st_len_ = 0;
+    uint32_t st_hash_ = 0, st_gen_ = 0;
+    HissState st_h0_, st_h1_;
     KidSlotMeta dry_rmeta_;   // its pitch, for the reading
     alignas(32) FIL dry_file_;
     KidDryChunk dry_chunk_;

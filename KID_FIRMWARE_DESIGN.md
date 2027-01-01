@@ -240,6 +240,15 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-121: a new sound plays right at once
+
+Steve Jan 1: "did we ever work out why guitar samples changed", then "Fix all four". Four places played a sound on tape (the whole sound sped up or slowed down) or off its note for a moment while a reading of it ran:
+
+- A fresh take: its note windows, pitch marks and grain level are read while it records (a 64 KB copy of the mic in D2 memory, so the reading sees the same cleaned sound as the close does), and finished in the close itself, so a key played the moment CHOMPI is let go plays from grains, at its level, in tune. The settled take is the same to the bit as reading it after (tested on plucked, sung, bell, short, hands-free, line-in, trimmed and knocked-start takes, and with a slow main loop). A take past 7 s lands from the card and is read after, as before. The close does about a third more work in that one pass.
+- A key played within a redraw of the close started at 1x and jumped to its tuned note; the close is now caught before any button.
+- A sung take's key started at 1x and slid to its note over about 150 ms; it now starts on it (a note already sounding crossfades, 10 ms).
+- A knob 4 effect recall and a save no longer read the sound again (9624088).
+
 ### controls-120: a recalled key plays; a reset slides home; a first recall sounds like itself
 
 Steve, Dec 31: "when you recall a key it should play lit", "yes play it"; "also shouldn't flash blue on restore. just white."; "guitar sounds heavily processed until i play a chord; then it changes", "didn't happen second time"; "also pushing knob2,3 to reset causes a jerky halt in the playing".

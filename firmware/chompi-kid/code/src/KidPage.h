@@ -214,10 +214,7 @@ namespace chompi
             // A new sample recording just finished (CHOMPI released, or
             // the temp buffer filled): start it from a clean state.
             const bool rec = engine_->IsRecording();
-            if(rec && !prev_temp_recording_)
-                loop_picked_ = false; // a new sound: the knobs leave the loop
-            if(prev_temp_recording_ && !rec && engine_->TempWaiting())
-                ResetForNewSample();
+            CatchNewSample();
             if(engine_->SongLandedCount() != song_seen_)
             {
                 // controls-38: the song is on CHOMPI, under the knobs.
@@ -288,6 +285,7 @@ namespace chompi
             const bool pressed = (numberOfPresses == 1); // physical press
             const bool released = (numberOfPresses == 0); // physical release
             const uint32_t now = daisy::System::GetNow();
+            CatchNewSample(); // controls-121
 
             // ---- CHOMPI key (KEY_26) ----
             // Ignore CHOMPI while the boot animation is still running.
@@ -402,6 +400,7 @@ namespace chompi
                         // hold (walkie-talkie), or the tap that stops a
                         // hands-free take.
                         engine_->StopTempRecord();
+                        CatchNewSample(); // controls-121
                     }
                     else if(now - chompi_press_time_ >= kShortTakeMs
                             && now - chompi_press_time_ < kChompiHoldMs
@@ -3230,6 +3229,20 @@ namespace chompi
         // New sample (the temp): knob 1 speed back to 1x (forward). Knob
         // 1 is tempo while a loop is armed/recording, so only the speed
         // itself is reset then (its own position), never the tempo.
+        // controls-121 (Steve Jan 1, "Fix all four"): the take's close is
+        // caught here, from the redraw and before any button is handled,
+        // so a key played as the take closes (up to one redraw, 16 ms)
+        // starts on its tuned note, not on 1x with a jump to it.
+        void CatchNewSample()
+        {
+            const bool rec = engine_->IsRecording();
+            if(rec && !prev_temp_recording_)
+                loop_picked_ = false; // a new sound: the knobs leave the loop
+            if(prev_temp_recording_ && !rec && engine_->TempWaiting())
+                ResetForNewSample();
+            prev_temp_recording_ = rec;
+            MaybeAutotune();
+        }
         void ResetForNewSample()
         {
             SetKeysSpeedKnob(.5f);
@@ -3260,7 +3273,12 @@ namespace chompi
             autotune_pending_ = false;
             if(enc_values_[0] != .5f)
                 return; // he already turned knob 1: leave it
+            // controls-121 (Steve Jan 1, "Fix all four"): not a turn, so no
+            // slide: a key played as the take closed was starting at 1x and
+            // sliding to its note over ~150 ms. A note already sounding
+            // crossfades to it (10 ms), as an octave click does.
             SetKeysSpeedKnob(TunedKeysKnob());
+            engine_->SnapSpeed();
         }
         // Knob 1's home for the current sound: the autotuned speed for a
         // pitched sound (a per-key pad then plays its nearest note),

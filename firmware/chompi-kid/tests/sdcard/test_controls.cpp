@@ -23,6 +23,8 @@ static int16_t* test_synth_mem(){ static std::vector<int16_t> m(KidEngine::kSynt
 static int16_t* test_shift_mem(){ static std::vector<int16_t> m((kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains); return m.data(); } // controls-79
 static int8_t* test_note_mem(){ static std::vector<int8_t> m(kKidTuneBufs * kKidTuneSteps, -1); return m.data(); } // controls-80
 static uint32_t* test_mark_mem(){ static std::vector<uint32_t> m(kKidTuneBufs * kKidMarkCap); return m.data(); } // controls-80
+static float* test_stream_mem(){ static std::vector<float> m(kKidStreamFloats); return m.data(); } // controls-121
+static int16_t* test_stream_audio(){ static std::vector<int16_t> m(kKidStreamRing * 2); return m.data(); }
 static int8_t* test_tune_mem(){ static std::vector<int8_t> m(kKidTuneBufs * kKidTuneSteps); return m.data(); } // controls-79
 static void* test_warb_mem(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * (kKidLoopLevels + 1) + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); } // controls-78
 static chompi::InterpolatedDelayLine::AudioSample* test_pad_del(){ static std::vector<chompi::InterpolatedDelayLine::AudioSample> m(kKidPadFxChains * kKidDelayFrames); return m.data(); } // controls-92
@@ -65,6 +67,7 @@ static void Audio(){
     for(size_t i=0;i<BS;i++){ out_peak=fmaxf(out_peak,fabsf(outb[0][i])); line_peak=fmaxf(line_peak,fabsf(outb[2][i])); if(cap) cap->push_back(outb[0][i]); }
   }
 }
+static int g_poll_every = 1; // controls-121: the main loop runs every this many ms
 static int g_render_ms = 0, g_main_hold = 0; static uint32_t g_gen_seen = 0; // a probe's slow main loop: each loop re-render holds it this long
 static void Ms(){
   daisy::System::Now() += 1;
@@ -73,6 +76,7 @@ static void Ms(){
   if(g_render_ms && eng->fx_gen_ != g_gen_seen){ g_gen_seen = eng->fx_gen_; g_main_hold = g_render_ms; }
   const uint32_t now = daisy::System::GetNow();
   if(now - last_draw > 16){ static daisy::UiCanvasDescriptor c; page->Draw(c); last_draw = now; }
+  if(g_poll_every > 1 && now % g_poll_every != 0) return; // controls-121: a slow main loop
   eng->PollSlotLoad(); eng->PollBeginStore(); eng->PollStore(); eng->PollAutoTrim(); eng->PollBeatStrength();
   eng->PollPitchBackfill(); eng->PollSustain(); eng->PollStreams(); eng->PollSaveMeta();
 }
@@ -167,7 +171,7 @@ static void PowerOn(bool perkey){
   delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem()); eng->SetStreamMem(test_stream_mem(), test_stream_audio());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -181,7 +185,7 @@ static void Reboot(bool perkey){
   delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = perkey;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem()); eng->SetStreamMem(test_stream_mem(), test_stream_audio());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   // controls-76: the boot volume is 14 dB under full; the level checks
@@ -1573,7 +1577,7 @@ static void BootFace(){
     delete page; delete eng; eng = NewEng(); page = new KidPage();
     hw.toggle = false; hw.batt_level = lv[i];
     page->Init(eng, &hw);
-    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+    eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem()); eng->SetStreamMem(test_stream_mem(), test_stream_audio());
     eng->BeginSlotLoad();
     Wait(2000);
     const float* e = led_pth[KidPage::kBootEyePthL];
@@ -3527,7 +3531,7 @@ static void Signals42(){
   delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = false; hw.batt_level = Hardware::HIGH;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem()); eng->SetStreamMem(test_stream_mem(), test_stream_audio());
   eng->SetLongMem(lring.data(), lscratch.data());
   eng->SetCardOk(false);
   eng->BeginSlotLoad();
@@ -5938,7 +5942,7 @@ static void Controls83Fixes(){
   delete page; delete eng; eng = NewEng(); page = new KidPage();
   hw.toggle = false;
   page->Init(eng, &hw);
-  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem());
+  eng->Init(48000.f,&rev,del.data(),slots.data(),tmp.data(),loopb.data(),strm.data(),pre.data()); eng->SetLoopEchoMem(ldel.data(), mdel.data(), &lrev); eng->SetAlignMem(alm.data()); eng->SetDryMem(drym.data()); eng->SetWarbMem(test_warb_mem()); eng->SetPadFxMem(test_pad_del(), test_pad_warb(), &test_pad_rev); eng->SetSynthMem(test_synth_mem()); eng->SetShiftMem(test_shift_mem()); eng->SetTuneMem(test_tune_mem()); eng->SetMarkMem(test_mark_mem(), test_note_mem()); eng->SetStreamMem(test_stream_mem(), test_stream_audio());
   eng->SetLongMem(lring.data(), lscratch.data()); eng->SetLiveMem(livering.data());
   eng->BeginSlotLoad();
   int on_sound = 0, loading = 0;
@@ -7296,7 +7300,9 @@ static void Controls111(){
 static void Controls110Save(){
   printf("--- controls-110: a card error on a save ---\n");
   { // No note reading while a save goes to the card (108 read every note take then).
-    PowerOn(false); in_gen=Dark110; in_n=0; Press(CHOMPI); Wait(5500); Release(CHOMPI); in_gen=nullptr; Wait(20);
+    // controls-121: a take is read as it records now, so this reads it
+    // after, as a long take still is.
+    PowerOn(false); eng->SetStreamMem(nullptr, nullptr); in_gen=Dark110; in_n=0; Press(CHOMPI); Wait(5500); Release(CHOMPI); in_gen=nullptr; Wait(20);
     Press(CHOMPI); Wait(40); Release(CHOMPI); Wait(40); const int k=page->PreviewPad();
     const bool reading = !eng->TempGrains();
     Press(Key(k)); int steps=0, moved=0;
@@ -8880,6 +8886,96 @@ static void Controls87Focus(){
   Check(!eng->TempWaiting(), "chromatic: playing a key puts nothing on CHOMPI");
 }
 
+// controls-121 (Steve Jan 1, "Fix all four"): a take's note windows are
+// read while it records. Whatever the take, the settled result (its audio,
+// note reading, pitch marks, grain level and pitch) is the same, to the
+// bit, as when they're read after it closes; and a key played right after
+// the take plays from grains, at the settled level.
+static uint32_t Hash121(uint32_t n){ n ^= n >> 16; n *= 0x7feb352du; n ^= n >> 15; n *= 0x846ca68bu; n ^= n >> 16; return n; }
+static float Nz121(uint64_t n){ return (float)(Hash121((uint32_t)n) >> 8) / 8388608.f - 1.f; }
+// A plucked string: harmonics that fade, the top ones faster, a noisy pick.
+static float Pluck121(uint64_t n){ const float t = n / 48000.f; if(t < .3f) return .002f * Nz121(n); const float u = t - .3f;
+  float v = 0; for(int h = 1; h <= 8; h++) v += expf(-u * (1.2f + .6f * h)) / h * sinf(2 * (float)M_PI * 196.f * h * u * (1 + .0004f * h));
+  return .25f * v + (u < .01f ? .2f * Nz121(n) : 0.f) + .002f * Nz121(n + 7); }
+// Two sung notes, a third apart, breath and vibrato.
+static float Melody121(uint64_t n){ static double ph = 0; if(n == 0) ph = 0;
+  const float t = n / 48000.f; if(t < .3f) return .002f * Nz121(n);
+  const float f = (t < 1.3f ? 262.f : 330.f) * (1 + .006f * sinf(2 * (float)M_PI * 5.5f * t)); ph += 2 * M_PI * f / 48000.0; const float a = t < 2.3f ? .1f : .1f * fmaxf(0.f, 1 - (t - 2.3f) / .1f);
+  return a * (sinf((float)ph) + .5f * sinf(2 * (float)ph) + .25f * sinf(3 * (float)ph)) + .01f * Nz121(n); }
+static float Bell121(uint64_t n){ const float t = n / 48000.f; if(t < .3f) return .002f * Nz121(n); const float u = t - .3f;
+  return .3f * expf(-1.2f * u) * (sinf(2 * (float)M_PI * 523.f * u) + .6f * sinf(2 * (float)M_PI * 1396.f * u) + .4f * sinf(2 * (float)M_PI * 2893.f * u) + .3f * sinf(2 * (float)M_PI * 4410.f * u)) + .002f * Nz121(n); }
+static float Short121(uint64_t n){ const float t = n / 48000.f; return t < .35f || t > .6f ? .002f * Nz121(n) : .3f * sinf(2 * (float)M_PI * 440.f * t) * (1 - (t - .35f) / .25f); }
+// A quick note, then quiet to the end: auto-trim cuts the tail.
+static float Tail121(uint64_t n){ const float t = n / 48000.f; return t > .3f && t < .9f ? Pluck121(n) : .002f * Nz121(n); }
+// A loud knock, then a note: the start is trimmed.
+static float Knock121(uint64_t n){ const float t = n / 48000.f; return t < .02f ? .6f * Nz121(n) : t < .6f ? .002f * Nz121(n) : Pluck121(n - 14400); }
+struct Snap121 { uint32_t audio = 0, tune = 0, note = 0, marks = 0, gm = 0; size_t len = 0; int nmarks = 0, flags = 0; float f0 = 0, cents = 0; bool has_pitch = false;
+  bool operator==(const Snap121& o) const { return audio == o.audio && tune == o.tune && note == o.note && marks == o.marks && gm == o.gm && len == o.len
+      && nmarks == o.nmarks && flags == o.flags && f0 == o.f0 && cents == o.cents && has_pitch == o.has_pitch; } };
+static uint32_t Fnv121(const void* p, size_t n){ const uint8_t* b = (const uint8_t*)p; uint32_t h = 2166136261u; for(size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u; return h; }
+static Snap121 Snapshot121(){
+  const KidBuffer& b = eng->temp_; Snap121 s; s.len = b.Length();
+  s.audio = Fnv121(b.mem, s.len * 4); s.tune = b.tune ? Fnv121(b.tune, kKidTuneSteps) : 0; s.note = b.note ? Fnv121(b.note, kKidTuneSteps) : 0;
+  s.nmarks = b.nmarks; s.marks = b.marks ? Fnv121(b.marks, b.nmarks * 4) : 0; s.gm = Fnv121(b.gm_tab, sizeof b.gm_tab);
+  s.flags = (b.tune_ok ? 1 : 0) | (b.marks_ok ? 2 : 0) | (b.gm_ok ? 4 : 0) | (b.sung ? 8 : 0);
+  s.f0 = eng->temp_meta_.pitch_freq; s.cents = eng->temp_meta_.pitch_cents; s.has_pitch = eng->temp_meta_.has_pitch; return s; }
+enum Take121 { kPluck, kMelody, kBell121, kShort, kHandsFree, kLong, kAgain, kLineIn, kKeyAfter, kSlow, kTail, kKnock, kTakes121 };
+static const char* kTake121Name[kTakes121] = { "a plucked note", "a sung tune", "a bell", "a short take", "a hands-free take", "a take past 7 s",
+  "a take after one thrown away", "a line-in take", "a take with a key played as it closes", "a plucked note, main loop every 10 ms", "a note with quiet after it", "a knock before the note" };
+// Records one take; returns the number of windows read while it recorded.
+// ready: the take's reading (grains, note, level) was done the moment it
+// closed. spd: a key played the moment it closed, its speed then and
+// 300 ms later.
+static bool g_ready121 = false; static float g_spd121[2] = {0, 0};
+static size_t Record121(int k, bool live){
+  sinph = 0; in_amp = 0; bleed = 0; hw.jack_detect.v = k == kLineIn;
+  PowerOn(false);
+  if(!live) eng->SetStreamMem(nullptr, nullptr);
+  if(k != kLong) eng->SetLongMem(nullptr, nullptr);
+  g_poll_every = k == kSlow ? 10 : 1;
+  auto rec = [&](float (*g)(uint64_t), int ms){ in_gen = g; in_n = 0; Press(CHOMPI); Wait(ms); Release(CHOMPI); in_gen = nullptr; };
+  size_t nw = 0;
+  if(k == kHandsFree || k == kLong)
+  {
+    ArmHF(); Wait(500); in_gen = Pluck121; in_n = 0; Wait(k == kLong ? 9000 : 2500);
+    nw = eng->st_nw_; Tap(CHOMPI); in_gen = nullptr;
+  }
+  else
+  {
+    if(k == kAgain){ rec(Melody121, 2600); ClearWaiting(); }
+    float (*g)(uint64_t) = k == kMelody ? Melody121 : k == kBell121 ? Bell121 : k == kShort ? Short121 : k == kTail ? Tail121 : k == kKnock ? Knock121 : Pluck121;
+    const int ms = k == kShort ? 1250 : k == kMelody ? 3600 : 3000;
+    in_gen = g; in_n = 0; Press(CHOMPI); Wait(ms); nw = eng->st_nw_; Release(CHOMPI); in_gen = nullptr;
+    g_ready121 = !eng->TempReadingPending();
+  }
+  if(k == kHandsFree) g_ready121 = !eng->TempReadingPending();
+  if(k == kKeyAfter){ Press(Key(20)); Wait(1); auto spd = [&]{ for(auto& v : eng->voices_) if(v.active && v.key >= 0) return v.speed; return 0.f; };
+    g_spd121[0] = spd(); Wait(300); g_spd121[1] = spd(); Wait(100); Release(Key(20)); }
+  Wait(30000);
+  g_poll_every = 1; hw.jack_detect.v = false;
+  return nw;
+}
+static void Controls121Same(){
+  printf("--- controls-121: a take read while it records, the same to the bit ---\n");
+  for(int k = 0; k < kTakes121; k++)
+  {
+    const size_t nw = Record121(k, true);
+    const bool used = eng->st_ok_;
+    const Snap121 a = Snapshot121();
+    Record121(k, false);
+    const Snap121 b = Snapshot121();
+    printf("  %s: %zu windows read as it recorded (%s), %zu frames, pitch %.2f Hz, %d marks\n", kTake121Name[k], nw, used ? "used" : "not used", a.len, a.f0, a.nmarks);
+    char what[160]; snprintf(what, sizeof what, "%s: the same audio, note reading, marks, level and pitch", kTake121Name[k]); Check(a == b, what);
+    if(k == kPluck || k == kMelody || k == kHandsFree || k == kSlow){ snprintf(what, sizeof what, "%s: its windows were read as it recorded", kTake121Name[k]); Check(used && nw > 10, what); }
+    if(k == kLong){ Check(!used, "a take past 7 s: read after, as before (it lands from the card)"); }
+    if(k == kPluck || k == kMelody || k == kBell121 || k == kShort || k == kHandsFree || k == kSlow || k == kLineIn || k == kAgain || k == kTail || k == kKnock)
+    { Record121(k, true); snprintf(what, sizeof what, "%s: its grains, note and level were ready the moment it closed", kTake121Name[k]); Check(g_ready121, what); }
+    if(k == kKeyAfter)
+    { Record121(k, true); Check(g_spd121[0] > 0 && g_spd121[0] == g_spd121[1], "a key played the moment the take closed starts on its tuned note, no jump");
+      printf("    key speed at once %.4f, 300 ms later %.4f\n", g_spd121[0], g_spd121[1]); }
+  }
+}
+
 int main(){
   if(getenv("FIX94")){ LayerFx(); LoopReverb(); Controls32(); Pause57(); Controls76(); printf(fails? "%d FAILED\n" : "all passed\n", fails); return fails?1:0; }
   if(getenv("PROBE94")){ LoadProbe(); return 0; }
@@ -8896,6 +8992,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY121")){ Controls121Same(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120L")){ Controls120Layers(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120")){ Controls120Layers(); Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -9045,7 +9142,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers(); Controls121Same();
   TapSave();
   Knob1Steps();
   LayerLimit();

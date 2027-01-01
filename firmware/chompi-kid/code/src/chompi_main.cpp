@@ -55,6 +55,7 @@ int16_t DSY_SDRAM_BSS synth_mem[KidEngine::kSynthFrames * 2]; // controls-78: th
 int16_t DSY_SDRAM_BSS shift_mem[(kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains]; // controls-79: layer pitch grain tables
 int8_t DSY_SDRAM_BSS tune_mem[kKidTuneBufs * kKidTuneSteps]; // controls-79: note-by-note tuning
 uint32_t DSY_SDRAM_BSS mark_mem[kKidTuneBufs * kKidMarkCap]; // controls-80: sung takes' pitch marks
+float DSY_SDRAM_BSS tstream_mem[kKidStreamFloats]; // controls-121: a take read as it records
 int8_t DSY_SDRAM_BSS note_mem[kKidTuneBufs * kKidTuneSteps]; // controls-80: their notes, for the keys' lights
 int16_t DSY_SDRAM_BSS dry_mem[kKidSlotFrames * 2]; // controls-63: a sound's dry take, kept or read back
 // controls-38: long takes and the song pass through a 4 s ring on their
@@ -72,6 +73,7 @@ chompi::InterpolatedDelayLine::AudioSample DSY_SDRAM_BSS pad_del_mem[kKidPadFxCh
 #define DSY_D2_BSS __attribute__((section(".d2_bss")))
 alignas(16) uint8_t DSY_D2_BSS pad_warb_mem[sizeof(chompi::Warble) * kKidPadFxChains];
 daisysp::Reverb DSY_D2_BSS pad_reverb;
+int16_t DSY_D2_BSS tstream_ring[kKidStreamRing * 2]; // controls-121: its cleaned audio, the last 8 windows
 // controls-43: the live note's ring (8 KB, read every 100 ms while recording).
 int16_t DSY_DTCMRAM_BSS live_ring_mem[kKidLiveRingFrames];
 
@@ -290,6 +292,7 @@ __attribute__((optimize("Os"))) int main(void)
     engine.SetShiftMem(&shift_mem[0]); // controls-79
     engine.SetTuneMem(&tune_mem[0]);   // controls-79
     engine.SetMarkMem(&mark_mem[0], &note_mem[0]); // controls-80
+    engine.SetStreamMem(&tstream_mem[0], &tstream_ring[0]); // controls-121
     engine.SetLiveMem(&live_ring_mem[0]);
     engine.SetCardOk(card_ok);
 
