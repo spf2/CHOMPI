@@ -8285,6 +8285,15 @@ static void Controls120Reset(){
   printf("  knob 3 from %d: %d ms on the way home; playhead still %d ms\n", d0, mids, stall);
   Check(eng->GetDensity() == 0 && eng->GetDensitySub() == 0 && mids >= 15, "a tap on knob 3 the same, a note at a time");
   Check(stall == 0 && eng->IsLoopPlaying(), "the loop played on the whole time");
+  Turn(1, -300); Wait(400);
+  const float l0 = eng->GetKnob2(); mids = 0;
+  Tap(KNOB2_SW); watch([&]{ const float v = eng->GetKnob2(); return v < 0.f && v > l0; });
+  Turn(2, -20); Wait(400);
+  const int dl = eng->GetDensity(); const int m2 = mids; mids = 0;
+  Press(KNOB3_SW); Wait(60); Release(KNOB3_SW); watch([&]{ return eng->GetDensity() < 0 && eng->GetDensity() > dl; });
+  const int midl = mids; mids = m2;
+  printf("  from the far left: knob 2 from %.2f %d ms, knob 3 from %d %d ms; playhead still %d ms\n", l0, mids, dl, midl, stall);
+  Check(eng->HelpAtStart() && eng->GetDensity() == 0 && mids > 30 && stall == 0, "from the far left too: both slide home, the loop plays on");
 }
 
 // controls-119 (Steve Dec 31: "guitar sustain should ensure volume is high
