@@ -8309,6 +8309,107 @@ static std::vector<float> g_wav122[3];
 static float Wav122a(uint64_t n){ return n < g_wav122[0].size() ? g_wav122[0][n] : 0.f; }
 static float Wav122b(uint64_t n){ return n < g_wav122[1].size() ? g_wav122[1][n] : 0.f; }
 static float Wav122c(uint64_t n){ return n < g_wav122[2].size() ? g_wav122[2][n] : 0.f; }
+#ifdef DBG122
+static std::vector<float> g_sw122;
+static float WavSw122(uint64_t n){ return n < g_sw122.size() ? g_sw122[n] : 0.f; }
+static bool LoadF32(const std::string& f, std::vector<float>& v){ FILE* fp = fopen(f.c_str(), "rb"); if(!fp) return false;
+  fseek(fp, 0, SEEK_END); const long z = ftell(fp); fseek(fp, 0, SEEK_SET); v.resize(z / 4); fread(v.data(), 4, z / 4, fp); fclose(fp); return true; }
+// SWEEP122=dir COMBOS="a,b,c;d,e,f": record three sounds on his keys (8_9, 9_10, 12_13),
+// restart (sounds from the card), play beats, say if a groove comes on and why not
+extern bool g_fail_bad_buffers;
+static void Controls122Sweep(){
+  const std::string dir = getenv("SWEEP122");
+  const int K[3] = {13, 15, 20};
+  struct Beat { const char* nm; std::vector<int> st; std::vector<int> ro; int jit; };
+  std::vector<Beat> beats = {
+    {"rock", {0,2,4,6,8,10,12,14}, {0,2,1,2,0,2,1,2}, 0},
+    {"rock-loose", {0,2,4,6,8,10,12,14}, {0,2,1,2,0,2,1,2}, 45},
+    {"sparse", {0,4,8,10}, {0,1,0,2}, 0},
+    {"sparse-loose", {0,4,8,10}, {0,1,0,2}, 45},
+    {"kid", {0,3,4,8,9,12}, {0,2,1,0,0,1}, 30},
+    {"two-bar", {0,4,6,8,12,16,20,22,24,26,28}, {0,1,2,0,1,0,1,2,0,2,1}, 20},
+    {"boom-bap", {0,4,7,10,12}, {0,1,0,0,1}, 20},
+    {"hats-4", {0,2,4,6,8,10,12,14}, {2,0,2,1,2,0,2,1}, 20},
+  };
+  std::vector<std::vector<std::string>> combos;
+  { std::string c = getenv("COMBOS"); size_t i = 0;
+    while(i < c.size()){ size_t j = c.find(';', i); if(j == std::string::npos) j = c.size(); std::string t = c.substr(i, j - i); std::vector<std::string> v; size_t a = 0;
+      while(a < t.size()){ size_t b = t.find(',', a); if(b == std::string::npos) b = t.size(); v.push_back(t.substr(a, b - a)); a = b + 1; } combos.push_back(v); i = j + 1; } }
+  uint32_t rng = 5;
+  int on = 0, all = 0; int why[8] = {};
+  if(getenv("HIS122")) combos = {{"his8_9", "his9_10", "his12_13"}};
+  for(auto& cb : combos){
+    PowerOn(true);
+    if(getenv("HIS122")){
+      g_fail_bad_buffers = false;
+      PutFile("key_8_9.wav", "/mnt/project-files/uploads/hearth/53080961-4ecd-4a8f-960f-578ff889a92f");
+      PutFile("key_8_9.dry", "/mnt/project-files/uploads/hearth/8f3833ee-e11e-4756-bc51-ba4ad9043205");
+      PutFile("key_9_10.wav", "/mnt/user-data/uploads/e218c1e1-key_9_10.wav");
+      PutFile("key_12_13.wav", "/mnt/user-data/uploads/5ea44d4c-key_12_13.wav");
+      if(!getenv("NOMETA")) PutFile("kid_meta.dat", "/mnt/user-data/uploads/720d3961-kid_meta.dat");
+    } else {
+      for(int k = 0; k < 3; k++){ LoadF32(dir + "/" + cb[k] + ".f32", g_sw122); RecordWith(WavSw122, 1100); KeepOn(K[k]); }
+      ClearWaiting();
+    }
+    for(auto& bt : beats){
+      Reboot(true); Wait(300);
+      if(getenv("HIS122") && &bt == &beats[0]){ for(int k = 0; k < 3; k++){ const auto& m = eng->slot_meta_[K[k]];
+        printf("  key %d: len %.2f s, pitch %d (%.1f Hz, chord %d), vol %.2f, trims %.3f %.3f\n", K[k], eng->slots_[K[k]].Length() / 48000.0, m.has_pitch, m.pitch_freq, m.chord, m.volume, m.start_trim, m.end_trim); } }
+      std::vector<int> at, ks;
+      for(size_t i = 0; i < bt.st.size(); i++){ rng = rng * 1664525u + 1013904223u; const int j = bt.jit ? (int)(rng >> 8) % (2 * bt.jit + 1) - bt.jit : 0;
+        at.push_back(std::max(0, bt.st[i] * 150 + j + (i ? 0 : 0))); ks.push_back(K[bt.ro[i]]); }
+      at[0] = 0;
+      Play122(at, ks);
+      if(!(eng->IsLoopPlaying() && eng->ShapeKind() == 1)){ printf("%-28s %-12s no loop\n", (cb[0]+","+cb[1]+","+cb[2]).c_str(), bt.nm); continue; }
+      eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+      const int gv = eng->pat_grv_, wy = eng->dbg_why_;
+      all++; if(gv >= 0) on++; else why[wy]++;
+      printf("%-30s %-12s pitch %d%d%d why %d grv %2d fit %.2f roles ", (cb[0]+","+cb[1]+","+cb[2]).c_str(), bt.nm,
+        eng->slot_meta_[K[0]].has_pitch, eng->slot_meta_[K[1]].has_pitch, eng->slot_meta_[K[2]].has_pitch, wy, gv, eng->dbg_fit_);
+      for(int i = 0; i < eng->hon_n_; i++) printf("%c", "LBH-"[eng->pat_role_[i]]);
+      // bar 1 at the top of knob 3, tidied: which pad on each 16th (his letters a b c, a dot: none)
+      { const uint32_t L = eng->pat_L_; const float P = eng->pt_P_; const int S = (int)((float)L * 4.f / P + .5f); const float g16 = (float)L / S;
+        const int8_t d0 = eng->pat_dens_; eng->pat_dens_ = eng->pat_dhi_; eng->PatStruck1(L, eng->pt_b1_, P, false, 1);
+        char row[17]; memset(row, '.', 16); row[16] = 0;
+        for(int k = 0; k < eng->st_m_; k++){ const int st = (int)((float)eng->st_at_[k] / g16 + .5f) % S; if(st < 16){ const int h = eng->st_hit_[k]; const int key = eng->psnd_[h] - 48; row[st] = key == K[0] ? 'a' : key == K[1] ? 'b' : 'c'; } }
+        char his[17]; memset(his, '.', 16); his[16] = 0; for(size_t i = 0; i < bt.st.size(); i++) if(bt.st[i] < 16) his[bt.st[i]] = "abc"[bt.ro[i]];
+        printf("  his %s top %s (%d clicks)", his, row, (int)eng->pat_dhi_); eng->pat_dens_ = d0; eng->PatStruck(L, eng->pt_b1_, P); }
+      printf("\n");
+    }
+  }
+  printf("groove on %d of %d; off: chomp %d, tune %d, <3 read %d, too alike %d, no fit %d\n", on, all, why[1], why[3], why[4], why[5], why[6]);
+}
+#endif
+// controls-123 (Steve Jan 1, on his pads 8_9, 9_10, 12_13: "it just hammers
+// our faster beats, but doesn't arrange them"): his own three pads, from the
+// card with his kid_meta.dat, get a groove on plain beats; the top isn't every 16th.
+extern bool g_fail_bad_buffers;
+static void Controls123HisPads(){
+  printf("--- controls-123: his own three pads get a groove ---\n");
+  const char* f[4] = {"/mnt/project-files/uploads/hearth/53080961-4ecd-4a8f-960f-578ff889a92f", "/mnt/user-data/uploads/e218c1e1-key_9_10.wav",
+    "/mnt/user-data/uploads/5ea44d4c-key_12_13.wav", "/mnt/user-data/uploads/720d3961-kid_meta.dat"};
+  for(auto x : f){ FILE* t = fopen(x, "rb"); if(!t){ printf("  (his files not here: skipped)\n"); return; } fclose(t); }
+  PowerOn(true); const bool fb = g_fail_bad_buffers; g_fail_bad_buffers = false;
+  PutFile("key_8_9.wav", f[0]); PutFile("key_9_10.wav", f[1]); PutFile("key_12_13.wav", f[2]); PutFile("kid_meta.dat", f[3]);
+  const int K[3] = {13, 15, 20};
+  struct B { std::vector<int> st, ro; }; const B bs[4] = {{{0,2,4,6,8,10,12,14},{0,2,1,2,0,2,1,2}}, {{0,4,8,10},{0,1,0,2}}, {{0,3,4,8,9,12},{0,2,1,0,0,1}}, {{0,2,4,6,8,10,12,14},{2,0,2,1,2,0,2,1}}};
+  int on = 0, full = 0;
+  for(const auto& b : bs){
+    Reboot(true); Wait(300);
+    std::vector<int> at, ks; for(size_t i = 0; i < b.st.size(); i++){ at.push_back(b.st[i] * 150); ks.push_back(K[b.ro[i]]); }
+    Play122(at, ks);
+    const uint32_t L = eng->pat_L_; const float P = eng->pt_P_; const int S = (int)((float)L * 4.f / P + .5f);
+    eng->pat_dens_ = eng->pat_dhi_; eng->PatStruck1(L, eng->pt_b1_, P, false, 1);
+    if(eng->pat_grv_ >= 0) on++;
+    int room = 0; if(eng->pat_grv_ >= 0) for(int q = 0; q < S; q++){ bool w = false; for(int r = 0; r < 3; r++) w |= eng->GrvW(eng->pat_grv_, r, q % 16) > 0; for(int t : b.st) w |= (t == q); room += w; }
+    if(eng->pat_grv_ < 0 || eng->st_m_ > room) full++;
+    printf("  beat %d: groove %d, %d notes at the top, %d places the groove has, of %d\n", (int)(&b - bs), eng->pat_grv_, eng->st_m_, room, S);
+    eng->pat_dens_ = 0;
+  }
+  g_fail_bad_buffers = fb;
+  printf("  %d of 4 beats got a groove; %d went past the groove at the top\n", on, full);
+  Check(on == 4 && full == 0, "his pads 8_9, 9_10 and 12_13 from the card: every beat gets a groove, and far right adds only the groove's own notes");
+}
 static void Controls122Groove(){
   printf("--- controls-122: knob 3's fills follow a common groove ---\n");
   PowerOn(true);
@@ -8331,11 +8432,11 @@ static void Controls122Groove(){
     printf("  groove %d; parts: %d low, %d backbeat, %d busy, %d none\n", eng->pat_grv_, r[0], r[1], r[2], r[3]);
     bool ok = eng->pat_grv_ >= 0;
     for(int i = 0; i < eng->hon_n_; i++){ const int k = eng->onset_key_[i] - eng->onset_key_[0]; (void)k; }
-    Check(ok && r[0] >= 3 && r[1] >= 3 && r[2] >= 1 && r[3] == 0, "three pads told apart: kick the low part, snare the backbeat, hat the busy one; a groove picked"); }
+    Check(ok && r[0] >= 3 && r[1] >= 3 && r[2] >= 1 && r[3] == 0, "three pads, each on its own part of a groove (from where he plays them), a groove picked"); }
   const Fill122 g = Measure122(false), t = Measure122(true), gm = Measure122(false, 3), tm = Measure122(true, 3);
   printf("  medium: today %d added, %d kick/snare between beats, %d off the groove; groove %d added, %d, %d\n", tm.added, tm.heavy_off, tm.offg, gm.added, gm.heavy_off, gm.offg);
   printf("  high:   today %d added, %d kick/snare between beats, %d off the groove; groove %d added, %d, %d\n", t.added, t.heavy_off, t.offg, g.added, g.heavy_off, g.offg);
-  Check(g.added == t.added && gm.added == tm.added, "the groove adds as many notes a click as today's fill");
+  Check(gm.added == tm.added && g.added < t.added && g.offg == 0, "the groove adds as many notes a click as today's fill, and stops at its own notes (far right is the groove, not every 16th)");
   Check(gm.heavy_off < tm.heavy_off && g.heavy_off < t.heavy_off, "fewer kicks and snares between the beats than today's fill");
   Check(g.nested && g.same, "turning up adds and turning back takes away the same notes in the same order; the groove stays the same all the way");
   // knob 2 still works on the added notes
@@ -8371,7 +8472,7 @@ static void Controls122Groove(){
   std::vector<std::pair<uint32_t,int>> before;
   { const Fill122 a = Measure122(false), b = Measure122(true);
     printf("  a three-pad layer: groove %d; at the top today %d added, %d kick/snare between beats; groove %d added, %d\n", a.grv, b.added, b.heavy_off, a.added, a.heavy_off);
-    Check(a.grv >= 0 && a.added == b.added && a.heavy_off < b.heavy_off && a.nested && a.same, "a layer of three pads: the groove's fills, as on a first loop");
+    Check(a.grv >= 0 && a.added < b.added && a.heavy_off < b.heavy_off && a.nested && a.same, "a layer of three pads: the groove's fills, as on a first loop");
     eng->pat_dens_ = (int8_t)eng->pat_dhi_; eng->PatStruck(eng->pat_L_, 0.f, eng->shp_P_, true);
     for(int k = 0; k < eng->st_m_; k++) before.push_back({eng->st_at_[k], eng->st_hit_[k]});
     eng->pat_dirty_ = true; Wait(600); }
@@ -9172,7 +9273,10 @@ int main(){
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY121")){ Controls121Same(); printf("%d failed\n", fails); return fails ? 1 : 0; }
-  if(getenv("ONLY122")){ Controls122Groove(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+#ifdef DBG122
+  if(getenv("SWEEP122")){ Controls122Sweep(); return 0; }
+#endif
+  if(getenv("ONLY122")){ Controls122Groove(); Controls123HisPads(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120L")){ Controls120Layers(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120")){ Controls120Layers(); Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -9322,7 +9426,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers(); Controls121Same(); Controls122Groove();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers(); Controls121Same(); Controls122Groove(); Controls123HisPads();
   TapSave();
   Knob1Steps();
   LayerLimit();

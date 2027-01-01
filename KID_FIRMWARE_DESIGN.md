@@ -240,6 +240,16 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-123: the groove comes from how he plays his pads
+
+Steve, Jan 1, per-key with his saved pads 8_9, 9_10 and 12_13: "i played 3 drums on 3 keys. when i turn right, it just hammers our faster beats, but doesn't arrange them in any way".
+
+What was wrong in 122: it picked each pad's part (low, backbeat, busy) from the loop's sound at each key press. Reverb tails and overlapping hits made that reading jump around between takes (key 13 read anywhere from dark to bright), his kit has no low drum at all (two clicks and a bright hit), and the groove came on for only 1 of 8 test beats on his own files. And at the top of knob 3 every empty 16th still filled even with a groove on, so the groove could not be heard.
+
+Now: his three most used pads get their parts from where he plays them. Every groove and every way of giving the three pads the three parts is scored against his hits (a hit on a groove note counts its weight, a hit off the groove counts against, a core groove note he never plays costs too), and the best one is used, with no threshold: three pads, at least one not a tune, not CHOMPI's sound, is enough. The fills stop at the places the groove has a note on (core, then usual, then extras), so far right is the whole groove, not every 16th. Pad sounds are no longer read at all (PatTone removed, about 0.4 KB smaller).
+
+Tested on his own card files with his kid_meta.dat, loaded after a restart: a groove on every three-pad beat. On 30 random kits x 8 beats, recorded and reloaded: the groove is on for 203 of 240; the rest are 25 two-pad beats and 12 kits where all three pads are tuned (tom, cowbell, a toned pencil), which keep the old fill.
+
 ### controls-122: knob 3's added notes follow a common groove
 
 Steve Jan 1, after the groove clips: "grooves are better. we only want these when filling in beats - when you turn knob 3 right". Knob 3 turned right still fills missing bars first, then a hit on every empty beat; past that, each bar's next notes come in the order of a common groove instead of the strongest empty spot first, and each added note replays the pad the groove wants there (low, backbeat or busy). The middle, turning left, knob 2 (even, syncopated, swing on top) and his own hits are unchanged, and the groove is picked once per level, so it never switches mid-turn; turning back takes away the same notes in the same order.

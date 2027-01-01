@@ -5655,8 +5655,7 @@ public:
                 int h = 0;
                 for(int st = 0; st < sl; st++) base[s0 + st] = (on >> st & 1) ? hits[h++] : (int16_t)-1;
             }
-            rb[bi] = (uint8_t)r;
-            PatGrvOrder(rk, nb + (pos < 2 ? nq[bi] : pat_nq_[bi]), r, want + s0);
+            rb[bi] = (uint8_t)PatGrvCap(bi, pos, nb + (pos < 2 ? nq[bi] : pat_nq_[bi]), PatGrvOrder(rk, nb + (pos < 2 ? nq[bi] : pat_nq_[bi]), r, want + s0), r);
         }
         for(int bi = 0; bi < nbars; bi++)
         {
@@ -5689,8 +5688,7 @@ public:
                 if(pass == 0) ncp[bi] = (uint8_t)r; // his notes it copies
                 if(pass == 1) nq[bi] = (uint8_t)(r - ncp[bi]);
             }
-            rb[bi] = (uint8_t)r;
-            PatGrvOrder(rk, ncp[bi] + nq[bi], r, want + s0);
+            rb[bi] = (uint8_t)PatGrvCap(bi, pos, ncp[bi] + nq[bi], PatGrvOrder(rk, ncp[bi] + nq[bi], r, want + s0), r);
         }
         pat_empty_ = (int8_t)empty;
         pat_ring_ = (int8_t)ring;
@@ -5785,9 +5783,7 @@ public:
     // patterns?", then "grooves are better. we only want these when filling
     // in beats - when you turn knob 3 right"): past the empty beats, knob 3's
     // fills go where a common groove has its notes, each on his own sound
-    // for that part. A level's own sounds (per-key, one a key) are sorted by
-    // how they sound: darkest the low part, brightest the busy one, between
-    // them the backbeat. Fewer than three, or chromatic: as before. Written
+    // for that part (PatRoles). Fewer than three pads, or chromatic: as before. Written
     // for CHOMPI from common styles (none taken from another instrument):
     // rock, four on the floor, boom bap, funk, half time, dembow, tresillo,
     // march, break. Each step 2 bits: 3 core, 2 usual, 1 extra, 0 none.
@@ -5806,55 +5802,43 @@ public:
         };
         return (int)(kPatGrv[g][r] >> (2 * p) & 3u);
     }
-    // A hit's sound in one number: its brightness less its low end, over its
-    // first 30 ms (-99: too quiet to tell).
-    KID_SMALL static float PatTone(const int16_t* src, uint32_t rn, bool wrap, uint32_t on)
-    {
-        float e = 0.f, d = 0.f, l = 0.f, y = 0.f, xp = 0.f;
-        for(uint32_t f = 0; f < 1440; f++)
-        {
-            const uint32_t q = wrap ? (on + f) % rn : on + f;
-            if(!wrap && q >= rn) break;
-            const float x = (float)src[q * 2];
-            if(f == 0) xp = x;
-            d += (x - xp) * (x - xp);
-            xp = x;
-            y += .0327f * (x - y); // 250 Hz
-            l += y * y;
-            e += x * x;
-        }
-        if(e < 1440.f * 100.f * 100.f) return -99.f;
-        return .5f * log2f(d / e + 1e-9f) - 3.f * l / e;
-    }
+#ifdef DBG122
+    int dbg_why_ = 0; float dbg_fit_ = 0.f;
+#define WHY122(x) dbg_why_ = (x)
+#else
+#define WHY122(x)
+#endif
     // Which part each of this level's hits plays (pat_role_) and the groove
-    // (pat_grv_), or none (-1): fewer than three sounds told apart, a tune
-    // on CHOMPI's sound, or no common groove close to what he played.
-    // (Other levels' sounds don't help: a level can only play its own, and
-    // a beat built a sound a layer has no sound of its own to fill with
-    // past the beats, as the tests show.)
+    // (pat_grv_), or none (-1): fewer than three pads, a tune (every pad
+    // with a note) or CHOMPI's sound. Otherwise always the nearest groove.
+    // controls-123 (Steve Jan 1, on his own pads: "it just hammers our
+    // faster beats, but doesn't arrange them"): the parts come from how he
+    // played his three most used pads, not how they sound (his pads were
+    // two clicks and a bright one, and a loop's sound under a ringing tail
+    // read differently every take): the pads on the parts that fit one
+    // groove best. (Other levels' sounds don't help: a level can only play
+    // its own, and a beat built a sound a layer has no sound of its own to
+    // fill with past the beats, as the tests show.)
     KID_SMALL void PatRoles(int n, const int16_t* step)
     {
+        WHY122(0);
         pat_grv_ = -1;
         memset(pat_role_, 3, sizeof pat_role_);
         constexpr int G = 12;
-        float gt[G]; uint8_t gc[G], gk[G], gr[G], myg[kOnsetMax];
+        uint8_t gc[G], gk[G], myg[kOnsetMax];
         int ng = 0;
         for(int i = 0; i < n; i++)
         {
-            if(psnd_[i] & 0x80) return; // CHOMPI's sound: one sound
+            if(psnd_[i] & 0x80) { WHY122(1); return; } // CHOMPI's sound: one sound
             int g = 0;
             while(g < ng && gk[g] != psnd_[i]) g++;
             if(g == ng)
             {
-                if(ng == G) return;
-                gk[g] = psnd_[i]; gt[g] = 0.f; gc[g] = 0; ng++;
+                if(ng == G) { WHY122(2); return; }
+                gk[g] = psnd_[i]; gc[g] = 0; ng++;
             }
             myg[i] = (uint8_t)g;
-            if(gc[g] < 4 && pat_rsrc_ != nullptr)
-            {
-                const float t = PatTone(pat_rsrc_, pat_rn_, pat_rwrap_, hon_[i]);
-                if(t > -90.f) { gt[g] += t; gc[g]++; }
-            }
+            gc[g]++;
         }
         // a tune: every pad has a note (a beat has at least one without)
         bool drum = false;
@@ -5863,59 +5847,63 @@ public:
             const int sl = gk[g] - 48;
             drum = sl < 0 || sl >= (int)kKidNumSlots || !slot_meta_[sl].has_pitch || slot_meta_[sl].chord;
         }
-        if(!drum) return;
-        // darkest to brightest; split at the two widest gaps, each past 0.35
-        uint8_t o[G]; int m = 0;
-        for(int g = 0; g < ng; g++)
+        if(!drum) { WHY122(3); return; }
+        if(ng < 3) { WHY122(4); return; }
+        // his three most used pads (the first played on a tie)
+        uint8_t top[3];
+        for(int t = 0; t < 3; t++)
         {
-            gr[g] = 3;
-            if(gc[g] == 0) continue;
-            gt[g] /= (float)gc[g];
-            int k = m++;
-            while(k > 0 && gt[o[k - 1]] > gt[g]) { o[k] = o[k - 1]; k--; }
-            o[k] = (uint8_t)g;
+            int b = -1;
+            for(int g = 0; g < ng; g++)
+                if((t < 1 || g != top[0]) && (t < 2 || g != top[1]) && (b < 0 || gc[g] > gc[b])) b = g;
+            top[t] = (uint8_t)b;
         }
-        if(m < 3) return;
-        int c1 = -1, c2 = -1;
-        for(int j = 0; j + 1 < m; j++)
-        {
-            const float w = gt[o[j + 1]] - gt[o[j]];
-            if(c1 < 0 || w > gt[o[c1 + 1]] - gt[o[c1]]) { c2 = c1; c1 = j; }
-            else if(c2 < 0 || w > gt[o[c2 + 1]] - gt[o[c2]]) c2 = j;
-        }
-        if(gt[o[c2 + 1]] - gt[o[c2]] <= .35f) return;
-        if(c2 < c1) { const int t = c1; c1 = c2; c2 = t; }
-        for(int j = 0; j < m; j++) gr[o[j]] = (uint8_t)(j <= c1 ? 0 : j <= c2 ? 1 : 2);
-        // the closest groove to the hits he played
-        int best = -1; float bs = 0.f;
+        // each groove, each way round of the three parts: the closest
+        static const uint8_t kPerm[6][3] = {{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+        int best = -1, bp = 0; float bs = 0.f;
         for(int g = 0; g < 9; g++)
-        {
-            int sc = 0, c = 0;
-            for(int i = 0; i < n; i++)
+            for(int pp = 0; pp < 6; pp++)
             {
-                const int r = gr[myg[i]];
-                if(r > 2 || step[i] < 0) continue;
-                const int w = GrvW(g, r, step[i] % 16);
-                sc += w ? w : -2;
-                c++;
+                int sc = 0, c = 0;
+                uint16_t has[3] = {0, 0, 0};
+                for(int i = 0; i < n; i++)
+                {
+                    if(step[i] < 0) continue;
+                    int r = 3;
+                    for(int t = 0; t < 3; t++) if(myg[i] == top[t]) r = kPerm[pp][t];
+                    if(r > 2) continue;
+                    const int w = GrvW(g, r, step[i] % 16);
+                    has[r] |= (uint16_t)(1u << (step[i] % 16));
+                    sc += w ? w : -2;
+                    c++;
+                }
+                // a core note of the groove he has none of that part on counts against it
+                for(int r = 0; r < 3; r++)
+                    for(int q = 0; q < 16; q++)
+                        if(GrvW(g, r, q) == 3 && !(has[r] >> q & 1)) c++;
+                const float f = c > 0 ? (float)sc / (float)(3 * c) : 0.f;
+                if(best < 0 || f > bs) { best = g; bp = pp; bs = f; }
             }
-            const float f = c > 0 ? (float)sc / (float)(3 * c) : 0.f;
-            if(best < 0 || f > bs) { best = g; bs = f; }
-        }
-        if(bs < .6f) return;
+#ifdef DBG122
+        dbg_fit_ = bs;
+#endif
         pat_grv_ = (int8_t)best;
-        for(int i = 0; i < n; i++) pat_role_[i] = gr[myg[i]];
+        for(int i = 0; i < n; i++)
+            for(int t = 0; t < 3; t++) if(myg[i] == top[t]) pat_role_[i] = kPerm[bp][t];
     }
     // The fills after rank place a in this bar, strongest in the groove for
     // this level's own parts first, then as before; each place's part.
-    KID_SMALL void PatGrvOrder(uint8_t* rk, int a, int r, uint8_t* want)
+    // controls-123: the count of those the groove has a note on (the fills
+    // stop there: knob 3 far right is the whole groove, its extras last,
+    // not every 16th).
+    KID_SMALL int PatGrvOrder(uint8_t* rk, int a, int r, uint8_t* want)
     {
-        if(pat_grv_ < 0) return;
+        if(pat_grv_ < 0) return 16;
         bool own[3] = {false, false, false};
         for(int i = 0; i < hon_n_; i++)
             if(pat_role_[i] < 3) own[pat_role_[i]] = true;
-        if(!own[0] && !own[1] && !own[2]) return;
         uint8_t w[16];
+        int c = 0;
         for(int j = a; j < r; j++)
         {
             const int p = rk[j];
@@ -5924,6 +5912,7 @@ public:
                 if(own[q] && GrvW(pat_grv_, q, p) > bw) { bw = GrvW(pat_grv_, q, p); br = q; }
             w[p] = (uint8_t)bw;
             want[p] = (uint8_t)br;
+            if(bw) c++;
         }
         for(int j = a + 1; j < r; j++) // steady: places of the same weight keep their order
         {
@@ -5932,6 +5921,15 @@ public:
             while(k > a && w[rk[k - 1]] < w[v]) { rk[k] = rk[k - 1]; k--; }
             rk[k] = v;
         }
+        return c;
+    }
+    // controls-123: a bar's places, up to the last the groove has a note on
+    // (as tidied counts them, so knob 2's three lists add the same notes)
+    KID_SMALL int PatGrvCap(int bi, int pos, int a, int c, int r)
+    {
+        if(pat_grv_ < 0) return r;
+        if(pos < 2) pat_gn_[bi] = (uint8_t)c;
+        return a + pat_gn_[bi] < r ? a + pat_gn_[bi] : r;
     }
     // controls-117: is the note before loop place x0 still sounding over
     // [x0, x0 + span)? Its loudest there at least a fifth (-14 dB) of its
@@ -15922,6 +15920,7 @@ private:
     int8_t pat_dens_ = 0;        // knob 3 (-15..15)
     int8_t pat_d3_sub_ = 0;      // knob 3: clicks toward its next note (controls-119)
     uint8_t pat_nq_[kPatMaxSteps / 16 + 1] = {}; // knob 3: each bar's empty beats (controls-119)
+    uint8_t pat_gn_[kPatMaxSteps / 16 + 1];      // controls-123: each bar's fills the groove has
     int8_t pat_dlo_ = 0, pat_dhi_ = 0;   // knob 3's ends
     int8_t pat_empty_ = 0, pat_ring_ = 0, pat_s1_ = 0; // controls-117: bars with no hit, of them under a ringing note
     const int16_t* pat_rsrc_ = nullptr;   // controls-117: the take as played, to hear a note still ringing
