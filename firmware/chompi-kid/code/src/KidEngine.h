@@ -5996,8 +5996,20 @@ public:
                     const long a = (long)st_at_[j];
                     const int h = st_hit_[j];
                     const long on = (long)hon_[h];
-                    long gap = (j + 1 < m ? (long)st_at_[j + 1] : (long)st_at_[0] + L) - a;
-                    if(m == 1 || gap <= 0) gap = L;
+                    // controls-123 (Steve Jan 1: "it doesn't seem to recognize
+                    // the tss and kind of cuts it short a lot"): a hit rings on
+                    // under the next one, as it did when he played it, until
+                    // the same key strikes again (as a key pressed again cuts
+                    // its own note) or the take's next hit comes in.
+                    long gap = L;
+                    for(int k = 1; k < m; k++)
+                    {
+                        const int q = (j + k) % m;
+                        if(psnd_[st_hit_[q]] != psnd_[h]) continue;
+                        gap = (long)st_at_[q] + (j + k >= m ? L : 0) - a;
+                        break;
+                    }
+                    if(gap <= 0) gap = L;
                     const long nat = h + 1 < hon_n_ ? (long)hon_[h + 1] - on : (long)hon_[0] + L - on;
                     const long pl = nat < gap ? nat : gap;
                     for(long sh = -L; sh <= L; sh += L)

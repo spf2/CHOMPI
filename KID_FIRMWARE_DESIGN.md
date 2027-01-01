@@ -248,6 +248,8 @@ What was wrong in 122: it picked each pad's part (low, backbeat, busy) from the 
 
 Now: his three most used pads get their parts from where he plays them. Every groove and every way of giving the three pads the three parts is scored against his hits (a hit on a groove note counts its weight, a hit off the groove counts against, a core groove note he never plays costs too), and the best one is used, with no threshold: three pads, at least one not a tune, not CHOMPI's sound, is enough. The fills stop at the places the groove has a note on (core, then usual, then extras), so far right is the whole groove, not every 16th. Pad sounds are no longer read at all (PatTone removed, about 0.4 KB smaller).
 
+Also (Steve Jan 1, on his loops 12 and 13: "it doesn't seem to recognize the tss and kind of cuts it short a lot"): each hit drawn into the reshaped loop used to stop at the next note, any key's, so at the top of knob 3 every hit was cut to a 16th and his tss was copied onto every empty 16th. Now a hit rings on under the next one, as when he played it, until the same key strikes again (a key pressed again cuts its own note) or the take's next hit comes in (past that the take holds the next hit). On his loop 12 at the top: 122 kept about a quarter of each hit's sound on 20 hits; now kick and snare keep all of theirs and the tss about three quarters, on 11 hits.
+
 Tested on his own card files with his kid_meta.dat, loaded after a restart: a groove on every three-pad beat. On 30 random kits x 8 beats, recorded and reloaded: the groove is on for 203 of 240; the rest are 25 two-pad beats and 12 kits where all three pads are tuned (tom, cowbell, a toned pencil), which keep the old fill.
 
 ### controls-122: knob 3's added notes follow a common groove

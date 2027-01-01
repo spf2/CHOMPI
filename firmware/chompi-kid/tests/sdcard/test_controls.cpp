@@ -8384,6 +8384,62 @@ static void Controls122Sweep(){
 // our faster beats, but doesn't arrange them"): his own three pads, from the
 // card with his kid_meta.dat, get a groove on plain beats; the top isn't every 16th.
 extern bool g_fail_bad_buffers;
+// (sim only) LAY123: a level of his saved loop, reshaped as a layer.
+static void Lay123(){
+  const char* in = getenv("LAY123"); const uint32_t L = (uint32_t)atol(getenv("LAYL")); const float P = (float)atof(getenv("LAYP"));
+  PowerOn(true);
+  static int16_t src[514704 * 2], dst[514704 * 2];
+  FILE* f = fopen(in, "rb"); fread(src, 4, L, f); fclose(f);
+  int n = 0; { std::string h = getenv("LAYHITS"); size_t p = 0;
+    while(p < h.size()){ size_t c = h.find(',', p); if(c == std::string::npos) c = h.size();
+      std::string t = h.substr(p, c - p); size_t k = t.find(':');
+      eng->shp_on_[n] = (uint32_t)atol(t.substr(0, k).c_str()); eng->shp_snd_[n] = (uint8_t)atoi(t.substr(k + 1).c_str());
+      eng->slot_meta_[eng->shp_snd_[n] - 48].has_pitch = false; n++; p = c + 1; } }
+  eng->shp_n_ = n; eng->shp_P_ = P; eng->pat_L_ = L; eng->shp_ = 2;
+  const float k2 = (float)atof(getenv("LAYK2")); // -1 as played, 0 tidied
+  eng->pat_k2_ = k2; eng->pat_help_ = k2 < 0 ? .5f * (1.f + k2) : .5f + .5f * k2; eng->pat_swing_ = 0; eng->pat_sync_ = 0; eng->pat_d3_sub_ = 0;
+  eng->pat_dens_ = 0; eng->PatSrc(src, L, true); eng->PatStruck(L, 0.f, P, true);
+  const int lo = eng->pat_dlo_, hi = eng->pat_dhi_;
+  printf("hits %d, knob 3 %d..%d, grv %d\n", n, lo, hi, (int)eng->pat_grv_);
+  const char* outp = getenv("LAYOUT");
+  int ds[4] = {0, hi / 2, hi, lo};
+  for(int q = 0; q < 4; q++){
+    eng->pat_dens_ = (int8_t)ds[q]; eng->PatStruck(L, 0.f, P, true);
+    memset(dst, 0, L * 4); eng->rend_x_ = 0; eng->PatRender(dst, src, L, 0xffffffffu, false, (long)L);
+    char fn[256]; snprintf(fn, sizeof fn, "%s_%d.raw", outp, q); FILE* o = fopen(fn, "wb"); fwrite(dst, 4, L, o); fclose(o);
+    printf("dens %d: %d strikes:", ds[q], eng->st_m_);
+    for(int j = 0; j < eng->st_m_; j++) printf(" %u/%d", eng->st_at_[j], eng->st_hit_[j]);
+    printf("\n");
+  }
+}
+// (sim only) CLIPS123=dir: his three pads from the card, plain beats, rendered.
+static void Clips123(){
+  const char* od = getenv("CLIPS123");
+  const char* f[4] = {"/mnt/project-files/uploads/hearth/53080961-4ecd-4a8f-960f-578ff889a92f", "/mnt/user-data/uploads/e218c1e1-key_9_10.wav",
+    "/mnt/user-data/uploads/5ea44d4c-key_12_13.wav", "/mnt/user-data/uploads/720d3961-kid_meta.dat"};
+  PowerOn(true); extern bool g_fail_bad_buffers; g_fail_bad_buffers = false;
+  PutFile("key_8_9.wav", f[0]); PutFile("key_9_10.wav", f[1]); PutFile("key_12_13.wav", f[2]); PutFile("kid_meta.dat", f[3]);
+  const int K[3] = {13, 15, 20};
+  struct B { const char* nm; std::vector<int> st, ro; int jit; };
+  const B bs[3] = {{"two-bar", {0,2,4,6,8,10,12,14,16,20}, {0,2,1,2,0,2,1,2,0,1}, 0}, {"sparse", {0,4,6,8,12}, {0,1,2,0,1}, 0}, {"loose", {0,2,4,6,8,10,12,14}, {0,2,1,2,0,2,1,2}, 25}};
+  static int16_t dst[48000 * 12 * 2];
+  for(const auto& b : bs){
+    Reboot(true); Wait(300);
+    std::vector<int> at, ks; unsigned sd = 7;
+    for(size_t i = 0; i < b.st.size(); i++){ sd = sd * 1103515245u + 12345u; int j = b.jit ? (int)(sd >> 16) % (2 * b.jit + 1) - b.jit : 0; at.push_back(b.st[i] * 150 + 40 + j); ks.push_back(K[b.ro[i]]); }
+    Play122(at, ks);
+    const uint32_t L = eng->pat_L_; const float P = eng->pt_P_, b1 = eng->pt_b1_;
+    const float kk2[4] = {-1.f, 0.f, 0.f, 0.f}; int dd[4] = {0, 0, -99, 99};
+    const char* tg[4] = {"1-as-played", "2-knob3-middle", "3-knob3-half-right", "4-knob3-far-right"};
+    for(int q = 0; q < 4; q++){
+      eng->pat_k2_ = kk2[q]; eng->pat_help_ = kk2[q] < 0 ? 0.f : .5f; eng->pat_dens_ = 0; eng->PatStruck(L, b1, P);
+      eng->pat_dens_ = (int8_t)(dd[q] == 99 ? eng->pat_dhi_ : dd[q] == -99 ? eng->pat_dhi_ / 2 : dd[q]); eng->PatStruck(L, b1, P);
+      memset(dst, 0, (size_t)L * 4); eng->rend_x_ = 0; eng->PatRender(dst, eng->beat_orig_, eng->pat_avail_, 0xffffffffu, false, 0);
+      char fn[300]; snprintf(fn, sizeof fn, "%s/%s_%s.raw", od, b.nm, tg[q]); FILE* o = fopen(fn, "wb"); fwrite(dst, 4, L, o); fclose(o);
+      printf("%s %s: L %u, dens %d of %d, %d strikes, grv %d\n", b.nm, tg[q], L, eng->pat_dens_, eng->pat_dhi_, eng->st_m_, (int)eng->pat_grv_);
+    }
+  }
+}
 static void Controls123HisPads(){
   printf("--- controls-123: his own three pads get a groove ---\n");
   const char* f[4] = {"/mnt/project-files/uploads/hearth/53080961-4ecd-4a8f-960f-578ff889a92f", "/mnt/user-data/uploads/e218c1e1-key_9_10.wav",
@@ -9276,6 +9332,8 @@ int main(){
 #ifdef DBG122
   if(getenv("SWEEP122")){ Controls122Sweep(); return 0; }
 #endif
+  if(getenv("LAY123")){ Lay123(); return 0; }
+  if(getenv("CLIPS123")){ Clips123(); return 0; }
   if(getenv("ONLY122")){ Controls122Groove(); Controls123HisPads(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120L")){ Controls120Layers(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120")){ Controls120Layers(); Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
