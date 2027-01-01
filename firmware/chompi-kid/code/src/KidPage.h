@@ -2399,16 +2399,23 @@ namespace chompi
             const bool home = k == 1 ? engine_->HelpAtStart()
                                      : engine_->GetDensity() == 0 && engine_->GetDensitySub() == 0;
             if(home) return false;
+            if(!glide_k_[1] && !glide_k_[2]) glide_at_ = now_;
             glide_k_[k] = true;
             return true;
         }
         void TickGlide()
         {
-            if(now_ - glide_at_ < kGlideMs) return;
-            glide_at_ = now_;
+            // the steps owed since the last pass: on the device a pass can
+            // wait on a whole re-render, so a slow pass takes bigger steps
+            // and the way home keeps its time (and costs fewer renders)
+            int n = (int)((now_ - glide_at_) / kGlideMs);
+            if(n <= 0) return;
+            glide_at_ += (uint32_t)n * kGlideMs;
+            if(n > 30) n = 30;
             for(int k = 1; k <= 2; k++)
+            for(int s = 0; s < n; s++)
             {
-                if(!glide_k_[k]) continue;
+                if(!glide_k_[k]) break;
                 if(!LoopKnobs() || !LoopShapes()) { glide_k_[k] = false; continue; }
                 if(k == 1)
                 {

@@ -65,9 +65,12 @@ static void Audio(){
     for(size_t i=0;i<BS;i++){ out_peak=fmaxf(out_peak,fabsf(outb[0][i])); line_peak=fmaxf(line_peak,fabsf(outb[2][i])); if(cap) cap->push_back(outb[0][i]); }
   }
 }
+static int g_render_ms = 0, g_main_hold = 0; static uint32_t g_gen_seen = 0; // a probe's slow main loop: each loop re-render holds it this long
 static void Ms(){
   daisy::System::Now() += 1;
   Audio();
+  if(g_main_hold > 0){ g_main_hold--; return; }
+  if(g_render_ms && eng->fx_gen_ != g_gen_seen){ g_gen_seen = eng->fx_gen_; g_main_hold = g_render_ms; }
   const uint32_t now = daisy::System::GetNow();
   if(now - last_draw > 16){ static daisy::UiCanvasDescriptor c; page->Draw(c); last_draw = now; }
   eng->PollSlotLoad(); eng->PollBeginStore(); eng->PollStore(); eng->PollAutoTrim(); eng->PollBeatStrength();
@@ -7189,7 +7192,7 @@ static double Bright110(const std::vector<float>& o, size_t a, size_t n){ double
 static float Pluck112(uint64_t n){ const float t = n / 48000.f; if(t < .05f) return 0.f;
   const float u = t - .05f; return .45f * expf(-1.4f * u) * (sinf(2*M_PI*196.f*u) + .3f * sinf(2*M_PI*392.f*u)); }
 static void PutFile(const char* n, const char* src){ FILE* f=fopen(src,"rb"); if(!f){ printf("  no %s\n",src); return; } std::vector<uint8_t> b; int c; while((c=fgetc(f))!=EOF) b.push_back((uint8_t)c); fclose(f);
-  FIL o; FRESULT r=f_open(&o,n,FA_WRITE|FA_CREATE_ALWAYS); static uint8_t chunk[4096]; size_t at=0; UINT w=0; FRESULT r2=FR_OK;
+  static FIL o; FRESULT r=f_open(&o,n,FA_WRITE|FA_CREATE_ALWAYS); static uint8_t chunk[4096]; size_t at=0; UINT w=0; FRESULT r2=FR_OK;
   while(at<b.size() && r2==FR_OK){ size_t k=std::min(b.size()-at,sizeof chunk); memcpy(chunk,&b[at],k); r2=f_write(&o,chunk,(UINT)k,&w); at+=k; } f_close(&o); printf("  put %s %zu bytes r %d %d\n",n,b.size(),(int)r,(int)r2); }
 static void Probe112B(){
   printf("--- probe: Steve's key_8_9, hit A a few times ---\n");
@@ -7197,6 +7200,7 @@ static void Probe112B(){
   RecordWith(Pluck112, 1300); Wait(300); KeepOn(2); Wait(3000); ClearWaiting(); Wait(500);
   PutFile("key_8_9.wav", "/mnt/project-files/uploads/hearth/53080961-4ecd-4a8f-960f-578ff889a92f");
   PutFile("key_8_9.dry", "/mnt/project-files/uploads/hearth/8f3833ee-e11e-4756-bc51-ba4ad9043205");
+  { char nm[16]; chompi::KidEngine::SlotFile(13,"wav",nm,16); static FIL tf; FRESULT rr = f_open(&tf, nm, FA_READ); uint32_t db = 0; bool ok = rr == FR_OK && eng->ParseWavHeader(&tf, &db); if(rr == FR_OK) f_close(&tf); printf("  slot 13 file %s open %d hdr %d bytes %u\n", nm, (int)rr, (int)ok, db); }
   eng->load_exists_ |= 1u<<13; eng->load_slot_=13; eng->load_open_=false; for(int i=0;i<100000 && !eng->PollSlotLoad();i++){} 
   printf("  has13 %d len %.2f dry %d\n", (int)eng->SlotHasRecording(13), eng->slots_[13].Length()/48000.0, (int)FileExists("key_8_9.dry"));
   int A=-1, B=-1; for(int i=0;i<25;i++) if(eng->SlotHasRecording(i)){ printf("  slot %d len %.2f\n", i, eng->slots_[i].Length()/48000.0); if(eng->slots_[i].Length()>48000*3) A=i; else if(B<0) B=i; }
@@ -8221,6 +8225,50 @@ static void Controls119Beat(){
 // chromatic at its own pitch, per-key its pad; not while a layer records.
 static float Tone120a(uint64_t n){ const float t=(float)n/48000.f; return t<.3f?0.f:.3f*sinf(2*(float)M_PI*330.f*t)*expf(-(t-.3f)/.6f); }
 static float Tone120b(uint64_t n){ const float t=(float)n/48000.f; return t<.3f?0.f:.3f*sinf(2*(float)M_PI*196.f*t)*expf(-(t-.3f)/.6f); }
+static void Controls120ResetLayer(){
+  printf("--- controls-120: a knob 2/3 reset on the newest of several layers ---\n");
+  PowerOn(false);
+  LiveRun({0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500}, 40, 8400);
+  auto layer = [&](std::initializer_list<int> ks){
+    Tap(LOOP); Wait(100);
+    int t = 0; for(int k : ks){ Press(Key(k)); Wait(120); Release(Key(k)); Wait(255); t += 375; }
+    for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+    Wait(500); };
+  layer({12, 14, 16, 14, 12, 14, 16, 19});
+  layer({7, 9, 7, 9, 11, 9});
+  layer({19, 21, 19, 17, 16, 17, 19, 21, 23, 21});
+  printf("  loop %.2f s, %d layers playing\n", eng->loop_.Length() / 48000.f, eng->GetLoopLayerCount());
+  Check(eng->ShapeKind() == 2 && eng->PatLive() && eng->GetLoopLayerCount() >= 4, "(the newest layer has the knobs, three others under it)");
+  auto k2 = []{ return eng->GetKnob2() + eng->GetSwing() + eng->GetSync(); };
+  // old way vs new: renders, the slowest main-loop millisecond, the playhead
+  auto run = [&](bool old, int knob, float* worst, int* renders, int* mids, int* stall){
+    if(knob == 2){ Turn(1, 300); } else { Turn(2, 3 * eng->kDensClicks); }
+    Wait(600);
+    const float a0 = knob == 2 ? k2() : (float)eng->GetDensity();
+    printf("   (from %.2f)\n", a0); const uint32_t g0 = eng->fx_gen_; *worst = 0.f; *mids = 0; *stall = 0; float last = eng->loop_pos_;
+    if(old){ eng->ResetPattern(knob); } else { const uint16_t sw = knob == 2 ? KNOB2_SW : KNOB3_SW; Press(sw); Wait(60); Release(sw); }
+    for(int t = 0; t < 800; t++){
+      const auto c0 = std::chrono::steady_clock::now(); Wait(1);
+      const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - c0).count();
+      if(ms > *worst) *worst = ms;
+      const float v = knob == 2 ? k2() : (float)eng->GetDensity();
+      if(v > 0.f && v < a0) (*mids)++;
+      if(eng->loop_pos_ == last) (*stall)++; last = eng->loop_pos_; }
+    *renders = (int)(eng->fx_gen_ - g0); };
+  float base = 0.f; for(int t = 0; t < 200; t++){ const auto c0 = std::chrono::steady_clock::now(); Wait(1); base = std::max(base, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - c0).count()); }
+  float w[4]; int r[4], m[4], st[4];
+  if(getenv("G120MS")){ g_render_ms = atoi(getenv("G120MS")); g_gen_seen = eng->fx_gen_; printf("  (each re-render holds the main loop %d ms, as on the device)\n", g_render_ms); }
+  run(true, 2, &w[0], &r[0], &m[0], &st[0]);
+  run(false, 2, &w[1], &r[1], &m[1], &st[1]);
+  run(true, 3, &w[2], &r[2], &m[2], &st[2]);
+  run(false, 3, &w[3], &r[3], &m[3], &st[3]);
+  printf("  quiet ms at most %.2f ms of host time\n", base);
+  const char* nm[4] = {"knob 2 old (one jump)", "knob 2 glide", "knob 3 old (one jump)", "knob 3 glide"};
+  for(int i = 0; i < 4; i++) printf("  %s: %d renders, %d ms on the way, slowest ms %.2f ms host, playhead still %d ms\n", nm[i], r[i], m[i], w[i], st[i]);
+  Check(m[1] > 100 && m[3] > 10 && eng->HelpAtStart() && eng->GetDensity() == 0, "on a layer with others playing, both taps slide home");
+  Check(st[1] == 0 && st[3] == 0 && eng->IsLoopPlaying(), "and the loop plays on");
+  g_render_ms = 0;
+}
 static void Controls120Recall(){
   printf("--- controls-120: a recalled key plays its sound ---\n");
   auto voiceOn = [](int key){ for(auto& v : eng->voices_) if(v.active && v.key == (int)Key(key)) return &v; return (chompi::KidVoice*)nullptr; };
@@ -8736,7 +8784,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
-  if(getenv("ONLY120")){ Controls120Reset(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY120")){ Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119")){ Controls119Beat(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -8884,7 +8932,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer();
   TapSave();
   Knob1Steps();
   LayerLimit();
