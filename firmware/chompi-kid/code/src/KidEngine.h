@@ -2277,6 +2277,29 @@ public:
         focus_count_++;
         return true;
     }
+    // controls-120 (Steve Jan 1: a guitar brought back sounded "heavily
+    // processed until i play a chord", only the first time): CHOMPI's copy
+    // is the key's own audio, so it takes the key's note reading with it,
+    // instead of playing on tape at the wrong speed while it is read again.
+    KID_OS void CopyAnalysis(KidBuffer& d, const KidBuffer& s)
+    {
+        if(s.tune != nullptr && d.tune != nullptr && s.tune_ok && s.tune_gen == s.gen)
+        {
+            std::copy(s.tune, s.tune + kKidTuneSteps, d.tune);
+            d.tune_f0 = s.tune_f0; d.tune_gen = d.gen; d.tune_ok = 1;
+        }
+        if(s.marks != nullptr && d.marks != nullptr && BufferGrains(s))
+        {
+            std::copy(s.marks, s.marks + s.nmarks, d.marks);
+            if(s.note != nullptr && d.note != nullptr) std::copy(s.note, s.note + kKidTuneSteps, d.note);
+            d.nmarks = s.nmarks; d.sung = s.sung; d.marks_gen = d.gen; d.marks_ok = 1;
+            if(s.gm_ok && s.gm_gen == s.gen)
+            {
+                for(int i = 0; i < 8; i++) d.gm_tab[i] = s.gm_tab[i];
+                d.gm_gen = d.gen; d.gm_ok = 1;
+            }
+        }
+    }
     bool CopySlotToTemp(int slot, bool stop = true, bool alias = false)
     {
         if(slot_meta_[slot].source != KidSlotSource::MIC || slots_[slot].Empty())
@@ -2303,6 +2326,7 @@ public:
         temp_.length_frames = frames;
         temp_meta_ = slot_meta_[slot];
         temp_meta_.source = KidSlotSource::EMPTY; // a temp has no source until kept
+        if(frames == slots_[slot].Length()) CopyAnalysis(temp_, slots_[slot]);
         // controls-38: a long key's copy plays from the key's own file.
         temp_long_ = slot_meta_[slot].file_frames > 0;
         temp_long_gen_ = temp_.gen;

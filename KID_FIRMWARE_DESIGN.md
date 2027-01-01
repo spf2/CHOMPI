@@ -240,6 +240,16 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-120: a recalled key plays; a reset slides home; a first recall sounds like itself
+
+Steve, Dec 31: "when you recall a key it should play lit", "yes play it"; "also shouldn't flash blue on restore. just white."; "guitar sounds heavily processed until i play a chord; then it changes", "didn't happen second time"; "also pushing knob2,3 to reset causes a jerky halt in the playing".
+
+- Recall plays it: CHOMPI, then a lit key, plays that sound once, also when the sound is already on CHOMPI. Chromatic plays it on the key of its own note (so at its own pitch, plus any saved knob 1 bend); per-key plays its pad. Nothing plays while a loop or layer is armed or recording, so the preview is never in a take. Over a playing loop it just plays over it; a key played straight after plays as usual.
+- The recall blink on the key and on CHOMPI is white, on and dark, then the steady blue. On a key that is white at rest it still reads, because it blinks to dark and then settles blue. The green loop-restore blink is unchanged.
+- First recall: CHOMPI's copy used to throw away the key's pitch marks and read them again, a second or so on the device, and until then notes played on tape (the whole sound sped up or slowed down) instead of as grains; the second recall reloads nothing, so it sounded right. The copy now keeps the key's marks and note reading, so it plays as grains from the first note. Left: a key saved with a knob 4 effect swaps in its dry take after loading, and that take is read again (about a second), so the tape window remains there.
+- Knob 2/3 tap on a loop: the reset used to move every note home in one re-render. It now turns the knob home the way a quick turn does: knob 2 four clicks every 15 ms (swing, then syncopation, then to the middle; about a third of a second from the far right), knob 3 a note every 15 ms. The white blink comes at the tap. The playhead never stops.
+- Version label in the card log: controls-120 (116 to 119 said controls-113).
+
 ### controls-115, the first hit starts the loop; knobs on the last thing made
 
 Steve Dec 31: "i think we're a little off the mark now with "start at beat 1". how does one even know that."; "i don't like that the knobs would still be dead when building a loop"; "Build 115". The loop starts at his first hit and keeps every hit; his first key again a bar or more on closes it. Knob 2 is three stops (as played, tidied, even; halfway and bounce gone, they couldn't be told apart in blind pairs), knob 3 works at every stop, and both follow the last thing made, layers included (nine levels). Fixes: tidying never swaps two hits; a tune ending on a long ringing note keeps whole bars; a tapped recording ringing through its sustain no longer counts as a held key (since controls-99 it kept the take open as long as it rang). On the 780 generated takes through the firmware, what he'd hear is right for 90% of adult takes and 68% of kid takes (114: 61% and 39%), 90% and 84% after one knob 1 click; the loop sounds more than 0.25 s before he plays on in 54% (adult) and 59% (kid).

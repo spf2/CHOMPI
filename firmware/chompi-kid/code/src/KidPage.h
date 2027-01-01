@@ -986,7 +986,7 @@ namespace chompi
                     if(ktap && LoopKnobs())
                     {
                         if(loop_held_) loop_peeled_ = true;
-                        if(LoopShapes() && engine_->ResetPattern(k + 1))
+                        if(LoopShapes() && ResetGlide(k))
                         {
                             reset_flash_until_[k] = now + kTapFlashMs;
                             reset_flash_len_[k] = kTapFlashMs;
@@ -2390,10 +2390,53 @@ namespace chompi
             return KidRecordSource::MIC;
         }
 
+        // controls-120 (Steve Jan 1: "pushing knob2,3 to reset causes a
+        // jerky halt in the playing"): a reset jumped every note home in one
+        // go; it now turns the knob home quickly, as a fast turn would, so
+        // the notes slide back. False if it's home already.
+        bool ResetGlide(int k)
+        {
+            const bool home = k == 1 ? engine_->HelpAtStart()
+                                     : engine_->GetDensity() == 0 && engine_->GetDensitySub() == 0;
+            if(home) return false;
+            glide_k_[k] = true;
+            return true;
+        }
+        void TickGlide()
+        {
+            if(now_ - glide_at_ < kGlideMs) return;
+            glide_at_ = now_;
+            for(int k = 1; k <= 2; k++)
+            {
+                if(!glide_k_[k]) continue;
+                if(!LoopKnobs() || !LoopShapes()) { glide_k_[k] = false; continue; }
+                if(k == 1)
+                {
+                    const float p = engine_->GetKnob2();
+                    const bool past = engine_->GetSwing() > 0.f || engine_->GetSync() > 0.f || p > 0.f;
+                    if(!past && p == 0.f) { engine_->ResetPattern(2); glide_k_[k] = false; continue; }
+                    const int dir = past ? -1 : 1;
+                    engine_->StepPattern(2, dir, (float)dir * kGlidePerTick);
+                }
+                else
+                {
+                    const int d = engine_->GetDensity(), sub = engine_->GetDensitySub();
+                    if(d == 0 && sub == 0) { glide_k_[k] = false; continue; }
+                    const int dir = (d > 0 || (d == 0 && sub > 0)) ? -1 : 1;
+                    for(int i = 0; i < kGlideClicks; i++) engine_->StepPattern(3, dir);
+                }
+            }
+        }
+        bool glide_k_[3] = {false, false, false};
+        uint32_t glide_at_ = 0;
+        static constexpr uint32_t kGlideMs = 15;            // a step every 15 ms
+        static constexpr float kGlidePerTick = 4.f / 120.f; // knob 2: 4 clicks a step, the whole sweep in ~0.45 s
+        static constexpr int kGlideClicks = 2;              // knob 3: a note a step
         void TickHolds()
         {
             const uint32_t now = now_;
             TickSettle();
+            TickGlide();
             // controls-81: the knob 2 hit audition (see the turn handler).
             if(hit_jump_at_ != 0 && (int32_t)(now - hit_jump_at_) >= 0)
             {

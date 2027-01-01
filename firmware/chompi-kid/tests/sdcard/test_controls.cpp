@@ -7936,7 +7936,7 @@ static void LiveTake114(){
       Check(!amber && eng->GetDensity() == eng->pat_dlo_, "knob 3 stops at its left end, no amber"); }
     Tap(KNOB3_SW);
     { bool fl = false; for(int i = 0; i < 200 && !fl; i++){ Wait(1); fl = White(led_pth[3]); }
-      Check(fl && eng->GetDensity() == 0, "a knob 3 tap: back to his hits, a white blink"); }
+      Wait(300); Check(fl && eng->GetDensity() == 0, "a knob 3 tap: back to his hits, a white blink"); }
     Wait(400); Tap(KNOB2_SW);
     { bool fl = false; for(int i = 0; i < 200 && !fl; i++){ Wait(1); fl = White(led_pth[2]); }
       Check(fl && eng->HelpAtStart(), "a knob 2 tap: back to tidied, a white blink"); }
@@ -8232,7 +8232,12 @@ static void Controls120Recall(){
   PowerOn(false);
   RecordWith(Tone120a, 1500); KeepOn(3);
   RecordWith(Tone120b, 1500); KeepOn(5);
-  Wait(500);
+  Wait(3000);
+  { Tap(CHOMPI); Tap(Key(5)); Wait(1500); // another sound on CHOMPI first
+    const bool sg = eng->SlotGrains(3); Send(); Tap(Key(3)); Wait(2);
+    printf("  key 4 read: %d, CHOMPI's copy read at once: %d\n", (int)sg, (int)eng->TempGrains());
+    Check(sg && eng->TempGrains(), "a recalled sound keeps its key's note reading: no tape at first (Steve: \"heavily processed until i play a chord\")");
+    Wait(1500); }
   recall(3, &r, &sp, &sl, &tm);
   printf("  chromatic, key 4 recalled: %.1f dB, speed %.3f, CHOMPI's sound %d, CHOMPI from key %d\n", r, sp, (int)tm, eng->GetTempOrigin());
   Check(eng->GetTempOrigin() == 3 && r > -40. && tm, "chromatic: CHOMPI, then a quick tap on a lit key, brings its sound and plays it");
@@ -8257,6 +8262,29 @@ static void Controls120Recall(){
   recall(2, &r, &sp, &sl, &tm);
   printf("  per-key, pad 3 recalled: %.1f dB, speed %.3f, slot %d\n", r, sp, sl);
   Check(r > -40. && (sl == 2 || tm), "per-key: the recalled pad plays its own sound");
+}
+
+// controls-120 (Steve Jan 1: "pushing knob2,3 to reset causes a jerky halt
+// in the playing"): a tap turns the knob home quickly, as a turn would,
+// instead of jumping every note home at once; the loop never stops.
+static void Controls120Reset(){
+  printf("--- controls-120: a knob 2/3 reset on a playing loop slides home ---\n");
+  PowerOn(false);
+  LiveRun({0, 500, 1000, 1300, 1500}); Wait(300);
+  Turn(1, 300); Wait(400);
+  auto k2 = []{ return eng->GetKnob2() + eng->GetSwing() + eng->GetSync(); };
+  const float k0 = k2();
+  int mids = 0, stall = 0; float last = eng->loop_pos_;
+  auto watch = [&](auto mid){ for(int t = 0; t < 800; t++){ Wait(1); if(mid()) mids++; if(eng->loop_pos_ == last) stall++; last = eng->loop_pos_; } };
+  Tap(KNOB2_SW); watch([&]{ const float v = k2(); return v > 0.f && v < k0; });
+  printf("  knob 2 from %.2f: %d ms on the way home\n", k0, mids);
+  Check(eng->HelpAtStart() && mids > 150 && mids < 700, "a tap on knob 2 turns it home quickly, the way a turn does, not in one jump");
+  Turn(2, 3 * eng->kDensClicks); Wait(400);
+  const int d0 = eng->GetDensity(); mids = 0;
+  Press(KNOB3_SW); Wait(60); Release(KNOB3_SW); watch([&]{ return eng->GetDensity() > 0 && eng->GetDensity() < d0; });
+  printf("  knob 3 from %d: %d ms on the way home; playhead still %d ms\n", d0, mids, stall);
+  Check(eng->GetDensity() == 0 && eng->GetDensitySub() == 0 && mids >= 15, "a tap on knob 3 the same, a note at a time");
+  Check(stall == 0 && eng->IsLoopPlaying(), "the loop played on the whole time");
 }
 
 // controls-119 (Steve Dec 31: "guitar sustain should ensure volume is high
@@ -8699,7 +8727,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
-  if(getenv("ONLY120")){ Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY120")){ Controls120Reset(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119")){ Controls119Beat(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -8847,7 +8875,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset();
   TapSave();
   Knob1Steps();
   LayerLimit();
