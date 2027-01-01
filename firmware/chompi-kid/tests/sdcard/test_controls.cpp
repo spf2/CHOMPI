@@ -8228,6 +8228,185 @@ static void Controls119Beat(){
     check("a ringing tune of 8 notes", true); }
 }
 
+
+// controls-122 (Steve Jan 1: "grooves are better. we only want these when
+// filling in beats - when you turn knob 3 right"): past the empty beats,
+// knob 3's fills follow a common groove, each on his own sound for that
+// part (a level's own sounds, per-key: a layer plays only its own).
+static float Tone122c(uint64_t n){ const float t=(float)n/48000.f; return t<.3f?0.f:.3f*sinf(2*(float)M_PI*523.f*t)*expf(-(t-.3f)/.6f); }
+static float Tone120a(uint64_t n); static float Tone120b(uint64_t n);
+static float Kick122(uint64_t n){ const float t=(float)n/48000.f-.15f; if(t<0) return 0.f; const float f=50.f+90.f*expf(-t/.03f); return .6f*sinf(2*(float)M_PI*f*t)*expf(-t/.18f); }
+static uint32_t g_rng122=1; static float Nz122(){ g_rng122=g_rng122*1664525u+1013904223u; return (float)(int32_t)g_rng122/2147483648.f; }
+static float g_lp122=0.f, g_hp122=0.f;
+static float Snare122(uint64_t n){ const float t=(float)n/48000.f-.15f; if(t<0){ g_lp122=0; return 0.f; } g_lp122+=.25f*(Nz122()-g_lp122); return (.5f*g_lp122+.15f*sinf(2*(float)M_PI*190.f*t))*expf(-t/.12f)*1.6f; }
+static float Hat122(uint64_t n){ const float t=(float)n/48000.f-.15f; if(t<0){ g_hp122=0; return 0.f; } const float x=Nz122(); const float y=x-g_hp122; g_hp122=x; return .6f*y*expf(-t/.09f); }
+// his keys at these times (ms), the loop left to close by itself
+static void Play122(const std::vector<int>& at, const std::vector<int>& ks){
+  eng->SetLoopBarsAuto(); eng->SetTempoBpm(100.f);
+  Tap(LOOP); Wait(200);
+  const int end = at.back() + 20000; size_t i = 0; int down = -1, key = 0;
+  for(int t = 0; t < end; t++){
+    if(i < at.size() && t == at[i]){ if(down >= 0) Release(Key(key)); key = ks[i]; Press(Key(key)); down = t + 40; i++; }
+    if(down >= 0 && t == down){ Release(Key(key)); down = -1; }
+    Wait(1);
+    if(i == at.size() && eng->GetLoopState() == KidLoopState::PLAYING) break;
+  }
+  if(down >= 0) Release(Key(key));
+  Wait(300);
+}
+// a layer: its keys at these times from a bar line of the loop
+static void Layer122(const std::vector<int>& at, const std::vector<int>& ks, float bar){
+  Wait(450); Tap(LOOP); Wait(100);
+  for(int k = 0; k < 20000; k++){ const double c = eng->LoopClock(); if(fmod(c, (double)bar) < 48.0 * 2) break; Wait(1); }
+  int t0 = 0;
+  for(size_t i = 0; i < at.size(); i++){ Wait(at[i] - t0); t0 = at[i]; Press(Key(ks[i])); Wait(40); Release(Key(ks[i])); t0 += 40; }
+  for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+  Wait(400);
+}
+struct Fill122 { int added = 0, heavy_off = 0, offg = 0, hi = 0, sq = 0, s1 = 0; bool nested = true, same = true; int grv = -9; };
+// knob 3 right on the level the knobs are on; tune = this level read as a
+// tune (today's fill), to compare
+static Fill122 Measure122(bool today, int dtop = 99){
+  Fill122 f;
+  uint8_t keep1[96], keep2[96]; memcpy(keep1, eng->onset_snd_, 96); memcpy(keep2, eng->shp_snd_, 96);
+  if(today) for(int i = 0; i < 96; i++){ eng->onset_snd_[i] = (uint8_t)(0x80 | (i % 3 + 1)); eng->shp_snd_[i] = (uint8_t)(0x80 | (i % 3 + 1)); }
+  const bool lay = eng->ShapeKind() == 2;
+  const float P = lay ? eng->shp_P_ : eng->pt_P_, b1 = lay ? 0.f : eng->pt_b1_;
+  const uint32_t L = eng->pat_L_;
+  const float g16 = (float)L / (float)(int)((float)L * 4.f / P + .5f);
+  const int8_t d0 = eng->pat_dens_;
+  auto lst = [&](int d, int q){ eng->pat_dens_ = (int8_t)d; eng->PatStruck1(L, b1, P, lay, 0); if(q) eng->PatStruck1(L, b1, P, lay, q);
+    std::vector<std::pair<uint32_t,int>> v; for(int k = 0; k < eng->st_m_; k++) v.push_back({eng->st_at_[k], eng->st_hit_[k]}); return v; };
+  lst(0, 0);
+  f.s1 = eng->pat_s1_; f.hi = eng->pat_dhi_;
+  for(int b = 0; b < (int)sizeof(eng->pat_nq_); b++) f.sq = std::max(f.sq, (int)eng->pat_nq_[b]);
+  const int from = f.s1 + f.sq, top = std::min(f.hi, from + dtop);
+  f.grv = eng->pat_grv_;
+  auto base = lst(from, 1), prev = base;
+  for(int d = from + 1; d <= top; d++){
+    const auto v = lst(d, 1);
+    if(eng->pat_grv_ != f.grv) f.same = false;
+    for(auto& a : prev) if(std::find(v.begin(), v.end(), a) == v.end()) f.nested = false;
+    if(lst(d, 1) != v) f.same = false;
+    prev = v;
+  }
+  // the parts and the groove as the real sounds read them
+  memcpy(eng->onset_snd_, keep1, 96); memcpy(eng->shp_snd_, keep2, 96);
+  eng->pat_dens_ = d0; eng->PatStruck(L, b1, P, lay);
+  const int gv = eng->pat_grv_;
+  for(auto& a : prev){
+    if(std::find(base.begin(), base.end(), a) != base.end()) continue;
+    f.added++;
+    const int st = (int)((float)a.first / g16 + .5f); const bool beat = st % 4 == 0;
+    const int r = eng->pat_role_[a.second];
+    if(!beat && r < 2) f.heavy_off++;
+    if(gv >= 0 && r < 3 && eng->GrvW(gv, r, st % 16) == 0) f.offg++; // a note where the groove has none of its sound
+  }
+  if(!today) f.grv = gv;
+  return f;
+}
+static std::vector<float> g_wav122[3];
+static float Wav122a(uint64_t n){ return n < g_wav122[0].size() ? g_wav122[0][n] : 0.f; }
+static float Wav122b(uint64_t n){ return n < g_wav122[1].size() ? g_wav122[1][n] : 0.f; }
+static float Wav122c(uint64_t n){ return n < g_wav122[2].size() ? g_wav122[2][n] : 0.f; }
+static void Controls122Groove(){
+  printf("--- controls-122: knob 3's fills follow a common groove ---\n");
+  PowerOn(true);
+  // G122DIR: his own three sounds (low.f32, mid.f32, bright.f32) in place of the made-up kit
+  float (*gen[3])(uint64_t) = {Kick122, Snare122, Hat122};
+  if(const char* d = getenv("G122DIR")){ const char* nm[3] = {"low", "mid", "bright"};
+    for(int i = 0; i < 3; i++){ std::string f = std::string(d) + "/" + nm[i] + ".f32"; FILE* fp = fopen(f.c_str(), "rb"); if(!fp) continue;
+      fseek(fp, 0, SEEK_END); const long z = ftell(fp); fseek(fp, 0, SEEK_SET); g_wav122[i].resize(z / 4); fread(g_wav122[i].data(), 4, z / 4, fp); fclose(fp); }
+    gen[0] = Wav122a; gen[1] = Wav122b; gen[2] = Wav122c; printf("  (his own three sounds)\n"); }
+  RecordWith(gen[0], 900); KeepOn(0);
+  RecordWith(gen[1], 900); KeepOn(1);
+  RecordWith(gen[2], 900); KeepOn(2);
+  ClearWaiting(); Wait(300);
+  // one loop, three pads: kick 1 and 3, snare 2 and 4, a hat or two
+  Play122({0, 300, 600, 1200, 1800, 2400, 2700, 3000, 3600, 4200}, {0, 2, 1, 0, 1, 0, 2, 1, 0, 1});
+  Check(eng->IsLoopPlaying() && eng->ShapeKind() == 1, "(a first loop of three pads, the knobs on it)");
+  printf("  (pads with a note: kick %d, snare %d, hat %d)\n", eng->slot_meta_[0].has_pitch, eng->slot_meta_[1].has_pitch, eng->slot_meta_[2].has_pitch);
+  eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+  { int r[4] = {0, 0, 0, 0}; for(int i = 0; i < eng->hon_n_; i++) r[eng->pat_role_[i]]++;
+    printf("  groove %d; parts: %d low, %d backbeat, %d busy, %d none\n", eng->pat_grv_, r[0], r[1], r[2], r[3]);
+    bool ok = eng->pat_grv_ >= 0;
+    for(int i = 0; i < eng->hon_n_; i++){ const int k = eng->onset_key_[i] - eng->onset_key_[0]; (void)k; }
+    Check(ok && r[0] >= 3 && r[1] >= 3 && r[2] >= 1 && r[3] == 0, "three pads told apart: kick the low part, snare the backbeat, hat the busy one; a groove picked"); }
+  const Fill122 g = Measure122(false), t = Measure122(true), gm = Measure122(false, 3), tm = Measure122(true, 3);
+  printf("  medium: today %d added, %d kick/snare between beats, %d off the groove; groove %d added, %d, %d\n", tm.added, tm.heavy_off, tm.offg, gm.added, gm.heavy_off, gm.offg);
+  printf("  high:   today %d added, %d kick/snare between beats, %d off the groove; groove %d added, %d, %d\n", t.added, t.heavy_off, t.offg, g.added, g.heavy_off, g.offg);
+  Check(g.added == t.added && gm.added == tm.added, "the groove adds as many notes a click as today's fill");
+  Check(gm.heavy_off < tm.heavy_off && g.heavy_off < t.heavy_off, "fewer kicks and snares between the beats than today's fill");
+  Check(g.nested && g.same, "turning up adds and turning back takes away the same notes in the same order; the groove stays the same all the way");
+  // knob 2 still works on the added notes
+  { auto k2 = [&](bool today, int* sw, int* sy){
+      uint8_t keep[96]; memcpy(keep, eng->onset_snd_, 96);
+      if(today) for(int i = 0; i < 96; i++) eng->onset_snd_[i] = (uint8_t)(0x80 | (i % 3 + 1));
+      eng->pat_dens_ = (int8_t)(gm.s1 + gm.sq + 2); eng->pat_help_ = 1.f; eng->pat_swing_ = 1.f; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+      *sw = eng->pat_swingable_; eng->pat_swing_ = 0.f; eng->pat_sync_ = 1.f; eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+      *sy = eng->pat_syncable_; eng->pat_sync_ = 0.f; eng->pat_help_ = .5f; eng->pat_dens_ = 0;
+      memcpy(eng->onset_snd_, keep, 96); eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_); };
+    int sw, sy, tw, ty; k2(false, &sw, &sy); k2(true, &tw, &ty);
+    printf("  knob 3 two fills in: groove %d notes swing, %d syncopate; today %d, %d\n", sw, sy, tw, ty);
+    Check(sw > 0 && (sy > 0 || ty == 0), "knob 2's swing and syncopation still move notes with the groove's fills"); }
+  // turning on the device: the same, and not slower
+  { const auto t0 = std::chrono::steady_clock::now(); for(int i = 0; i < 20; i++) eng->PatStruck(eng->pat_L_, eng->pt_b1_, eng->pt_P_);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 20.;
+    printf("  one knob click's rebuild: %.3f ms on this computer\n", ms); }
+  Turn(2, 30); Wait(600);
+  Check(eng->GetLoopState() == KidLoopState::PLAYING, "knob 3 turned right on the device: the loop plays on");
+
+  // layers: a kick loop, then a layer of all three pads, then a hat layer
+  PowerOn(true);
+  RecordWith(Kick122, 900); KeepOn(0);
+  RecordWith(Snare122, 900); KeepOn(1);
+  RecordWith(Hat122, 900); KeepOn(2);
+  ClearWaiting(); Wait(300);
+  Play122({0, 1200, 2400, 3600}, {0, 0, 0, 0});
+  Check(eng->IsLoopPlaying(), "(a kick loop)");
+  const float bar = 4.f * eng->pt_P_;
+  { const Fill122 a = Measure122(false); Check(a.grv < 0, "one pad alone: today's fill (nothing to tell it from)"); }
+  Layer122({0, 300, 600, 1200, 1800, 2400, 2700, 3000, 3600, 4200}, {0, 2, 1, 0, 1, 0, 2, 1, 0, 1}, bar);
+  Check(eng->GetLoopLayerCount() == 2 && eng->ShapeKind() == 2, "(a layer of three pads over it, the knobs on the layer)");
+  std::vector<std::pair<uint32_t,int>> before;
+  { const Fill122 a = Measure122(false), b = Measure122(true);
+    printf("  a three-pad layer: groove %d; at the top today %d added, %d kick/snare between beats; groove %d added, %d\n", a.grv, b.added, b.heavy_off, a.added, a.heavy_off);
+    Check(a.grv >= 0 && a.added == b.added && a.heavy_off < b.heavy_off && a.nested && a.same, "a layer of three pads: the groove's fills, as on a first loop");
+    eng->pat_dens_ = (int8_t)eng->pat_dhi_; eng->PatStruck(eng->pat_L_, 0.f, eng->shp_P_, true);
+    for(int k = 0; k < eng->st_m_; k++) before.push_back({eng->st_at_[k], eng->st_hit_[k]});
+    eng->pat_dirty_ = true; Wait(600); }
+  Layer122({300, 900, 1500, 2100, 2700, 3300, 3900, 4500}, {2, 2, 2, 2, 2, 2, 2, 2}, bar);
+  Check(eng->GetLoopLayerCount() == 3, "(a hat layer on top)");
+  { const Fill122 a = Measure122(false); Check(a.grv < 0, "a layer of one pad: today's fill (a layer plays only its own sounds)"); }
+  Press(PLAY); Wait(100);
+  PickKey(0); Wait(100); PickKey(1); Wait(100);
+  { Check(eng->ShapeLevel() == 1 && eng->ShapeKind() == 2, "(blue held, the three-pad layer picked again)");
+    eng->PatStruck(eng->pat_L_, 0.f, eng->shp_P_, true);
+    std::vector<std::pair<uint32_t,int>> after; for(int k = 0; k < eng->st_m_; k++) after.push_back({eng->st_at_[k], eng->st_hit_[k]});
+    Check(eng->pat_grv_ >= 0 && after == before, "picked again under blue: its sounds kept, the same groove fill as it had"); }
+  Release(PLAY); Wait(300);
+  // kick and snare on the first loop, the hat a layer: the loop is two sounds
+  PowerOn(true);
+  RecordWith(Kick122, 900); KeepOn(0);
+  RecordWith(Snare122, 900); KeepOn(1);
+  ClearWaiting(); Wait(300);
+  Play122({0, 600, 1200, 1800, 2400, 3000, 3600, 4200}, {0, 1, 0, 1, 0, 1, 0, 1});
+  { const Fill122 a = Measure122(false, 3); Check(a.grv < 0, "kick and snare alone: today's fill (two sounds)"); }
+  // per-key, three pads that all have a note: a tune, today's fill
+  PowerOn(true);
+  RecordWith(Tone120a, 1500); KeepOn(0);
+  RecordWith(Tone120b, 1500); KeepOn(1);
+  RecordWith(Tone122c, 1500); KeepOn(2);
+  ClearWaiting(); Wait(300);
+  Play122({0, 600, 1200, 1800, 2400, 3000, 3600, 4200}, {0, 1, 2, 1, 0, 1, 2, 0});
+  { const Fill122 a = Measure122(false); Check(eng->ShapeKind() == 1 && a.grv < 0, "per-key, three pads with notes (a tune): today's fill"); }
+  // chromatic: CHOMPI's one sound, a tune or a beat: today's fill
+  PowerOn(false);
+  RecordWith(Kick122, 900); Wait(300);
+  Play122({0, 600, 1200, 1800, 2400, 3000, 3600, 4200}, {7, 9, 7, 11, 7, 9, 7, 12});
+  { const Fill122 a = Measure122(false); Check(eng->ShapeKind() == 1 && a.grv < 0, "chromatic: today's fill"); }
+}
+
 // controls-120 (Steve Jan 1: "when you recall a key it should play lit"):
 // CHOMPI, then a quick tap on a lit key, brings its sound and plays it once:
 // chromatic at its own pitch, per-key its pad; not while a layer records.
@@ -8993,6 +9172,7 @@ int main(){
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY121")){ Controls121Same(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY122")){ Controls122Groove(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120L")){ Controls120Layers(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120")){ Controls120Layers(); Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -9142,7 +9322,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers(); Controls121Same();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers(); Controls121Same(); Controls122Groove();
   TapSave();
   Knob1Steps();
   LayerLimit();

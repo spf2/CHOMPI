@@ -5544,6 +5544,7 @@ public:
             {
                 // controls-115: a layer's hits, where they are in it
                 hon_[n] = shp_on_[i];
+                psnd_[n] = shp_snd_[i];
                 rel[n++] = shp_on_[i] % L;
                 continue;
             }
@@ -5551,6 +5552,7 @@ public:
             if(r > (float)L - .25f * P) continue; // the first key again, or past the loop
             if(r < 0.f) r += (float)L;
             hon_[n] = (uint32_t)onset_frames_[i];
+            psnd_[n] = onset_snd_[i];
             rel[n] = r >= (float)L ? L - 1 : (uint32_t)r;
             n++;
         }
@@ -5578,6 +5580,9 @@ public:
         for(int st = 0; st < S; st++) base[st] = -1;
         for(int i = 0; i < n; i++)
             if(step[i] >= 0) base[step[i]] = (int16_t)i;
+        if(pos == 0) PatRoles(n, step); // controls-122 (the same for all three)
+        uint8_t want[kPatMaxSteps]; // the part a fill there plays (3: the hit before)
+        memset(want, 3, sizeof want);
         // Knob 3: each bar keeps its hits on the strongest places (fewer),
         // or the hit before plays again on the next strongest empty ones
         // (more). As played, a repeat is off its place as that hit is.
@@ -5651,6 +5656,7 @@ public:
                 for(int st = 0; st < sl; st++) base[s0 + st] = (on >> st & 1) ? hits[h++] : (int16_t)-1;
             }
             rb[bi] = (uint8_t)r;
+            PatGrvOrder(rk, nb + (pos < 2 ? nq[bi] : pat_nq_[bi]), r, want + s0);
         }
         for(int bi = 0; bi < nbars; bi++)
         {
@@ -5684,6 +5690,7 @@ public:
                 if(pass == 1) nq[bi] = (uint8_t)(r - ncp[bi]);
             }
             rb[bi] = (uint8_t)r;
+            PatGrvOrder(rk, ncp[bi] + nq[bi], r, want + s0);
         }
         pat_empty_ = (int8_t)empty;
         pat_ring_ = (int8_t)ring;
@@ -5755,12 +5762,175 @@ public:
                 if(ss < S && base[ss] >= 0) last = base[ss];
             }
             if(!keep[st]) continue;
+            int h = last;
+            if(want[st] < 3 && base[st] < 0)
+            {
+                // controls-122: the groove's part there, his nearest hit of it before
+                const int from0 = fb >= 0 && fb * 16 + st % 16 < S ? fb * 16 + st % 16 : st;
+                for(int q = 0; q < S; q++)
+                {
+                    const int v = base[(from0 - q + S) % S];
+                    if(v >= 0 && pat_role_[v] == want[st]) { h = v; break; }
+                }
+            }
             float at = (float)st * g16;
-            if(pos == 0) at += (float)rel[last] - (float)step[last] * g16; // his own place, or the nudge of the hit it repeats
+            if(pos == 0) at += (float)rel[h] - (float)step[h] * g16; // his own place, or the nudge of the hit it repeats
             long a = (long)at;
             while(a < 0) a += (long)L;
             while(a >= (long)L) a -= (long)L;
-            PatPut((uint32_t)a, (uint8_t)last, L);
+            PatPut((uint32_t)a, (uint8_t)h, L);
+        }
+    }
+    // controls-122 (Steve Jan 1: "maybe bring in some common musical
+    // patterns?", then "grooves are better. we only want these when filling
+    // in beats - when you turn knob 3 right"): past the empty beats, knob 3's
+    // fills go where a common groove has its notes, each on his own sound
+    // for that part. A level's own sounds (per-key, one a key) are sorted by
+    // how they sound: darkest the low part, brightest the busy one, between
+    // them the backbeat. Fewer than three, or chromatic: as before. Written
+    // for CHOMPI from common styles (none taken from another instrument):
+    // rock, four on the floor, boom bap, funk, half time, dembow, tresillo,
+    // march, break. Each step 2 bits: 3 core, 2 usual, 1 extra, 0 none.
+    static int GrvW(int g, int r, int p)
+    {
+        static const uint32_t kPatGrv[9][3] = {
+            {0x00131003u, 0x43000300u, 0x22222222u},
+            {0x03030303u, 0x03000300u, 0x74747474u},
+            {0x40204003u, 0x03000300u, 0x66666666u},
+            {0x04202003u, 0x43044300u, 0xAAAAAAAAu},
+            {0x10200003u, 0x00030000u, 0x22222222u},
+            {0x03030303u, 0x30C030C0u, 0x20202020u},
+            {0x20032003u, 0x01800180u, 0x22222222u},
+            {0x00030003u, 0x03000300u, 0x12121212u},
+            {0x00700023u, 0x43044300u, 0x22222222u},
+        };
+        return (int)(kPatGrv[g][r] >> (2 * p) & 3u);
+    }
+    // A hit's sound in one number: its brightness less its low end, over its
+    // first 30 ms (-99: too quiet to tell).
+    KID_SMALL static float PatTone(const int16_t* src, uint32_t rn, bool wrap, uint32_t on)
+    {
+        float e = 0.f, d = 0.f, l = 0.f, y = 0.f, xp = 0.f;
+        for(uint32_t f = 0; f < 1440; f++)
+        {
+            const uint32_t q = wrap ? (on + f) % rn : on + f;
+            if(!wrap && q >= rn) break;
+            const float x = (float)src[q * 2];
+            if(f == 0) xp = x;
+            d += (x - xp) * (x - xp);
+            xp = x;
+            y += .0327f * (x - y); // 250 Hz
+            l += y * y;
+            e += x * x;
+        }
+        if(e < 1440.f * 100.f * 100.f) return -99.f;
+        return .5f * log2f(d / e + 1e-9f) - 3.f * l / e;
+    }
+    // Which part each of this level's hits plays (pat_role_) and the groove
+    // (pat_grv_), or none (-1): fewer than three sounds told apart, a tune
+    // on CHOMPI's sound, or no common groove close to what he played.
+    // (Other levels' sounds don't help: a level can only play its own, and
+    // a beat built a sound a layer has no sound of its own to fill with
+    // past the beats, as the tests show.)
+    KID_SMALL void PatRoles(int n, const int16_t* step)
+    {
+        pat_grv_ = -1;
+        memset(pat_role_, 3, sizeof pat_role_);
+        constexpr int G = 12;
+        float gt[G]; uint8_t gc[G], gk[G], gr[G], myg[kOnsetMax];
+        int ng = 0;
+        for(int i = 0; i < n; i++)
+        {
+            if(psnd_[i] & 0x80) return; // CHOMPI's sound: one sound
+            int g = 0;
+            while(g < ng && gk[g] != psnd_[i]) g++;
+            if(g == ng)
+            {
+                if(ng == G) return;
+                gk[g] = psnd_[i]; gt[g] = 0.f; gc[g] = 0; ng++;
+            }
+            myg[i] = (uint8_t)g;
+            if(gc[g] < 4 && pat_rsrc_ != nullptr)
+            {
+                const float t = PatTone(pat_rsrc_, pat_rn_, pat_rwrap_, hon_[i]);
+                if(t > -90.f) { gt[g] += t; gc[g]++; }
+            }
+        }
+        // a tune: every pad has a note (a beat has at least one without)
+        bool drum = false;
+        for(int g = 0; g < ng && !drum; g++)
+        {
+            const int sl = gk[g] - 48;
+            drum = sl < 0 || sl >= (int)kKidNumSlots || !slot_meta_[sl].has_pitch || slot_meta_[sl].chord;
+        }
+        if(!drum) return;
+        // darkest to brightest; split at the two widest gaps, each past 0.35
+        uint8_t o[G]; int m = 0;
+        for(int g = 0; g < ng; g++)
+        {
+            gr[g] = 3;
+            if(gc[g] == 0) continue;
+            gt[g] /= (float)gc[g];
+            int k = m++;
+            while(k > 0 && gt[o[k - 1]] > gt[g]) { o[k] = o[k - 1]; k--; }
+            o[k] = (uint8_t)g;
+        }
+        if(m < 3) return;
+        int c1 = -1, c2 = -1;
+        for(int j = 0; j + 1 < m; j++)
+        {
+            const float w = gt[o[j + 1]] - gt[o[j]];
+            if(c1 < 0 || w > gt[o[c1 + 1]] - gt[o[c1]]) { c2 = c1; c1 = j; }
+            else if(c2 < 0 || w > gt[o[c2 + 1]] - gt[o[c2]]) c2 = j;
+        }
+        if(gt[o[c2 + 1]] - gt[o[c2]] <= .35f) return;
+        if(c2 < c1) { const int t = c1; c1 = c2; c2 = t; }
+        for(int j = 0; j < m; j++) gr[o[j]] = (uint8_t)(j <= c1 ? 0 : j <= c2 ? 1 : 2);
+        // the closest groove to the hits he played
+        int best = -1; float bs = 0.f;
+        for(int g = 0; g < 9; g++)
+        {
+            int sc = 0, c = 0;
+            for(int i = 0; i < n; i++)
+            {
+                const int r = gr[myg[i]];
+                if(r > 2 || step[i] < 0) continue;
+                const int w = GrvW(g, r, step[i] % 16);
+                sc += w ? w : -2;
+                c++;
+            }
+            const float f = c > 0 ? (float)sc / (float)(3 * c) : 0.f;
+            if(best < 0 || f > bs) { best = g; bs = f; }
+        }
+        if(bs < .6f) return;
+        pat_grv_ = (int8_t)best;
+        for(int i = 0; i < n; i++) pat_role_[i] = gr[myg[i]];
+    }
+    // The fills after rank place a in this bar, strongest in the groove for
+    // this level's own parts first, then as before; each place's part.
+    KID_SMALL void PatGrvOrder(uint8_t* rk, int a, int r, uint8_t* want)
+    {
+        if(pat_grv_ < 0) return;
+        bool own[3] = {false, false, false};
+        for(int i = 0; i < hon_n_; i++)
+            if(pat_role_[i] < 3) own[pat_role_[i]] = true;
+        if(!own[0] && !own[1] && !own[2]) return;
+        uint8_t w[16];
+        for(int j = a; j < r; j++)
+        {
+            const int p = rk[j];
+            int bw = 0, br = own[2] ? 2 : 3;
+            for(int q = 0; q < 3; q++)
+                if(own[q] && GrvW(pat_grv_, q, p) > bw) { bw = GrvW(pat_grv_, q, p); br = q; }
+            w[p] = (uint8_t)bw;
+            want[p] = (uint8_t)br;
+        }
+        for(int j = a + 1; j < r; j++) // steady: places of the same weight keep their order
+        {
+            const uint8_t v = rk[j];
+            int k = j;
+            while(k > a && w[rk[k - 1]] < w[v]) { rk[k] = rk[k - 1]; k--; }
+            rk[k] = v;
         }
     }
     // controls-117: is the note before loop place x0 still sounding over
@@ -5892,6 +6062,7 @@ public:
     struct ShpSv // a level's turns and hits, while the knobs are on another
     {
         uint32_t on[96]; // (kOnsetMax, declared further down)
+        uint8_t snd[96]; // controls-122: their sounds
         uint32_t L;
         float P, k2, swing, sync, help;
         int n;
@@ -5908,6 +6079,7 @@ public:
         ShpSv& v = ShpSlots()[BufIdx(shp_mem_)];
         v.kind = shp_; v.L = pat_L_; v.P = shp_P_; v.n = shp_n_;
         memcpy(v.on, shp_on_, sizeof(v.on));
+        memcpy(v.snd, shp_snd_, sizeof(v.snd));
         v.k2 = pat_k2_; v.swing = pat_swing_; v.sync = pat_sync_; v.help = pat_help_;
         v.dens = pat_dens_; v.sub = pat_d3_sub_; v.at_start = pat_at_start_; v.dirty = pat_dirty_;
     }
@@ -5940,6 +6112,7 @@ public:
         if(shp_ == 0) return true;
         pat_L_ = v.L; shp_P_ = v.P; shp_n_ = v.n;
         memcpy(shp_on_, v.on, sizeof(v.on));
+        memcpy(shp_snd_, v.snd, sizeof(v.snd));
         pat_k2_ = v.k2; pat_swing_ = v.swing; pat_sync_ = v.sync; pat_help_ = v.help;
         pat_dens_ = v.dens; pat_d3_sub_ = v.sub; pat_at_start_ = v.at_start; pat_dirty_ = v.dirty;
         ShpPrep(m); // (knob 3's ends, what knob 2 can move)
@@ -6354,6 +6527,7 @@ public:
         onset_frames_[n] = f;
         onset_pitched_[n] = 0;
         onset_key_[n] = key; // controls-115: the same key as the first closes it
+        onset_snd_[n] = (uint8_t)(key & 0x7F) | (per_key_mode_ ? 0 : 0x80);
         std::atomic_signal_fence(std::memory_order_seq_cst);
         onset_count_ = n + 1;
         return n;
@@ -6726,7 +6900,7 @@ public:
     }
     // ISR: a key went down while a layer records (after BeginLayerAtKey):
     // where it is over the longest the layer can be.
-    int LogLayerOnset()
+    int LogLayerOnset(uint8_t key = 0)
     {
         const int n = lay_on_n_;
         if(n >= kOnsetMax || od_lmax_ == 0) return -1;
@@ -6735,6 +6909,7 @@ public:
         t -= floor(t / lm) * lm;
         lay_on_[n] = (size_t)t;
         lay_pitched_[n] = 0;
+        lay_snd_[n] = (uint8_t)(key & 0x7F) | (per_key_mode_ ? 0 : 0x80); // controls-122
         std::atomic_signal_fence(std::memory_order_seq_cst);
         lay_on_n_ = n + 1;
         return n;
@@ -7853,13 +8028,14 @@ public:
             {
                 const uint32_t v = (uint32_t)(lay_on_[i] % L);
                 int k = n++;
-                while(k > 0 && shp_on_[k - 1] > v) { shp_on_[k] = shp_on_[k - 1]; k--; }
+                while(k > 0 && shp_on_[k - 1] > v) { shp_on_[k] = shp_on_[k - 1]; shp_snd_[k] = shp_snd_[k - 1]; k--; }
                 shp_on_[k] = v;
+                shp_snd_[k] = lay_snd_[i];
             }
             const uint32_t ch = (uint32_t)(sr_ * .06f);
             int m = 0;
             for(int i = 0; i < n; i++)
-                if(m == 0 || shp_on_[i] >= shp_on_[m - 1] + ch) shp_on_[m++] = shp_on_[i];
+                if(m == 0 || shp_on_[i] >= shp_on_[m - 1] + ch) { shp_snd_[m] = shp_snd_[i]; shp_on_[m++] = shp_on_[i]; }
             shp_n_ = m;
             shp_P_ = (float)(loop_bf_ > 0 ? loop_bf_ : (size_t)(sr_ * .6f));
             sorig_[b] = o;
@@ -13266,7 +13442,7 @@ private:
         {
             if(od_armed_) BeginLayerAtKey();
             else od_key_ = od_off_ + od_travel_;
-            LogLayerOnset(); // controls-59
+            LogLayerOnset((uint8_t)midi_note); // controls-59
         }
         // First note while the looper is armed: the loop starts here.
         if(loop_state_ == KidLoopState::ARMED)
@@ -15718,6 +15894,12 @@ private:
     volatile uint32_t rend_x_ = 0;  // drawn up to here
     uint32_t hon_[kOnsetMax];  // the hits it plays from (take frames)
     int hon_n_ = 0;
+    // controls-122: each hit's sound (its key, | 0x80 on CHOMPI's sound,
+    // chromatic), and its part in knob 3's groove (0 low, 1 backbeat, 2
+    // busy, 3 none)
+    uint8_t onset_snd_[kOnsetMax], lay_snd_[kOnsetMax], shp_snd_[kOnsetMax];
+    uint8_t psnd_[kOnsetMax], pat_role_[kOnsetMax];
+    int8_t pat_grv_ = -1; // the groove its fills follow (-1: as before)
     uint32_t st_at_[kPatMaxSteps + kOnsetMax]; // where each plays (loop frames), sorted
     uint8_t st_hit_[kPatMaxSteps + kOnsetMax]; // which hit
     int st_m_ = 0;

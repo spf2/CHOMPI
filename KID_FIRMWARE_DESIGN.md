@@ -240,6 +240,15 @@ At boot, kept sounds load into RAM (loop keys stream; a sound longer than 7 s ke
 
 Everything below is the record of how the firmware got here, newest first, kept as it was written. Where it disagrees with the sections above, the sections above are current.
 
+### controls-122: knob 3's added notes follow a common groove
+
+Steve Jan 1, after the groove clips: "grooves are better. we only want these when filling in beats - when you turn knob 3 right". Knob 3 turned right still fills missing bars first, then a hit on every empty beat; past that, each bar's next notes come in the order of a common groove instead of the strongest empty spot first, and each added note replays the pad the groove wants there (low, backbeat or busy). The middle, turning left, knob 2 (even, syncopated, swing on top) and his own hits are unchanged, and the groove is picked once per level, so it never switches mid-turn; turning back takes away the same notes in the same order.
+
+- When it applies: per-key pads, at least three different pads in the level, at least one of them with no note (a beat, not a tune), the pads falling into three clearly different sounds, and one of nine grooves (rock, four on the floor, boom-bap, funk, half-time, dembow, tresillo, march, break; written for CHOMPI) fitting his hits at 60% or better. Everything else, chromatic included, keeps today's fill.
+- Sorting the pads: each pad's first 30 ms, scored by brightness minus low end (on his three uploaded sounds: thump -4.2, mid -2.9, bright +0.4); sorted pads are split at the two widest gaps, the smaller past 0.35.
+- Layers: each level reads only its own hits. Reading the whole beat across layers was tried and dropped: a layer can only replay its own sound, so a one-sound layer gets no better fill (kick layer 20 off-groove notes at the top either way, snare 48, hat 0).
+- On the three-pad test beat: medium 6 added, kicks or snares between beats 6 today vs 0; top 22 added, 20 vs 0. About 3 KB of code.
+
 ### controls-121: a new sound plays right at once
 
 Steve Jan 1: "did we ever work out why guitar samples changed", then "Fix all four". Four places played a sound on tape (the whole sound sped up or slowed down) or off its note for a moment while a reading of it ran:
