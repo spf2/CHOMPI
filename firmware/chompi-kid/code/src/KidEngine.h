@@ -803,7 +803,7 @@ public:
     struct LayerFx { float amt[kFxPages]; float cur[kFxPages]; uint8_t page; };
     static constexpr float kFilterFadeGain = 25.f; // controls-86: the filter is all in .04 from its middle
     struct LayerFxRt { uint8_t on; float drive, q, comp, echo, rev, dry, fmix; DjFilter* f; Warble* w; };
-    KidEngine() {}
+    KID_SMALL KidEngine() {} // (its member set-up, once at power on, built for size)
     ~KidEngine() {}
 
     KID_SMALL void Init(float samplerate,
@@ -4047,7 +4047,7 @@ public:
             {
                 if(sus_env_[k] <= 1.f)
                     continue;
-                const double xk = (double)(k - t0b), yk = log((double)sus_env_[k]);
+                const double xk = (double)(k - t0b), yk = (double)logf(sus_env_[k]); // (logf: log pulls a 2 KB table)
                 sx += xk; sy += yk; sxx += xk * xk; sxy += xk * yk;
                 n++;
             }

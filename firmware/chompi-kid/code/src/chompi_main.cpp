@@ -323,3 +323,23 @@ __attribute__((optimize("Os"))) int main(void)
         MainLoop(nullptr);
     }
 }
+
+// Code space (Jan 1): the math library's and libgcc's objects carry
+// exception unwind tables that pull in the unwinder; nothing here throws
+// (-fno-exceptions), so these stand in for it.
+extern "C" void __aeabi_unwind_cpp_pr0(void) {}
+extern "C" void __aeabi_unwind_cpp_pr1(void) {}
+extern "C" void __aeabi_unwind_cpp_pr2(void) {}
+
+// Code space (Jan 1): the app never runs USB (the card is its only storage,
+// FatFS is linked MEDIA_SD only, and the bootloader has its own USB), so
+// these keep libDaisy's USB host and device stacks out of the build. The USB
+// peripheral is never set up, so its interrupt never fires.
+#include "ff_gen_drv.h"
+extern "C" {
+HCD_HandleTypeDef hhcd_USB_OTG_HS;
+PCD_HandleTypeDef hpcd_USB_OTG_HS;
+void HAL_HCD_IRQHandler(HCD_HandleTypeDef*) {}
+void HAL_PCD_IRQHandler(PCD_HandleTypeDef*) {}
+Diskio_drvTypeDef USBH_Driver = {};
+}
