@@ -2759,6 +2759,21 @@ namespace chompi
             // on ringing through its own chain, with its own settings.
             engine_->SetFxLive(seen_focus_);
         }
+        // controls-120 (Steve Jan 1: "when you recall a key it should play
+        // lit"): a recalled key plays its sound once, as if tapped: per-key
+        // its pad, chromatic CHOMPI's sound on the key of its own note (as
+        // recorded, plus any saved knob 1 bend; unpitched: key 12). Not while a loop or layer
+        // records: it would go into the take.
+        void PlayRecalled(int key, int slot)
+        {
+            if(engine_->IsLoopArmed() || engine_->IsLoopRecording())
+                return;
+            float base = 0.f;
+            const int midi = engine_->GetPerKeyMode() ? slot + 48
+                           : (chompi::KidEngine::MetaBaseMidi(engine_->GetTempMeta(), &base) ? chompi::KidEngine::KeyForMidi(base) : 60);
+            engine_->QueueNoteOn(key, midi, engine_->ClaimNoteStream(midi));
+            engine_->QueueNoteOff(key);
+        }
         void KeyTap(int slot, int key)
         {
             if(slot < 0 || slot >= 25)
@@ -2780,6 +2795,7 @@ namespace chompi
                 if(!ChompiUnsaved())
                 {
                     bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
+                    PlayRecalled(key, slot);
                     return;
                 }
                 engine_->DropEdit(slot);
@@ -2797,6 +2813,7 @@ namespace chompi
                 bring_flash_until_ = now_ + kBringFlashMs; bring_key_ = key; // controls-79, key controls-82
             }
             ResetCommonPageState();
+            PlayRecalled(key, slot);
             // controls-51 (Dec 14, Steve: the bring travel "should go"):
             // the sound just lands on CHOMPI, with no blink running along
             // the keys (it was controls-33's travel to CHOMPI).
@@ -4956,7 +4973,7 @@ namespace chompi
             if(bring_key_ >= 0 && now_ < bring_flash_until_)
             {
                 const float on = ((bring_flash_until_ - now_) / 250) % 2 == 1 ? 1.f : 0.f;
-                SetSmtLedFloat(led_map[bring_key_], kSampleR * on, kSampleG * on, kSampleB * on);
+                SetSmtLedFloat(led_map[bring_key_], on, on, on); // controls-120 (Steve Jan 1: "shouldn't flash blue on restore. just white.")
             }
             else
                 bring_key_ = -1;
@@ -5076,8 +5093,10 @@ namespace chompi
                 // controls-79 (Steve Dec 16: "when restoring, chompi should
                 // flash blue for a sample"): a sound brought from a key
                 // blinks CHOMPI blue for a second.
+                // controls-120 (Steve Jan 1: "shouldn't flash blue on
+                // restore. just white."): white on, dark off; steady blue after.
                 if(((bring_flash_until_ - now_) / 250) % 2 == 1)
-                    SetPthLedFloat(kPthChompi, kSampleR, kSampleG, kSampleB);
+                    SetPthLedFloat(kPthChompi, 1.f, 1.f, 1.f);
             }
             else if(engine_->TempWaiting()
                     || (engine_->GetPerKeyMode() && engine_->GetEditSlot() >= 0))

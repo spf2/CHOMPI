@@ -1000,12 +1000,14 @@ static void PickBlink(){
   const float* right = led_smt[KidPage::led_map[page->white_swid_[14]]];
   Tap(CHOMPI); Press(Key(3)); Wait(60); Release(Key(3)); Wait(20); // controls-41: brought on the release
   bool passed = false;
-  int blue_off = 0, key_blue = 0, key_off = 0;
+  int blue_off = 0, key_white = 0, key_off = 0, ch_white = 0, any_blue = 0;
   const float* k3 = led_smt[KidPage::led_map[Key(3)]];
+  auto wh = [](const float* x){ return x[0] > .8f && x[1] > .8f && x[2] > .8f; };
   for(int i = 20; i < 900; i++){ Wait(1); if(Blue(right) && right[2] > .5f) passed = true; if(Dark(c)) blue_off++;
-    if(Blue(k3)) key_blue++; else if(Dark(k3)) key_off++; }
-  Check(blue_off > 100, "controls-79: CHOMPI blinks blue as the sound comes back");
-  Check(key_blue > 100 && key_off > 100, "controls-82 (Steve: \"same with samples (but blue and chompi)\"): its key blinks blue with CHOMPI");
+    if(wh(c)) ch_white++; if(Blue(k3) || Blue(c)) any_blue++;
+    if(wh(k3)) key_white++; else if(Dark(k3)) key_off++; }
+  Check(blue_off > 100 && ch_white > 100, "controls-120 (Steve Jan 1: \"just white\"): CHOMPI blinks white as the sound comes back");
+  Check(key_white > 100 && key_off > 100 && any_blue == 0, "its key blinks white with CHOMPI, no blue in the blink");
   Wait(300);
   Check(eng->GetTempOrigin() == 3 && !passed, pk ? "per-key: its sound comes to CHOMPI, nothing runs along the keys"
                                                  : "its sound comes to CHOMPI, nothing runs along the keys");
@@ -1226,9 +1228,9 @@ static void WaitingSound(){
   Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6)); Wait(100);
   Check(eng->GetTempOrigin() == 6 && eng->temp_.Length() == kept6, "a tap on a lit key drops the new take for that key's sound");
   Check(eng->GetSelectedSlot() == 6 && eng->slots_[6].Length() == kept6, "and picks that key's sound, as it was");
-  { const float* k = led_smt[KidPage::led_map[Key(6)]]; int white = 0;
-    for(int i = 0; i < 480; i++){ Wait(1); if(!(i % 20) && White(k)) white++; }
-    Check(white == 0, "no white flash any more"); }
+  { const float* k = led_smt[KidPage::led_map[Key(6)]]; int blue = 0;
+    for(int i = 0; i < 480; i++){ Wait(1); if(!(i % 20) && Blue(k)) blue++; }
+    Check(blue == 0, "its key blinks white, not blue (controls-120)"); }
   Tap(CHOMPI); Tap(Key(3)); Wait(50);
   Check(eng->GetSelectedSlot() == 3, "(back to key 3)");
   // knob 6 press and turn while a sound waits
@@ -2985,10 +2987,10 @@ static void PerKeyEdit(){
   Turn(1, 8); Wait(300);
   snprintf(w, sizeof w, "%s: with CHOMPI empty the knobs change nothing", m);
   Check(eng->GetSlotTrimStart(0) == s0 && eng->GetSlotTrimStart(1) == o1 && !eng->TempWaiting(), w);
-  Tap(CHOMPI); Tap(Key(0)); Wait(600);
+  Tap(CHOMPI); Tap(Key(0)); Wait(1100); // past the white recall blink (controls-120)
   const float* c = led_pth[KidPage::kPthChompi];
   snprintf(w, sizeof w, "%s: CHOMPI, then key 1: its sound is on CHOMPI (blue)", m);
-  Check(eng->GetTempOrigin() == 0 && Blue(c), w);
+  Check(eng->GetTempOrigin() == 0 && c[0] == 0.f && c[2] > .2f, w); // its steady (dim) blue after the white blink
   Turn(1, 8); Wait(1500);
   const float t1 = eng->GetTempTrimStart();
   snprintf(w, sizeof w, "%s: knob 2 trims the copy; key 1 keeps its original", m);
@@ -5236,8 +5238,8 @@ static void Controls82Lights(){
   const float* k6 = led_smt[KidPage::led_map[Key(6)]];
   Tap(CHOMPI); Press(Key(6)); Wait(60); Release(Key(6));
   int blue = 0, off = 0, green = 0;
-  for(int i = 0; i < 900; i++){ Wait(1); if(Blue(k6)) blue++; else if(Dark(k6)) off++; if(GreenOnly(k6)) green++; }
-  Check(blue > 100 && off > 100 && green == 0, "a saved loop's key, brought back: it blinks blue like a sound, never green");
+  for(int i = 0; i < 900; i++){ Wait(1); if(White(k6)) blue++; else if(Dark(k6)) off++; if(GreenOnly(k6)) green++; }
+  Check(blue > 100 && off > 100 && green == 0, "a saved loop's key, brought back: it blinks white like a sound, never green (controls-120)");
   Check(eng->TempWaiting() && eng->GetTempOrigin() == 6 && eng->IsLoopEmpty(), "its mix is on CHOMPI; the looper stays empty");
 }
 static std::vector<float> voice81, beat81;
@@ -8214,6 +8216,49 @@ static void Controls119Beat(){
     check("a ringing tune of 8 notes", true); }
 }
 
+// controls-120 (Steve Jan 1: "when you recall a key it should play lit"):
+// CHOMPI, then a quick tap on a lit key, brings its sound and plays it once:
+// chromatic at its own pitch, per-key its pad; not while a layer records.
+static float Tone120a(uint64_t n){ const float t=(float)n/48000.f; return t<.3f?0.f:.3f*sinf(2*(float)M_PI*330.f*t)*expf(-(t-.3f)/.6f); }
+static float Tone120b(uint64_t n){ const float t=(float)n/48000.f; return t<.3f?0.f:.3f*sinf(2*(float)M_PI*196.f*t)*expf(-(t-.3f)/.6f); }
+static void Controls120Recall(){
+  printf("--- controls-120: a recalled key plays its sound ---\n");
+  auto voiceOn = [](int key){ for(auto& v : eng->voices_) if(v.active && v.key == (int)Key(key)) return &v; return (chompi::KidVoice*)nullptr; };
+  auto recall = [&](int key, double* rms, float* spd, int* slot, bool* tmp){
+    std::vector<float> o; Send(); cap = &o; Tap(Key(key)); Wait(60);
+    const chompi::KidVoice* v = voiceOn(key); *spd = v ? v->speed : 0.f; *slot = v ? v->slot : -99; *tmp = v ? v->is_temp : false;
+    Wait(1200); cap = nullptr; double e = 0; for(float x : o) e += x * x; *rms = 10 * log10(e / (o.size() ? o.size() : 1) + 1e-20); };
+  double r; float sp; int sl; bool tm;
+  PowerOn(false);
+  RecordWith(Tone120a, 1500); KeepOn(3);
+  RecordWith(Tone120b, 1500); KeepOn(5);
+  Wait(500);
+  recall(3, &r, &sp, &sl, &tm);
+  printf("  chromatic, key 4 recalled: %.1f dB, speed %.3f, CHOMPI's sound %d, CHOMPI from key %d\n", r, sp, (int)tm, eng->GetTempOrigin());
+  Check(eng->GetTempOrigin() == 3 && r > -40. && tm, "chromatic: CHOMPI, then a quick tap on a lit key, brings its sound and plays it");
+  Check(fabsf(sp - 1.f) < .06f, "at its own pitch (the key it was on adds nothing)");
+  recall(3, &r, &sp, &sl, &tm);
+  Check(r > -40., "recalling the key already on CHOMPI plays it too");
+  { Send(); Tap(Key(5)); Wait(100); Press(Key(12)); Wait(60); int n = 0; for(auto& v : eng->voices_) if(v.active && v.env_target > 0.f) n++;
+    Release(Key(12)); Wait(1500);
+    Check(n >= 1 && eng->GetTempOrigin() == 5, "a key played straight after plays as usual"); }
+  // a layer armed: a recall plays nothing (it would go into the layer)
+  eng->SetLoopBars(1);
+  Tap(LOOP); Wait(200); Press(Key(7)); Wait(300); Release(Key(7)); WaitTakeClose(); Wait(300);
+  Wait(450); Tap(LOOP); Wait(300);
+  const bool armed = eng->IsLoopArmed() || eng->IsLoopRecording();
+  Send(); Tap(Key(3)); Wait(60);
+  Check(armed && voiceOn(3) == nullptr, "with a layer waiting to record, a recall brings the sound but plays nothing");
+  Wait(300); Tap(LOOP); Wait(1500);
+  PowerOn(true);
+  RecordWith(Tone120a, 1500); KeepOn(2);
+  RecordWith(Tone120b, 1500); KeepOn(6);
+  Wait(500);
+  recall(2, &r, &sp, &sl, &tm);
+  printf("  per-key, pad 3 recalled: %.1f dB, speed %.3f, slot %d\n", r, sp, sl);
+  Check(r > -40. && (sl == 2 || tm), "per-key: the recalled pad plays its own sound");
+}
+
 // controls-119 (Steve Dec 31: "guitar sustain should ensure volume is high
 // on new notes and fade older notes subtly. also i think higher notes might
 // have lower volume for some reason."): a new note eases the older ones
@@ -8654,6 +8699,7 @@ int main(){
   if(getenv("SWEEP113")){ FourHitsSweep(); return 0; }
   if(getenv("LIVE114")){ LiveFile(getenv("LIVE114")); return 0; }
   if(getenv("ONLY114")){ LiveTake114(); printf("%d failed\n", fails); return fails ? 1 : 0; }
+  if(getenv("ONLY120")){ Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119S")){ Controls119Sustain(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY119")){ Controls119Beat(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY117")){ Controls117EmptyBar(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -8801,7 +8847,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall();
   TapSave();
   Knob1Steps();
   LayerLimit();
