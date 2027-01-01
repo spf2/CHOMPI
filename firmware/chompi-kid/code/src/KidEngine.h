@@ -11253,7 +11253,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-121"; // the build, in the card log (bump with each build)
+    static constexpr const char* kKidFwTag = "controls-122"; // the build, in the card log (bump with each build)
     void QueueLog(const char* line)
     {
 #if !KID_LOG
