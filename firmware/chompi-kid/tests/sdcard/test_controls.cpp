@@ -21,9 +21,9 @@ static std::vector<int16_t> alm(2 * KidEngine::kAlignScratchFrames * 2);
 static std::vector<int16_t> drym(kKidSlotFrames * 2); // controls-63
 static int16_t* test_synth_mem(){ static std::vector<int16_t> m(KidEngine::kSynthFrames * 2); return m.data(); } // controls-78
 static int16_t* test_shift_mem(){ static std::vector<int16_t> m((kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains); return m.data(); } // controls-79
-static int8_t* test_note_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) * kKidTuneSteps, -1); return m.data(); } // controls-80
-static uint32_t* test_mark_mem(){ static std::vector<uint32_t> m((kKidNumSlots + 1) * kKidMarkCap); return m.data(); } // controls-80
-static int8_t* test_tune_mem(){ static std::vector<int8_t> m((kKidNumSlots + 1) * kKidTuneSteps); return m.data(); } // controls-79
+static int8_t* test_note_mem(){ static std::vector<int8_t> m(kKidTuneBufs * kKidTuneSteps, -1); return m.data(); } // controls-80
+static uint32_t* test_mark_mem(){ static std::vector<uint32_t> m(kKidTuneBufs * kKidMarkCap); return m.data(); } // controls-80
+static int8_t* test_tune_mem(){ static std::vector<int8_t> m(kKidTuneBufs * kKidTuneSteps); return m.data(); } // controls-79
 static void* test_warb_mem(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * (kKidLoopLevels + 1) + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); } // controls-78
 static chompi::InterpolatedDelayLine::AudioSample* test_pad_del(){ static std::vector<chompi::InterpolatedDelayLine::AudioSample> m(kKidPadFxChains * kKidDelayFrames); return m.data(); } // controls-92
 static void* test_pad_warb(){ static std::vector<uint8_t> m(sizeof(chompi::Warble) * kKidPadFxChains + 64); return (void*)(((uintptr_t)m.data() + 15) & ~(uintptr_t)15); }

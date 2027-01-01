@@ -53,9 +53,9 @@ int16_t DSY_SDRAM_BSS stream_mem[kKidMaxStreams * 2 * kKidStreamChunkFrames * 2]
 int16_t DSY_SDRAM_BSS preroll_mem[kKidSlotFrames * 2]; // CHOMPI pre-roll (swaps with temp)
 int16_t DSY_SDRAM_BSS synth_mem[KidEngine::kSynthFrames * 2]; // controls-78: the tape synth
 int16_t DSY_SDRAM_BSS shift_mem[(kKidLoopLevels + 2) * KidEngine::kShiftMaxGrains]; // controls-79: layer pitch grain tables
-int8_t DSY_SDRAM_BSS tune_mem[(kKidNumSlots + 1) * kKidTuneSteps]; // controls-79: note-by-note tuning
-uint32_t DSY_SDRAM_BSS mark_mem[(kKidNumSlots + 1) * kKidMarkCap]; // controls-80: sung takes' pitch marks
-int8_t DSY_SDRAM_BSS note_mem[(kKidNumSlots + 1) * kKidTuneSteps]; // controls-80: their notes, for the keys' lights
+int8_t DSY_SDRAM_BSS tune_mem[kKidTuneBufs * kKidTuneSteps]; // controls-79: note-by-note tuning
+uint32_t DSY_SDRAM_BSS mark_mem[kKidTuneBufs * kKidMarkCap]; // controls-80: sung takes' pitch marks
+int8_t DSY_SDRAM_BSS note_mem[kKidTuneBufs * kKidTuneSteps]; // controls-80: their notes, for the keys' lights
 int16_t DSY_SDRAM_BSS dry_mem[kKidSlotFrames * 2]; // controls-63: a sound's dry take, kept or read back
 // controls-38: long takes and the song pass through a 4 s ring on their
 // way to the card; a long sound kept from the card goes through a chunk.

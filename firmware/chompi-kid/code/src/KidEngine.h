@@ -123,6 +123,9 @@ static constexpr size_t kKidTuneSteps     = kKidSlotFrames / kKidTuneFrames + 1;
 // controls-80: a sung take's pitch marks (one a period of its voice, one
 // every kKidMarkUnv frames where it has no note), for harmonizing.
 static constexpr size_t kKidMarkCap       = 4096;
+// The buffers with a note reading: the keys, CHOMPI's and (controls-121)
+// the dry take's.
+static constexpr size_t kKidTuneBufs      = kKidNumSlots + 2;
 static constexpr uint32_t kKidMarkVoiced  = 0x80000000u;
 static constexpr uint32_t kKidMarkMute    = 0x40000000u; // a lip smack: no grain
 static constexpr uint32_t kKidMarkLvl     = 0x0FF00000u; // its level, while worked out
@@ -2887,6 +2890,7 @@ public:
     {
         for(size_t s = 0; s < kKidNumSlots; s++) slots_[s].tune = m + s * kKidTuneSteps;
         temp_.tune = m + kKidNumSlots * kKidTuneSteps;
+        dry_.tune = m + (kKidNumSlots + 1) * kKidTuneSteps; // controls-121
     }
     // controls-80: room for each buffer's pitch marks (kKidMarkCap each).
     void SetMarkMem(uint32_t* m, int8_t* notes)
@@ -2898,6 +2902,8 @@ public:
         }
         temp_.marks = m + kKidNumSlots * kKidMarkCap;
         temp_.note = notes + kKidNumSlots * kKidTuneSteps;
+        dry_.marks = m + (kKidNumSlots + 1) * kKidMarkCap; // controls-121
+        dry_.note = notes + (kKidNumSlots + 1) * kKidTuneSteps;
     }
     static constexpr size_t kTuneMaxWin = kKidSlotFrames / kTuneWinFrames + 1;
     // controls-81 (Steve Dec 17: "it's too hard to get it to recognize a
@@ -2919,6 +2925,14 @@ public:
     inline bool TuneFresh(const KidBuffer& b, const KidSlotMeta& m) const
     {
         return b.tune_gen == b.gen && b.tune_f0 == m.pitch_freq;
+    }
+    // controls-121: the loaded dry take still being read (its notes, then
+    // its grains' levels), or waiting its turn.
+    bool DryReading() const
+    {
+        if(!dry_read_ || !TuneWants(dry_, dry_rmeta_, false)) return false;
+        if(!TuneFresh(dry_, dry_rmeta_) || tune_buf_ == &dry_ || gm_buf_ == &dry_) return true;
+        return false;
     }
     // controls-119: how loud its grains play moved up or down against the
     // take itself, one step of 2^(1/2) a call: 0.25 s of grains made off to
@@ -2993,6 +3007,11 @@ public:
             {
                 pick = &temp_;
                 tune_meta_ = &temp_meta_;
+            }
+            else if(dry_read_ && TuneWants(dry_, dry_rmeta_, false) && !TuneFresh(dry_, dry_rmeta_))
+            {
+                pick = &dry_; // controls-121: before it swaps onto CHOMPI
+                tune_meta_ = &dry_rmeta_;
             }
             else if(!IsLoadingSlots() && !store_active_)
                 for(size_t k = 0; k < kKidNumSlots && pick == nullptr; k++)
@@ -3248,27 +3267,24 @@ public:
     // inside a note (a breath, a rough patch) take the note's pitch, so
     // the whole note moves with the key.
     static constexpr int kSungHeldWin = 5;
-    KID_OS int TuneFinish(KidBuffer& b, float f0, float* home = nullptr)
+    // controls-121: the note windows shaped (a lone octave slip dropped,
+    // runs of one note found, the gaps inside a run filled with its note),
+    // each run handed to on_run(start, end, its note, its windows). The
+    // same for a whole take (all) and, while it records, for the windows
+    // so far: then nw_slip windows are known, the last isn't checked for a
+    // slip, and the run still going isn't closed. Returns the first window
+    // whose value may still change (nw_slip for a whole take).
+    template<class F>
+    int TuneShape(float* m, int nw, bool all, F&& on_run)
     {
-        int held = 0;           // controls-81: distinct notes held 0.2 s
-        float held_med[8];
-        int home_cnt = 0;
-        if(home != nullptr) *home = 0.f;
-        const int nw = (int)tune_nw_;
-        float* m = tune_m_;
         // A lone window far from both neighbours (an octave slip): dropped.
         for(int w = 1; w + 1 < nw; w++)
             if(m[w] > 0.f && m[w - 1] > 0.f && m[w + 1] > 0.f && fabsf(m[w] - m[w - 1]) > 1.f
                && fabsf(m[w] - m[w + 1]) > 1.f && fabsf(m[w - 1] - m[w + 1]) < .5f)
                 m[w] = 0.f;
-        // controls-81: no pitch for the whole take yet (a melody): the A440
-        // grid, worked out again once its home note is its pitch.
-        const float base = f0 > 0.f ? 69.f + 12.f * log2f(f0 / 440.f) : 69.f;
+        const int nr = all ? nw : nw - 1; // (the last one's slip check waits for the next)
         // Runs: a note goes on while the pitch stays within 3/4 of a
         // semitone of its mean so far, across gaps of up to 2 windows.
-        int8_t* step = tune_step_; // per window: the note's cents, or 127 = none
-        for(int w = 0; w < nw; w++) step[w] = 127;
-        for(int w = 0; w < nw; w++) tune_note_[w] = -1; // controls-80
         int rs = -1, gap = 0, cnt = 0;
         float sum = 0.f;
         auto close = [&](int end) {
@@ -3279,24 +3295,12 @@ public:
                 for(int w = rs; w < end; w++) if(m[w] > 0.f) v[k++] = m[w];
                 for(int i = 1; i < k; i++) { const float t = v[i]; int j = i; while(j > 0 && v[j - 1] > t) { v[j] = v[j - 1]; j--; } v[j] = t; }
                 const float med = (k & 1) ? v[k / 2] : .5f * (v[k / 2 - 1] + v[k / 2]);
-                if(cnt >= kSungHeldWin)
-                {
-                    bool fresh = true;
-                    for(int h = 0; h < held && h < 8; h++)
-                        if(fabsf(held_med[h] - med) < .75f) fresh = false;
-                    if(fresh && held < 8) held_med[held++] = med;
-                    if(cnt > home_cnt && home != nullptr) { home_cnt = cnt; *home = med; }
-                }
                 for(int w = rs; w < end; w++) if(m[w] <= 0.f) m[w] = med; // controls-81
-                const float x = med - base; // the whole take's step is already in
-                float c = 100.f * (roundf(x) - x);
-                c = c > 50.f ? 50.f : (c < -50.f ? -50.f : c);
-                for(int w = rs; w < end; w++) step[w] = (int8_t)lroundf(c);
-                for(int w = rs; w < end && w < (int)kTuneMaxWin; w++) tune_note_[w] = (int8_t)lroundf(base + roundf(x));
+                on_run(rs, end, med, cnt);
             }
             rs = -1; cnt = 0; sum = 0.f; gap = 0;
         };
-        for(int w = 0; w < nw; w++)
+        for(int w = 0; w < nr; w++)
         {
             if(m[w] <= 0.f)
             {
@@ -3309,7 +3313,41 @@ public:
             cnt++;
             sum += m[w];
         }
-        close(nw);
+        if(all) { close(nw); return nw; }
+        // Still going: its windows with a note are settled, the gaps in it
+        // aren't (filled only once it ends).
+        int f = rs >= 0 ? rs : nr;
+        while(f < nr && m[f] > 0.f) f++;
+        return f;
+    }
+    KID_OS int TuneFinish(KidBuffer& b, float f0, float* home = nullptr)
+    {
+        int held = 0;           // controls-81: distinct notes held 0.2 s
+        float held_med[8];
+        int home_cnt = 0;
+        if(home != nullptr) *home = 0.f;
+        const int nw = (int)tune_nw_;
+        // controls-81: no pitch for the whole take yet (a melody): the A440
+        // grid, worked out again once its home note is its pitch.
+        const float base = f0 > 0.f ? 69.f + 12.f * log2f(f0 / 440.f) : 69.f;
+        int8_t* step = tune_step_; // per window: the note's cents, or 127 = none
+        for(int w = 0; w < nw; w++) step[w] = 127;
+        for(int w = 0; w < nw; w++) tune_note_[w] = -1; // controls-80
+        TuneShape(tune_m_, nw, true, [&](int rs, int end, float med, int cnt) {
+            if(cnt >= kSungHeldWin)
+            {
+                bool fresh = true;
+                for(int h = 0; h < held && h < 8; h++)
+                    if(fabsf(held_med[h] - med) < .75f) fresh = false;
+                if(fresh && held < 8) held_med[held++] = med;
+                if(cnt > home_cnt && home != nullptr) { home_cnt = cnt; *home = med; }
+            }
+            const float x = med - base; // the whole take's step is already in
+            float c = 100.f * (roundf(x) - x);
+            c = c > 50.f ? 50.f : (c < -50.f ? -50.f : c);
+            for(int w = rs; w < end; w++) step[w] = (int8_t)lroundf(c);
+            for(int w = rs; w < end && w < (int)kTuneMaxWin; w++) tune_note_[w] = (int8_t)lroundf(base + roundf(x));
+        });
         // Between notes and after the last, the note before holds (its
         // ring); before the first, the first.
         int8_t first = 0;
@@ -9566,6 +9604,10 @@ public:
             const size_t frames = temp_.Length();
             std::copy(&temp_.mem[0], &temp_.mem[frames * 2], &dst.mem[0]);
             dst.length_frames = frames;
+            // controls-121 (Steve Jan 1, "Fix all four"): the key takes
+            // CHOMPI's note reading with it, so it isn't read again (from
+            // after the card write) while it plays on tape.
+            CopyAnalysis(dst, temp_);
             meta = temp_meta_;
             meta.source = KidSlotSource::MIC;
             // Gentle auto-balance: the slot's starting volume, from the
@@ -14630,8 +14672,11 @@ private:
     {
         if(dry_.mem == nullptr || temp_.Empty() || TempLong()) return;
         const size_t n = temp_.Length() < dry_.capacity_frames ? temp_.Length() : dry_.capacity_frames;
+        dry_read_ = false;
+        dry_.Clear(); // controls-121: a new take here (its reading follows)
         std::copy(&temp_.mem[0], &temp_.mem[n * 2], &dry_.mem[0]);
         dry_.length_frames = n;
+        if(n == temp_.Length()) CopyAnalysis(dry_, temp_);
         dry_meta_ = temp_meta_;
         for(int p = 0; p < kFxPages; p++) dry_amt_[p] = fx_amount_[p];
         dry_dial_ = chompi_fx_dial_;
@@ -14645,6 +14690,7 @@ private:
         const size_t n = dry_.Length();
         std::copy(&dry_.mem[0], &dry_.mem[n * 2], &temp_.mem[0]);
         temp_.length_frames = n;
+        CopyAnalysis(temp_, dry_); // controls-121: not read again
         const float vol = temp_meta_.volume;
         temp_meta_ = dry_meta_;
         temp_meta_.volume = vol;
@@ -14688,7 +14734,8 @@ private:
     void AbortDryLoad()
     {
         if(!dry_loading_) return;
-        f_close(&dry_file_);
+        if(!dry_read_) f_close(&dry_file_); // (closed once loaded)
+        dry_read_ = false;
         dry_loading_ = false;
     }
     void BeginDryLoad(int slot)
@@ -14707,6 +14754,8 @@ private:
         }
         dry_load_total_ = bytes / 4;
         if(dry_load_total_ > dry_.capacity_frames) dry_load_total_ = dry_.capacity_frames;
+        dry_read_ = false;
+        dry_.Clear(); // controls-121: whatever reading it had is for another take
         dry_load_done_ = 0;
         dry_load_slot_ = slot;
         dry_load_gen_ = temp_.gen;
@@ -14751,10 +14800,25 @@ private:
             dry_load_done_ += br / 4;
             if(dry_load_done_ < dry_load_total_) return;
         }
-        f_close(&dry_file_);
+        if(!dry_read_)
+        {
+            f_close(&dry_file_);
+            if(dry_load_done_ == 0) { dry_loading_ = false; return; }
+            // controls-121 (Steve Jan 1, "Fix all four"): the dry take's
+            // note reading is done before it swaps in (the key's wet copy,
+            // read already, plays meanwhile), so CHOMPI never plays it on
+            // tape while it's read, brighter and at another level.
+            dry_.length_frames = dry_load_done_;
+            dry_rmeta_ = KidSlotMeta();
+            dry_rmeta_.source = KidSlotSource::MIC;
+            dry_rmeta_.has_pitch = dry_chunk_.has_pitch != 0;
+            dry_rmeta_.chord = dry_chunk_.reserved[0] == 1 ? 1 : 0;
+            dry_rmeta_.pitch_freq = dry_chunk_.pitch_freq;
+            dry_read_ = true;
+        }
+        if(DryReading()) return;
+        dry_read_ = false;
         dry_loading_ = false;
-        const size_t n = dry_load_done_;
-        if(n == 0) return;
         // controls-87: no StopAllVoices (it cut every pad): CHOMPI's notes
         // move onto the key's own sound, then the dry take swaps in.
         dry_swap_wait_ = true;
@@ -14778,6 +14842,7 @@ private:
         temp_meta_.attack = c.attack;
         temp_meta_.decay = c.decay;
         for(size_t i = 0; i < kKidWaveSlices; i++) temp_meta_.wave_peaks[i] = c.wave_peaks[i];
+        CopyAnalysis(temp_, dry_); // controls-121: read before the swap
         temp_waiting_ = true;
         dry_restore_dial_ = daisysp::fclamp(c.dial, 0.f, 1.f);
         // controls-87: edits kept for this key, in the dry take's terms.
@@ -14879,6 +14944,8 @@ private:
     float dry_restore_dial_ = .5f;
     uint32_t dry_restore_count_ = 0;
     bool dry_stashed_ = false, dry_write_pending_ = false, dry_writing_ = false, dry_loading_ = false;
+    bool dry_read_ = false;   // controls-121: the loaded dry take is being read
+    KidSlotMeta dry_rmeta_;   // its pitch, for the reading
     alignas(32) FIL dry_file_;
     KidDryChunk dry_chunk_;
     size_t dry_load_total_ = 0, dry_load_done_ = 0;
