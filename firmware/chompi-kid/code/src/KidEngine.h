@@ -508,6 +508,35 @@ struct KidLayerFileHeader
     int8_t   shift_b[2];    // controls-79: levels 5-6's pitch
 };
 static_assert(sizeof(KidLayerFileHeader) == 192, "layer file header is 192 bytes");
+// controls-123 (Steve Jan 2, "Sounds right, build it", to new loop saves
+// keeping what he played, so knobs 2 and 3 work on a loop brought back):
+// after the levels, a file whose header has flags bit 1 goes on with each
+// level's take as played and its hits and turns, newest level first.
+// Older firmware reads only the levels and stops there (the version stays
+// 6); a file without the bit (every save before 123) comes back as before,
+// its knobs 2 and 3 blinking amber.
+struct KidHitTail
+{
+    char     magic[4];   // "KHIT"
+    uint32_t n;          // levels with a take kept, below
+    uint32_t hits1;      // the first loop's hits (when it's one of them)
+    float    b1, P;      // its beat 1 and beat (frames)
+    uint32_t avail;      // its take's length
+    uint32_t on1[96];
+    uint8_t  snd1[96];
+};
+struct KidHitRec // then that many of these, each followed by its take
+{
+    uint8_t  lv, kind;   // the level; 1 the first loop, 2 a layer
+    int8_t   dens, sub;  // knob 3
+    uint32_t off, frames; // where its take sits in a level buffer
+    uint32_t L, n;
+    float    P, k2, swing, sync, help; // knob 2
+    uint8_t  at_start, pad[3];
+    uint32_t on[96];     // a layer's hits, its sounds
+    uint8_t  snd[96];
+};
+static_assert(sizeof(KidHitTail) == 504 && sizeof(KidHitRec) == 524, "hits tail");
 static constexpr size_t kKidLayerHdrV1 = 64;  // version 1 files: the first 64
 static constexpr size_t kKidLayerHdrV2 = 128; // version 2 files: the first 128
 static constexpr size_t kKidLayerHdrV3 = 160; // version 3 files: the first 160
@@ -6085,8 +6114,12 @@ public:
     KID_SMALL void ShpStash()
     {
         if(shp_ == 0 || LvlOf(shp_mem_) < 0) return;
+        ShpStashTo(BufIdx(shp_mem_));
+    }
+    KID_SMALL void ShpStashTo(int b)
+    {
         static_assert(sizeof(ShpSv::on) == sizeof(shp_on_), "hits");
-        ShpSv& v = ShpSlots()[BufIdx(shp_mem_)];
+        ShpSv& v = ShpSlots()[b];
         v.kind = shp_; v.L = pat_L_; v.P = shp_P_; v.n = shp_n_;
         memcpy(v.on, shp_on_, sizeof(v.on));
         memcpy(v.snd, shp_snd_, sizeof(v.snd));
@@ -10714,6 +10747,93 @@ public:
             for(int p = 0; p < kFxPages; p++)
                 e.amt[p] = (uint8_t)(1.5f + 254.f * x.amt[p]);
         }
+        HitPlan(); // controls-123
+        if(hit_n_ > 0) h.flags |= 2u;
+    }
+    // controls-123: which levels keep their take as played in the file,
+    // newest first (they get the spare buffers first when it comes back).
+    KID_SMALL void HitPlan()
+    {
+        hit_n_ = 0;
+        hit_k_ = -1;
+        hit_f_ = -1;
+        const bool first = shp_ == 1 && beat_orig_ != nullptr && lvl_count_ >= 1;
+        if(first) ShpStashTo(BufIdx(lvl_mem_[0])); // the first loop alone: its turns
+        else ShpStash(); // the level the knobs are on now: its turns
+        for(int i = lvl_count_ - 1; i >= 0; i--)
+        {
+            const int b = BufIdx(lvl_mem_[i]);
+            const ShpSv& v = shp_sv_[b];
+            const int16_t* t = (i == 0 && first) ? beat_orig_ : sorig_[b];
+            uint32_t off = 0, fr = 0;
+            if(v.kind == 2) { off = (uint32_t)loop_start_frame_; fr = v.L; }
+            else if(v.kind == 1) fr = pat_avail_;
+            if(t == nullptr || fr == 0 || (uint64_t)off + fr > kKidLoopFrames || v.n < 0 || v.n > kOnsetMax)
+                continue;
+            hit_lv_[hit_n_] = (int8_t)i;
+            hit_src_[hit_n_] = t;
+            hit_off_[hit_n_] = off;
+            hit_fr_[hit_n_] = fr;
+            hit_n_++;
+        }
+    }
+    // Writes the next piece of the takes after the levels. False if the
+    // card failed.
+    KID_SMALL bool PollHitStore()
+    {
+        UINT bw = 0;
+        if(hit_k_ < 0)
+        {
+            KidHitTail& t = hit_io_.t;
+            memset(&t, 0, sizeof(t));
+            memcpy(t.magic, "KHIT", 4);
+            t.n = (uint32_t)hit_n_;
+            t.hits1 = (uint32_t)(pt_hits_ < 0 ? 0 : (pt_hits_ > kOnsetMax ? kOnsetMax : pt_hits_));
+            t.b1 = pt_b1_;
+            t.P = pt_P_;
+            t.avail = pat_avail_;
+            for(int i = 0; i < kOnsetMax; i++) t.on1[i] = (uint32_t)onset_frames_[i];
+            memcpy(t.snd1, onset_snd_, sizeof(t.snd1));
+            if(f_write(&store_file_, &t, sizeof(t), &bw) != FR_OK || bw != sizeof(t)) return false;
+            hit_k_ = 0;
+            hit_f_ = -1;
+            return true;
+        }
+        if(hit_f_ < 0)
+        {
+            const int i = hit_lv_[hit_k_];
+            const ShpSv& v = shp_sv_[BufIdx(lvl_mem_[i])];
+            KidHitRec& r = hit_io_.r;
+            memset(&r, 0, sizeof(r));
+            r.lv = (uint8_t)i;
+            r.kind = v.kind;
+            r.dens = v.dens;
+            r.sub = v.sub;
+            r.off = hit_off_[hit_k_];
+            r.frames = hit_fr_[hit_k_];
+            r.L = v.L;
+            r.n = (uint32_t)v.n;
+            r.P = v.P; r.k2 = v.k2; r.swing = v.swing; r.sync = v.sync; r.help = v.help;
+            r.at_start = v.at_start ? 1 : 0;
+            memcpy(r.on, v.on, sizeof(r.on));
+            memcpy(r.snd, v.snd, sizeof(r.snd));
+            if(f_write(&store_file_, &r, sizeof(r), &bw) != FR_OK || bw != sizeof(r)) return false;
+            hit_f_ = 0;
+            return true;
+        }
+        const uint32_t fr = hit_fr_[hit_k_];
+        const uint32_t left = fr - (uint32_t)hit_f_;
+        const uint32_t want = left < kKidFileChunkFrames ? left : (uint32_t)kKidFileChunkFrames;
+        if(f_write(&store_file_, hit_src_[hit_k_] + ((size_t)hit_off_[hit_k_] + (size_t)hit_f_) * 2,
+                   want * 4, &bw) != FR_OK || bw == 0)
+            return false;
+        hit_f_ += (int32_t)(bw / 4);
+        if((uint32_t)hit_f_ >= fr)
+        {
+            hit_k_++;
+            hit_f_ = -1;
+        }
+        return true;
     }
     KID_SMALL static uint8_t BendCode(float r)
     {
@@ -10897,6 +11017,20 @@ public:
                 lay_frames_ = 0;
             }
         }
+        // controls-123: then each level's take as played
+        if(lay_idx_ >= lay_count_ && len > 0 && hit_n_ > 0 && hit_k_ < hit_n_)
+        {
+            if(!PollHitStore())
+            {
+                f_close(&store_file_);
+                f_unlink(tmp);
+                QueueLog("loop takes: write failed\r\n");
+                lay_store_ = false;
+                FinishStore();
+                return true;
+            }
+            if(hit_k_ < hit_n_) return false;
+        }
         if(lay_idx_ >= lay_count_ || len == 0)
         {
             f_sync(&store_file_);
@@ -10922,6 +11056,7 @@ public:
     inline bool IsLoopReopening() const { return reopen_active_ || reopen_request_slot_ >= 0; }
     inline int GetReopenSlot() const { return reopen_active_ ? reopen_slot_ : reopen_request_slot_; }
     inline uint32_t LoopReopenCount() const { return reopen_count_; }
+    inline int ReopenTakes() const { return reopen_takes_; } // controls-123
     // controls-83 (Steve Dec 18: "the urgent issue is how you can
     // accidentally pick a loop and get totally surprising behavior today"):
     // no key puts a loop back in the looper any more. A saved loop is a
@@ -11029,6 +11164,8 @@ public:
         reopen_idx_ = 0;
         reopen_frames_ = 0;
         reopen_active_ = true;
+        reopen_tail_ = false;
+        reopen_takes_ = 0;
         ShpClear();          // controls-115: a loop brought back keeps no take as played,
     }
     // controls-53: each reopened level's own length (older files: the loop's).
@@ -11093,6 +11230,18 @@ public:
         if((int32_t)(daisy::System::GetNow() - reopen_start_at_) < 0)
             return;
         const KidLayerFileHeader& h = reopen_hdr_;
+        if(reopen_tail_)
+        {
+            // controls-123: the takes after the levels. A card error or a
+            // file cut short only loses the takes not in yet.
+            if(!PollHitRead())
+            {
+                reopen_tail_ = false;
+                f_close(&reopen_file_);
+                FinishLoopReopen();
+            }
+            return;
+        }
         const size_t len = h.length_frames;
         const size_t left = len - reopen_frames_;
         const size_t want = left < kKidFileChunkFrames ? left : kKidFileChunkFrames;
@@ -11119,8 +11268,98 @@ public:
         reopen_frames_ = 0;
         if(++reopen_idx_ < (int)h.count)
             return;
+        if(!reopen_flat_ && h.version >= 6 && (h.flags & 2u))
+        {
+            reopen_tail_ = true; // controls-123: its takes as played follow
+            rh_k_ = -1;
+            rh_f_ = -1;
+            return;
+        }
         f_close(&reopen_file_);
         FinishLoopReopen();
+    }
+    // controls-123: a level buffer no level or kept take has (past the
+    // levels read back), or null.
+    KID_SMALL int16_t* HitSpare(int count) const
+    {
+        for(int j = count; j < kKidLoopLevels; j++)
+        {
+            const int16_t* p = lvl_mem_[j];
+            bool kept = p == drop_mem_;
+            for(int b = 0; b < kKidLoopBuffers && !kept; b++) kept = sorig_[b] == p;
+            if(!kept) return lvl_mem_[j];
+        }
+        return nullptr;
+    }
+    // The next piece of the takes. False when they're all in, or the rest
+    // can't be read.
+    KID_SMALL bool PollHitRead()
+    {
+        const KidLayerFileHeader& h = reopen_hdr_;
+        UINT br = 0;
+        if(rh_k_ < 0)
+        {
+            KidHitTail& t = hit_io_.t;
+            if(f_read(&reopen_file_, &t, sizeof(t), &br) != FR_OK || br != sizeof(t)
+               || memcmp(t.magic, "KHIT", 4) != 0 || t.n > (uint32_t)kKidLoopLevels
+               || t.hits1 > (uint32_t)kOnsetMax)
+                return false;
+            // the first loop's hits, for its level (if it kept its take)
+            pt_hits_ = (int)t.hits1;
+            pt_b1_ = t.b1;
+            pt_P_ = t.P;
+            pat_avail_ = t.avail <= kKidLoopFrames ? t.avail : (uint32_t)kKidLoopFrames;
+            for(int i = 0; i < kOnsetMax; i++) onset_frames_[i] = t.on1[i];
+            memcpy(onset_snd_, t.snd1, sizeof(onset_snd_));
+            rh_n_ = (int)t.n;
+            rh_k_ = 0;
+            rh_f_ = -1;
+            return rh_n_ > 0;
+        }
+        if(rh_f_ < 0)
+        {
+            KidHitRec& r = hit_io_.r;
+            if(f_read(&reopen_file_, &r, sizeof(r), &br) != FR_OK || br != sizeof(r)
+               || r.lv >= h.count || (r.kind != 1 && r.kind != 2) || r.frames == 0
+               || (uint64_t)r.off + r.frames > kKidLoopFrames || r.n > (uint32_t)kOnsetMax || r.L == 0)
+                return false;
+            rh_lv_ = r.lv;
+            rh_fr_ = r.frames;
+            rh_off_ = r.off;
+            const bool fits = r.kind == 2 ? (r.off == h.start_frame && r.frames == r.L) : r.off == 0;
+            rh_dst_ = fits ? HitSpare((int)h.count) : nullptr;
+            if(rh_dst_ == nullptr)
+            {
+                // no room for it (its level blinks amber): past its take
+                if(f_lseek(&reopen_file_, f_tell(&reopen_file_) + (FSIZE_t)r.frames * 4) != FR_OK)
+                    return false;
+                return ++rh_k_ < rh_n_;
+            }
+            ShpSv& v = shp_sv_[BufIdx(lvl_mem_[r.lv])];
+            v.kind = r.kind;
+            v.L = r.L;
+            v.n = (int)r.n;
+            v.P = r.P; v.k2 = r.k2; v.swing = r.swing; v.sync = r.sync; v.help = r.help;
+            v.dens = r.dens;
+            v.sub = r.sub;
+            v.at_start = r.at_start != 0;
+            v.dirty = false; // the level was saved as the knobs had it
+            memcpy(v.on, r.on, sizeof(v.on));
+            memcpy(v.snd, r.snd, sizeof(v.snd));
+            rh_f_ = 0;
+            return true;
+        }
+        const uint32_t left = rh_fr_ - (uint32_t)rh_f_;
+        const uint32_t want = left < kKidFileChunkFrames ? left : (uint32_t)kKidFileChunkFrames;
+        if(f_read(&reopen_file_, rh_dst_ + ((size_t)rh_off_ + (size_t)rh_f_) * 2, want * 4, &br) != FR_OK
+           || br != want * 4)
+            return false;
+        rh_f_ += (int32_t)want;
+        if((uint32_t)rh_f_ < rh_fr_) return true;
+        sorig_[BufIdx(lvl_mem_[rh_lv_])] = rh_dst_;
+        reopen_takes_++;
+        rh_f_ = -1;
+        return ++rh_k_ < rh_n_;
     }
     // Every level is in: the loop plays from the top of its window, as it
     // was kept (layers on and off, trim, beat, volume).
@@ -11201,8 +11440,8 @@ public:
         reopen_count_ = reopen_count_ + 1;
         char line[96];
         const uint32_t kb = (uint32_t)((uint64_t)h.count * h.length_frames * 4 / 1024);
-        snprintf(line, sizeof(line), "loop key %d reopened: %lu levels%s, %lu KB in %lu ms\r\n",
-                 reopen_slot_ + 1, (unsigned long)h.count, reopen_flat_ ? " (mix only)" : "",
+        snprintf(line, sizeof(line), "loop key %d reopened: %lu levels%s, %d takes, %lu KB in %lu ms\r\n",
+                 reopen_slot_ + 1, (unsigned long)h.count, reopen_flat_ ? " (mix only)" : "", reopen_takes_,
                  (unsigned long)kb, (unsigned long)(daisy::System::GetNow() - reopen_t0_));
         QueueLog(line);
     }
@@ -11263,7 +11502,7 @@ public:
     // the failing step), and one when a settings change had no slot to
     // be kept on. QueueLog is safe from any context (the UI's Draw runs
     // in the audio ISR); the lines are written from the main loop.
-    static constexpr const char* kKidFwTag = "controls-122"; // the build, in the card log (bump with each build)
+    static constexpr const char* kKidFwTag = "controls-123"; // the build, in the card log (bump with each build)
     void QueueLog(const char* line)
     {
 #if !KID_LOG
@@ -16128,6 +16367,19 @@ private:
     size_t    lay_frames_ = 0;      // frames of that level written
     int16_t*  lay_src_[kKidLoopLevels] = {};
     KidLayerFileHeader lay_hdr_ __attribute__((aligned(32)));
+    // controls-123: the takes as played after the levels (see KidHitTail)
+    union { KidHitTail t; KidHitRec r; } hit_io_ __attribute__((aligned(32)));
+    int       hit_n_ = 0, hit_k_ = -1;   // takes to write, the one being written (-1 its header)
+    int32_t   hit_f_ = -1;               // its frames written (-1 its record)
+    int8_t    hit_lv_[kKidLoopLevels] = {};
+    const int16_t* hit_src_[kKidLoopLevels] = {};
+    uint32_t  hit_off_[kKidLoopLevels] = {}, hit_fr_[kKidLoopLevels] = {};
+    bool      reopen_tail_ = false;      // reading the takes back
+    int       rh_n_ = 0, rh_k_ = -1, rh_lv_ = 0;
+    int32_t   rh_f_ = -1;
+    uint32_t  rh_fr_ = 0, rh_off_ = 0;
+    int16_t*  rh_dst_ = nullptr;
+    volatile int reopen_takes_ = 0;      // takes brought back (the tests read it)
     uint32_t  store_t0_ = 0, store_wav_ms_ = 0; // card timing, for kid_log.txt
     // controls-26: CHOMPI, then a kept loop's key, reads it back into the
     // looper (main loop, a chunk at a time). The looper is locked till done.

@@ -2090,6 +2090,9 @@ static void LoopFade(){
           "a version 2 file reopens: nine levels by age, its own fade ignored, volumes kept"); }
 }
 static FSIZE_t FileSize(const char* n){ static FILINFO fi; return f_stat(n,&fi)==FR_OK ? fi.fsize : 0; }
+// controls-123: what a save writes after the levels (each take as played)
+static FSIZE_t TailBytes(){ if(eng->hit_n_ <= 0) return 0; FSIZE_t t = sizeof(KidHitTail);
+  for(int k = 0; k < eng->hit_n_; k++) t += sizeof(KidHitRec) + (FSIZE_t)eng->hit_fr_[k] * 4; return t; }
 static void LoopKeys(){
   LoopSaveParked parked; // controls-88: exercises the parked loop save
   printf("--- loop keys keep their layers and reopen ---\n");
@@ -2114,7 +2117,7 @@ static void LoopKeys(){
   Release(Key(6)); Wait(3000);
   Check(LoopOnKey(6) && FileExists("key_4_5.wav") && FileExists("key_4_5.lay")
         && !FileExists("key_4_5.lyt"), "CHOMPI, yellow, then a dark key, keeps the loop with a layers file");
-  Check(FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)3 * len * 4, "the layers file holds all 3 levels, muted ones too, whole");
+  Check(FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)3 * len * 4 + TailBytes(), "the layers file holds all 3 levels, muted ones too, whole (controls-123: then the takes)");
   Check(!eng->LoopLocked(), "and the looper is free again");
   // controls-53: a shorter layer is written out whole (repeated) on the save.
   for(int i = 0; i < 3; i++) lv[i].assign(eng->GetLoopLevelMem(i), eng->GetLoopLevelMem(i) + len * 2);
@@ -2150,7 +2153,7 @@ static void LoopKeys(){
   Tap(LOOP); Press(Key(13)); Wait(200); Release(Key(13)); Wait(1200); Tap(LOOP); Wait(300);
   { const int n = eng->GetLoopLayerCount(); const size_t L = eng->loop_.Length();
     KeepLoopOver(6); Wait(3000);
-    Check(LoopOnKey(6) && FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)n * L * 4 && !FileExists("kid_undo.lay"),
+    Check(LoopOnKey(6) && FileSize("key_4_5.lay") == sizeof(KidLayerFileHeader) + (FSIZE_t)n * L * 4 + TailBytes() && !FileExists("kid_undo.lay"),
           "saving a loop back over the key keeps its new layers; the old ones are gone (no undo)");
     Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == n, "and the loop plays on while it's saved"); }
   // A loop key kept before controls-83 comes back at power on as a sound.
@@ -8440,6 +8443,196 @@ static void Clips123(){
     }
   }
 }
+// controls-123 (Steve Jan 2, "Sounds right, build it", to new loop saves
+// keeping what he played): a loop saved to a slot keeps each level's take
+// as played and its knobs, so knobs 2 and 3 work on it when it comes back.
+// (static: the card's DMA can't reach the stack)
+static bool CardPut(const char* n, const uint8_t* d, size_t len){ static FIL f; static uint8_t c[4096]; UINT w = 0;
+  if(f_open(&f, n, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
+  for(size_t at = 0; at < len; at += sizeof c){ const size_t k = std::min(sizeof c, len - at); memcpy(c, d + at, k);
+    if(f_write(&f, c, (UINT)k, &w) != FR_OK || w != k){ f_close(&f); return false; } }
+  return f_close(&f) == FR_OK; }
+static std::vector<uint8_t> CardGet(const char* n, size_t len){ static FIL f; static uint8_t c[4096]; UINT r = 0; std::vector<uint8_t> d;
+  if(f_open(&f, n, FA_READ) != FR_OK) return d;
+  while(d.size() < len && f_read(&f, c, (UINT)std::min(sizeof c, len - d.size()), &r) == FR_OK && r > 0) d.insert(d.end(), c, c + r);
+  f_close(&f); return d; }
+static void ClearLooper(){ Wait(450); Tap(PLAY); Wait(400); Tap(LOOP); Tap(LOOP); Wait(800); }
+static void SaveSlot(int k){ Chord(); Press(Key(k)); Wait(40); Release(Key(k)); for(int i = 0; i < 20000 && eng->StoreBusy(); i++) Wait(1); Wait(300); }
+static void OpenSlot(int k){ Chord(); Press(Key(k)); Wait(40); Release(Key(k)); Wait(50);
+  for(int i = 0; i < 20000 && eng->IsLoopReopening(); i++) Wait(1); Wait(400); }
+static void Controls123Saves(){
+  printf("--- controls-123: a saved loop keeps what he played ---\n");
+  auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } Wait(400); return a; };
+  auto snap = [&](int lvl){ const int16_t* m = eng->GetLoopLevelMem(lvl); return std::vector<int16_t>(m, m + eng->loop_.Length() * 2); };
+  auto same = [&](int lvl, const std::vector<int16_t>& v){ const int16_t* m = eng->GetLoopLevelMem(lvl); for(size_t j = 0; j < v.size(); j++) if(m[j] != v[j]) return false; return true; };
+  auto snaps = [&]{ std::vector<std::vector<int16_t>> v; for(int i = 0; i < eng->GetLoopLayerCount(); i++) v.push_back(snap(i)); return v; };
+  // what plays: each level up to its own length (past it, a save writes it out repeated)
+  auto own = [&](int lvl, const std::vector<int16_t>& v){ const int16_t* m = eng->GetLoopLevelMem(lvl); const size_t n = std::min(v.size(), (size_t)eng->blen_[eng->BufIdx(m)] * 2);
+    for(size_t j = 0; j < n; j++) if(m[j] != v[j]) return false; return true; };
+  auto allSame = [&](const std::vector<std::vector<int16_t>>& v){ if((int)v.size() != eng->GetLoopLayerCount()) return false; for(int i = 0; i < (int)v.size(); i++) if(!own(i, v[i])) return false; return true; };
+  auto layer = [&](int key, std::initializer_list<int> at){
+    Wait(450); Tap(LOOP); Wait(100);
+    int t0 = 0; for(int t : at){ Wait(t - t0); t0 = t; Press(Key(key)); Wait(40); Release(Key(key)); t0 += 40; }
+    for(int i = 0; i < 20000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+    Wait(400); };
+  auto pick = [&](int i){ PickKey(i); Wait(100); return eng->ShapeLevel() == i; };
+  auto dens = []{ return eng->GetDensity() * eng->kDensClicks + eng->GetDensitySub(); };
+  auto takes = []{ int k = 0; for(int b = 0; b < kKidLoopBuffers; b++) if(eng->sorig_[b]) k++; return k; };
+  LiveRun({0, 500, 1000, 1500}); Wait(300);
+  Turn(2, 2); Wait(300);
+  layer(12, {130, 700, 1250});
+  layer(14, {400, 1100});
+  layer(16, {250, 900, 1600});
+  Check(eng->GetLoopLayerCount() == 4 && takes() == 4 && eng->ShapeLevel() == 3, "(four levels, each with its take as played)");
+  Turn(1, 3); Wait(300); // the newest: knob 2
+  Press(PLAY); Wait(100); pick(1); Turn(2, 3); Wait(300); Release(PLAY); Wait(600); // the second: knob 3
+  Check(eng->ShapeLevel() == 3, "(the knobs back on the newest)");
+  const float k2n = eng->GetKnob2(); const int d3n = dens();
+  Press(PLAY); Wait(100); pick(1); const int d31 = dens(); pick(0); const int d30 = dens(); Release(PLAY); Wait(600);
+  const auto saved = snaps();
+  const size_t len = eng->loop_.Length();
+  const int n0 = eng->GetLoopLayerCount();
+  SaveSlot(4);
+  const FSIZE_t tail = TailBytes();
+  printf("  saved: %d levels, %d takes, file %.2f MB (levels %.2f MB)\n", n0, eng->hit_n_,
+         FileSize(LName(4)) / 1048576.0, (double)n0 * len * 4 / 1048576.0);
+  Check(eng->LoopSlotHas(4) && eng->hit_n_ == 4 && tail > 0 && eng->lay_hdr_.version == 6 && (eng->lay_hdr_.flags & 2u)
+        && FileSize(LName(4)) == sizeof(KidLayerFileHeader) + (FSIZE_t)n0 * len * 4 + tail,
+        "the save: the levels as before (version 6), then each level's take as played and its knobs");
+  // in the looper, as a reference: the same turns as below, before it goes
+  Press(PLAY); Wait(100); pick(1); Turn(2, 3); Wait(300); pick(0); Turn(1, 2); Wait(300); Release(PLAY); Wait(600);
+  const std::vector<int16_t> r1 = snap(1), r0 = snap(0);
+  Turn(2, 2); Wait(300); const std::vector<int16_t> r3 = snap(3);
+  ClearLooper();
+  Check(eng->IsLoopEmpty(), "(the looper cleared)");
+  OpenSlot(4);
+  printf("  brought back: %d levels, %d takes\n", eng->GetLoopLayerCount(), eng->ReopenTakes());
+  Check(eng->IsLoopPlaying() && eng->GetLoopSlot() == 4 && allSame(saved), "brought back: every level plays as saved");
+  Check(eng->ReopenTakes() == 4 && takes() == 4, "and all four takes as played came back with it");
+  Check(eng->ShapeKind() == 2 && eng->ShapeLevel() == 3 && fabsf(eng->GetKnob2() - k2n) < 1e-6f && dens() == d3n,
+        "knobs 2 and 3 on the newest, where he left them");
+  { int a = 0; for(int k = 0; k < 800; k++){ Wait(1); if(Amber(led_pth[2]) || Amber(led_pth[3])) a++; }
+    Check(a == 0 && !Dark(led_pth[2]), "no amber: knobs 2 and 3 lit green, ready"); }
+  Press(PLAY); Wait(100);
+  Check(pick(1) && eng->ShapeKind() == 2 && dens() == d31, "blue held, the second level picked: its knob 3 where he left it");
+  { const auto v = snaps(); Turn(2, 3); Wait(300);
+    Check(same(1, r1) && same(0, v[0]) && same(2, v[2]) && same(3, v[3]), "knob 3 on it: exactly what it did before the save; the others untouched"); }
+  Check(pick(0) && eng->ShapeKind() == 1 && dens() == d30, "the first loop picked: its own knobs, as left");
+  Turn(1, 2); Wait(300);
+  Check(same(0, r0), "knob 2 on the first loop: exactly as before the save");
+  Release(PLAY); Wait(600);
+  Turn(2, 2); Wait(300);
+  Check(same(3, r3), "blue let go: knob 3 on the newest, exactly as before the save");
+  Check(eng->LoopUnkept(), "(reshaped: the loop is unsaved again)");
+  // saved again, as it is now, over the slot: brought back the same
+  { const auto v = snaps(); Chord(); Press(Key(4)); Wait(2100); Release(Key(4)); for(int i = 0; i < 20000 && eng->StoreBusy(); i++) Wait(1); Wait(300);
+    ClearLooper(); OpenSlot(4);
+    Check(allSame(v) && eng->ReopenTakes() == 4 && eng->ShapeKind() == 2, "saved over its slot and brought back: as it was, takes and all"); }
+  // a save from before 123 (no takes): as before, amber
+  auto cut = [&](int slot, FSIZE_t at, bool clear_flag){
+    std::vector<uint8_t> d = CardGet(LName(slot), (size_t)at);
+    Check(d.size() == at, "(file read)");
+    if(clear_flag) reinterpret_cast<KidLayerFileHeader*>(d.data())->flags &= ~2u;
+    Check(CardPut(LName(slot), d.data(), d.size()), "(file cut)"); };
+  SaveSlot(6);
+  const FSIZE_t lv_end = sizeof(KidLayerFileHeader) + (FSIZE_t)n0 * len * 4;
+  cut(6, lv_end, true);
+  ClearLooper(); OpenSlot(6);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == n0 && eng->ReopenTakes() == 0 && eng->ShapeKind() == 0,
+        "a save from before 123 (no takes): it comes back playing, nothing it can shape");
+  Turn(1, 1);
+  Check(amberBlink(2), "its knob 2 blinks amber, as it did");
+  // a file cut short in the takes: the takes read in full come back, the rest blink amber
+  ClearLooper(); OpenSlot(4); // (the loop with its takes again)
+  SaveSlot(8);
+  cut(8, lv_end + sizeof(KidHitTail) + sizeof(KidHitRec) + (FSIZE_t)eng->hit_fr_[0] * 4 + sizeof(KidHitRec) + 1000, false);
+  ClearLooper(); OpenSlot(8);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == n0 && eng->ReopenTakes() == 1 && eng->ShapeLevel() == 3 && eng->ShapeKind() == 2,
+        "a file cut short in the takes: the loop comes back whole, the newest with its take");
+  Press(PLAY); Wait(100);
+  Check(pick(2) && eng->ShapeKind() == 0, "the level whose take was cut off can't be shaped");
+  Release(PLAY); Wait(600);
+  // the header's tail gone bad: the levels still come back
+  ClearLooper(); OpenSlot(4);
+  SaveSlot(10);
+  { std::vector<uint8_t> d = CardGet(LName(10), 1u << 30); memcpy(d.data() + lv_end, "XXXX", 4); CardPut(LName(10), d.data(), d.size()); }
+  ClearLooper(); OpenSlot(10);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == n0 && eng->ReopenTakes() == 0, "takes that don't read right: the loop comes back, without them");
+  // the first loop alone, no layer yet
+  LiveRun({0, 500, 1000, 1500}); Wait(300);
+  Turn(2, 2); Wait(300);
+  const int d1 = dens(); const auto s1 = snaps();
+  Check(eng->ShapeKind() == 1 && eng->GetLoopLayerCount() == 1, "(a first loop alone, knob 3 turned)");
+  SaveSlot(12);
+  Turn(1, 2); Wait(300); const std::vector<int16_t> q0 = snap(0);
+  ClearLooper(); OpenSlot(12);
+  Check(eng->GetLoopLayerCount() == 1 && eng->ReopenTakes() == 1 && eng->ShapeKind() == 1 && dens() == d1 && allSame(s1),
+        "a first loop alone brought back: as saved, its knobs where he left them");
+  Turn(1, 2); Wait(300);
+  Check(same(0, q0), "knob 2 on it: exactly as before the save");
+  layer(12, {130, 700, 1250});
+  Check(eng->GetLoopLayerCount() == 2 && takes() == 2 && eng->ShapeKind() == 2, "a layer on it: both keep their takes, the knobs on the layer");
+  Press(PLAY); Wait(100);
+  Check(pick(0) && eng->ShapeKind() == 1 && dens() == d1, "the first loop picked: still its own knobs");
+  { const auto v = snaps(); Turn(2, 2); Wait(300); Check(!same(0, v[0]) && same(1, v[1]), "and knob 3 still reshapes it"); }
+  Release(PLAY); Wait(600);
+}
+// controls-123: the biggest save, from his own loop (10.7 s) on the card.
+static void Controls123Full(){
+  printf("--- controls-123: a full-size save, from his loop ---\n");
+  const char* his = getenv("HIS_LOOP") ? getenv("HIS_LOOP") : "/mnt/user-data/uploads/7e788672-loop_12.lay";
+  FILE* fp = fopen(his, "rb");
+  if(!fp){ printf("  (his loop isn't here: skipped)\n"); return; }
+  std::vector<uint8_t> bytes; { uint8_t b[65536]; size_t n; while((n = fread(b, 1, sizeof b, fp)) > 0) bytes.insert(bytes.end(), b, b + n); fclose(fp); }
+  auto takes = []{ int k = 0; for(int b = 0; b < kKidLoopBuffers; b++) if(eng->sorig_[b]) k++; return k; };
+  auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } Wait(400); return a; };
+  auto pick = [&](int i){ PickKey(i); Wait(100); return eng->ShapeLevel() == i; };
+  PowerOn(false);
+  Check(CardPut(LName(4), bytes.data(), bytes.size()) && FileSize(LName(4)) == bytes.size(), "(his file onto the card)");
+  Reboot(false); Turn(2, -100);
+  Check(eng->LoopSlotHas(4), "(his loop 12 on the card, in a slot)");
+  OpenSlot(4);
+  const size_t L = eng->loop_.Length();
+  printf("  his: playing %d, levels %d, takes %d, kind %d, L %zu\n", eng->IsLoopPlaying(), eng->GetLoopLayerCount(), eng->ReopenTakes(), eng->ShapeKind(), L);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 2 && eng->ReopenTakes() == 0 && eng->ShapeKind() == 0,
+        "his loop 12, saved on 122: comes back with nothing it can shape");
+  Turn(1, 1);
+  Check(amberBlink(2), "its knobs 2 and 3 blink amber (a loop already on the card stays that way)");
+  auto layer = [&](int key){
+    Wait(450); Tap(LOOP); Wait(100);
+    for(int t = 0; t < 4; t++){ Press(Key(key + t % 2)); Wait(60); Release(Key(key + t % 2)); Wait(1900); }
+    for(int i = 0; i < 30000 && eng->GetLoopState() == KidLoopState::OVERDUBBING; i++) Wait(1);
+    Wait(400); };
+  int k = 10;
+  while(eng->GetLoopLayerCount() < 5){ layer(k); k += 2; }
+  printf("  5 levels: %d takes kept\n", takes());
+  Check(takes() == 3 && eng->ShapeKind() == 2, "5 levels (2 of his, 3 new): the 3 new keep their takes");
+  SaveSlot(6);
+  { const FSIZE_t fs = FileSize(LName(6)), lv = sizeof(KidLayerFileHeader) + (FSIZE_t)5 * L * 4;
+    printf("  saved: %.2f MB (levels %.2f MB, takes %.2f MB)\n", fs / 1048576.0, lv / 1048576.0, (fs - lv) / 1048576.0);
+    Check(fs == lv + TailBytes() && eng->hit_n_ == 3, "5 levels saved: the levels, then the 3 takes"); }
+  ClearLooper(); OpenSlot(6);
+  Check(eng->GetLoopLayerCount() == 5 && eng->ReopenTakes() == 3 && eng->ShapeKind() == 2 && eng->ShapeLevel() == 4, "brought back: 5 levels, the 3 takes, knobs on the newest");
+  Press(PLAY); Wait(100);
+  Check(pick(1) && eng->ShapeKind() == 0 && pick(2) && eng->ShapeKind() == 2, "his old level can't be shaped; a new one can");
+  Release(PLAY); Wait(600);
+  while(eng->GetLoopLayerCount() < 9 && k < 30){ const int n = eng->GetLoopLayerCount(); layer(k); k += 2; if(eng->GetLoopLayerCount() == n) break; }
+  const int n9 = eng->GetLoopLayerCount(), t9 = takes();
+  printf("  %d levels: %d takes kept\n", n9, t9);
+  Check(n9 == 9 && t9 >= 1 && eng->ShapeKind() == 2, "nine levels, the most: the newest still keeps its take");
+  SaveSlot(8);
+  { const FSIZE_t fs = FileSize(LName(8)), lv = sizeof(KidLayerFileHeader) + (FSIZE_t)n9 * L * 4;
+    printf("  the biggest save: %.2f MB (levels %.2f MB, takes %.2f MB)\n", fs / 1048576.0, lv / 1048576.0, (fs - lv) / 1048576.0);
+    Check(eng->LoopSlotHas(8) && fs == lv + TailBytes() && eng->hit_n_ == t9, "nine levels, 10.7 s: saved whole, with the takes kept"); }
+  ClearLooper(); OpenSlot(8);
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == n9 && eng->ReopenTakes() == t9 && eng->ShapeKind() == 2 && eng->ShapeLevel() == n9 - 1,
+        "brought back: nine levels playing, the newest can be shaped");
+  { const std::vector<int16_t> before(eng->GetLoopLevelMem(n9 - 1), eng->GetLoopLevelMem(n9 - 1) + L * 2);
+    Turn(2, 3); Wait(400);
+    Check(!std::equal(before.begin(), before.end(), eng->GetLoopLevelMem(n9 - 1)), "knob 3 reshapes it"); }
+  Wait(450); Tap(LOOP); Wait(300);
+  Check(eng->GetLoopLayerCount() == n9, "(the layer cap still holds after a bring-back)");
+}
 static void Controls123HisPads(){
   printf("--- controls-123: his own three pads get a groove ---\n");
   const char* f[4] = {"/mnt/project-files/uploads/hearth/53080961-4ecd-4a8f-960f-578ff889a92f", "/mnt/user-data/uploads/e218c1e1-key_9_10.wav",
@@ -8886,10 +9079,11 @@ static void Controls115Restore(){
   KeepLoopOn(5); Wait(3000);
   Check(LoopOnKey(5), "(the loop kept on a key)");
   ReopenKept(5); Wait(500);
-  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 2 && eng->ShapeKind() == 0, "brought back: playing, nothing it can shape");
-  auto amberBlink = [&](int i){ bool a = false; for(int k = 0; k < 300 && !a; k++){ Wait(1); a = Amber(led_pth[i]); } Wait(400); return a; };
-  Turn(1, 1);
-  Check(amberBlink(2), "nothing on CHOMPI: a knob 2 turn blinks amber");
+  // controls-123: its takes as played come back too (older files: amber, Controls123Saves)
+  Check(eng->IsLoopPlaying() && eng->GetLoopLayerCount() == 2 && eng->ShapeKind() == 2, "brought back: playing, the newest layer can be shaped (controls-123)");
+  { const std::vector<int16_t> v(eng->GetLoopLevelMem(1), eng->GetLoopLevelMem(1) + eng->loop_.Length() * 2);
+    Turn(1, 2); Wait(400);
+    Check(!std::equal(v.begin(), v.end(), eng->GetLoopLevelMem(1)) && !Amber(led_pth[2]), "a knob 2 turn reshapes it, no amber"); }
   Wait(450); Tap(PLAY); Wait(1500);
   Record(900);
   { const float s0 = page->enc_values_[1]; Turn(1, 4); Wait(100);
@@ -9334,6 +9528,7 @@ int main(){
 #endif
   if(getenv("LAY123")){ Lay123(); return 0; }
   if(getenv("CLIPS123")){ Clips123(); return 0; }
+  if(getenv("ONLY123S")){ Controls123Saves(); Controls123Full(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY122")){ Controls122Groove(); Controls123HisPads(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120L")){ Controls120Layers(); printf("%d failed\n", fails); return fails ? 1 : 0; }
   if(getenv("ONLY120")){ Controls120Layers(); Controls120Reset(); Controls120ResetLayer(); Controls120Recall(); printf("%d failed\n", fails); return fails ? 1 : 0; }
@@ -9484,7 +9679,7 @@ int main(){
   Controls95();
   Controls96();
   Controls97();
-  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers(); Controls121Same(); Controls122Groove(); Controls123HisPads();
+  LiveTake114(); Controls115(); Controls115Sweep(); Controls115Restore(); Controls117EmptyBar(); Controls119Beat(); Controls119Sustain(); Controls120Recall(); Controls120Reset(); Controls120ResetLayer(); Controls120Layers(); Controls121Same(); Controls122Groove(); Controls123HisPads(); Controls123Saves(); Controls123Full();
   TapSave();
   Knob1Steps();
   LayerLimit();
